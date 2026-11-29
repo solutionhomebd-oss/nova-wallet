@@ -3056,7 +3056,7 @@ const OTP_PURPOSE = {
 };
 function otpEmailText(code, purpose = "reset") {
   const p = OTP_PURPOSE[purpose] || OTP_PURPOSE.reset;
-  return "Hello,\n\n" + p.intro + "\n\n" + code + "\n\nThis code expires in 2 minutes. Do not share it with anyone \u2014 NovaWallet will never ask you for this code.\n\n" + p.ignore + "\n\nThank you,\nThe NovaWallet Team\nhttps://www.novawallet.pp.ua \u00B7 Support: support@novawallet.pp.ua\n\nThis is an automated message from NovaWallet. Please do not reply to this email.";
+  return "Hello,\n\n" + p.intro + "\n\n" + code + "\n\nThis code expires in 2 minutes. Do not share it with anyone \u2014 NovaWallet will never ask you for this code.\n\n" + p.ignore + "\n\nThank you,\nThe NovaWallet Team\nhttps://novawallet.pp.ua \u00B7 Support: support@novawallet.pp.ua\n\nThis is an automated message from NovaWallet. Please do not reply to this email.";
 }
 function emailShell(heading, innerHtml) {
   return "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head>" +
@@ -3070,7 +3070,7 @@ function emailShell(heading, innerHtml) {
   "<div style=\"font-size:17px;font-weight:bold;color:#0f172a;\">" + heading + "</div>" + innerHtml +
   "</td></tr>" +
   "<tr><td style=\"border-top:1px solid #e2e8f0;padding:18px 36px;background-color:#f8fafc;\">" +
-  "<div style=\"font-size:12px;color:#94a3b8;line-height:1.6;\">Thank you,<br><b style=\"color:#64748b;\">The NovaWallet Team</b><br><a href=\"https://www.novawallet.pp.ua\" style=\"color:#7c3aed;text-decoration:none;\">novawallet.pp.ua</a> \u00B7 Support: support@novawallet.pp.ua</div></td></tr>" +
+  "<div style=\"font-size:12px;color:#94a3b8;line-height:1.6;\">Thank you,<br><b style=\"color:#64748b;\">The NovaWallet Team</b><br><a href=\"https://novawallet.pp.ua\" style=\"color:#7c3aed;text-decoration:none;\">novawallet.pp.ua</a> \u00B7 Support: support@novawallet.pp.ua</div></td></tr>" +
   "</table>" +
   "<div style=\"font-size:11px;color:#94a3b8;margin-top:16px;\">This is an automated message from NovaWallet. Please do not reply to this email.</div>" +
   "</td></tr></table></body></html>";
@@ -3087,7 +3087,7 @@ function otpEmailHtml(code, purpose = "reset") {
 }
 // A generic branded email (transaction notices, security alerts, …).
 function brandedEmail(heading, paras, highlight) {
-  const text = heading + "\n\n" + paras.join("\n\n") + (highlight ? "\n\n" + highlight : "") + "\n\nThank you,\nThe NovaWallet Team\nhttps://www.novawallet.pp.ua \u00B7 Support: support@novawallet.pp.ua\n\nThis is an automated message from NovaWallet. Please do not reply to this email.";
+  const text = heading + "\n\n" + paras.join("\n\n") + (highlight ? "\n\n" + highlight : "") + "\n\nThank you,\nThe NovaWallet Team\nhttps://novawallet.pp.ua \u00B7 Support: support@novawallet.pp.ua\n\nThis is an automated message from NovaWallet. Please do not reply to this email.";
   const para = (t) => "<p style=\"font-size:14px;line-height:1.65;color:#475569;margin:12px 0 0;\">" + t + "</p>";
   const hl = highlight ? "<div style=\"background-color:#f5f3ff;border:1px solid #ddd6fe;border-radius:12px;padding:16px;text-align:center;font-size:20px;font-weight:bold;color:#4c1d95;margin-top:20px;\">" + highlight + "</div>" : "";
   return { text, html: emailShell(heading, paras.map(para).join("") + hl) };

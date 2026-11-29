@@ -14,4 +14,4 @@ Disallow: /cards
 Disallow: /transactions
 Disallow: /install
 
-Sitemap: https://www.novawallet.pp.ua/sitemap.xml
+Sitemap: https://novawallet.pp.ua/sitemap.xml

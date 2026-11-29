@@ -423,7 +423,7 @@ export function CardsPage() {
                     <div className="bg-white text-slate-900 rounded px-[2.5cqw] py-[1cqw] text-center shrink-0"><span className="block text-[2.1cqw] font-extrabold tracking-widest text-slate-500">CVV</span><span className="block font-mono font-bold leading-none text-[3.6cqw]">***</span></div>
                   </div>
                   <div className="mt-[2.6cqw] space-y-0 text-[2.7cqw] leading-[1.3] text-white/85 font-semibold">
-                    <p>www.novawallet.pp.ua</p>
+                    <p>novawallet.pp.ua</p>
                     <p>support@novawallet.pp.ua</p>
                   </div>
                   <div className="mt-[2cqw] flex items-end gap-[3cqw]">

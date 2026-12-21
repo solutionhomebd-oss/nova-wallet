@@ -1066,7 +1066,7 @@ async function handleStake(request, env, auth, body) {
   return json(request, { ok: true, state: await loadState(db, auth.uid) });
 }
 
-async function unstakeCore(db, uid, stakeId, ignoreTerm) {
+async function unstakeCore(db, uid, stakeId, ignoreTerm, request) {
   const st = await db.prepare("SELECT * FROM stakes WHERE id = ? AND user_id = ?").bind(stakeId, uid).first();
   if (!st || st.status !== "active") return { error: "Stake not found." };
   const startMs = new Date(st.start_at).getTime();
@@ -1093,7 +1093,7 @@ async function handleUnstake(request, env, auth, body) {
   const db = env.DB;
   const sgu = await statusGate(db, auth.uid);
   if (sgu) return json(request, { error: sgu }, 400);
-  const r = await unstakeCore(db, auth.uid, body.stakeId, false);
+  const r = await unstakeCore(db, auth.uid, body.stakeId, false, request);
   if (r.error) return json(request, { error: r.error }, 400);
   try { await db.batch(r.stmts); } catch (e) { return json(request, { error: "Unstake failed: " + String(e?.message || e) }, 500); }
   return json(request, { ok: true, state: await loadState(db, auth.uid) });
@@ -2907,7 +2907,7 @@ async function handleAdminTxCancel(request, env, auth, body) {
 async function handleAdminReleaseStake(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
-  const r = await unstakeCore(db, body.userId, body.stakeId, true);
+  const r = await unstakeCore(db, body.userId, body.stakeId, true, request);
   if (r.error) return json(request, { error: r.error }, 400);
   try { await db.batch(r.stmts); } catch (e) { return json(request, { error: "Release failed: " + String(e?.message || e) }, 500); }
   return json(request, { ok: true, overview: await loadOverview(db, true) });

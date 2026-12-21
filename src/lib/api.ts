@@ -21,10 +21,15 @@ async function call(path: string, init: RequestInit): Promise<any> {
   if (!token) throw new Error('Not signed in to the server. Please log in again.')
   let sid: string | null = null
   try { sid = localStorage.getItem('nova.sessionId') } catch { /* storage unavailable */ }
-  const res = await fetch(API_BASE + path, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...(sid ? { 'X-Session-Id': sid } : {}), ...(init.headers || {}) },
-  })
+  let res: Response
+  try {
+    res = await fetch(API_BASE + path, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...(sid ? { 'X-Session-Id': sid } : {}), ...(init.headers || {}) },
+    })
+  } catch {
+    throw new Error('Network problem — check your connection and try again.')
+  }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     // This device's session was revoked from another device — drop the

@@ -158,7 +158,7 @@ interface Ctx {
   adminReleaseStake: (userId: string, stakeId: string) => Promise<void>
   /** Clear ALL locked holdings: closes stakes, cancels pending cash outs, releases the rest to Available. */
   adminClearLocked: (userId: string) => Promise<void>
-  updateProfile: (p: Partial<User> & { photo?: string | null }) => void
+  updateProfile: (p: Omit<Partial<User>, 'photo'> & { photo?: string | null }) => void
   changePassword: (oldPw: string, newPw: string) => string | null
   changePin: (oldPin: string, newPin: string) => Promise<string | null>
   stepUp: (password: string) => Promise<string | null>

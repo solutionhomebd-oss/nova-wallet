@@ -16,22 +16,23 @@ export default function LockScreen() {
   const [shake, setShake] = useState(0)
   const [showPw, setShowPw] = useState(false)
   const [confirmOut, setConfirmOut] = useState(false)
+  const [busy, setBusy] = useState(false)
   if (!user) return null
   const first = user.name.split(' ')[0]
   const hasQuick = devicePinSet || fingerprintSet
   const pwView = showPw || !hasQuick
   const fail = (e: string) => { setErr(e); setShake(x => x + 1) }
   const addDigit = (d: string) => {
-    if (pin.length >= 4) return
+    if (busy || pin.length >= 4) return
     const next = pin + d
     setPin(next); setErr('')
     if (next.length === 4) {
-      const e = unlockWithPin(next)
-      if (e) { fail(e); setPin('') }
+      setBusy(true)
+      void unlockWithPin(next).then(e => { if (e) { fail(e); setPin('') } }).finally(() => setBusy(false))
     }
   }
-  const tryFp = async () => { const e = await unlockWithFingerprint(); if (e) fail(e) }
-  const tryPw = () => { const e = unlockWithPassword(pw); if (e) { fail(e); setPw('') } }
+  const tryFp = async () => { if (busy) return; setBusy(true); try { const e = await unlockWithFingerprint(); if (e) fail(e) } finally { setBusy(false) } }
+  const tryPw = async () => { if (busy) return; setBusy(true); try { const e = await unlockWithPassword(pw); if (e) { fail(e); setPw('') } } finally { setBusy(false) } }
   return (
     <div className="fixed inset-0 z-[100] h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <div className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full bg-violet-600/25 blur-3xl animate-[nw-drift_7s_ease-in-out_infinite_alternate]" />
@@ -84,7 +85,7 @@ export default function LockScreen() {
           {pwView && (
             <div className="mt-4 space-y-3">
               <Input label="Account password" type="password" placeholder="••••••••" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && tryPw()} />
-              <Btn className="w-full py-3.5" onClick={tryPw}><KeyRound size={16} /> Unlock with password</Btn>
+              <Btn className="w-full py-3.5" disabled={busy} onClick={tryPw}><KeyRound size={16} /> Unlock with password</Btn>
               {fingerprintSet && <Btn variant="outline" className="w-full py-3" onClick={tryFp}><Fingerprint size={17} /> Unlock with fingerprint</Btn>}
               {hasQuick && <button onClick={() => { setShowPw(false); setErr('') }} className="w-full text-center text-sm font-bold text-violet-600 py-1">← Back to PIN</button>}
             </div>

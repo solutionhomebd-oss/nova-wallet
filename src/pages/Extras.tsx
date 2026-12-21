@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, Award, BadgePercent, Coins, Globe, Nfc, Snowflake, Sparkles } from 'lucide-react'
 import LogoMark from '../components/LogoMark'
 import { useApp } from '../lib/store'
+import { floorFee } from '../lib/api'
 import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
 import { COIN_META, useMarket } from '../lib/market'
@@ -45,7 +46,7 @@ export function DirectWithdraw() {
   // valid amount + destination (also blocks back-after-submit).
   const [dwStep, goDwStep, backDwStep, resetDwStep] = useStepParam(1, () => amtBDT >= 50 && !!dest.trim())
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
-  const fee = Math.round(amtBDT * db.settings.cashoutFeePct * (1 - disc / 100) / 100)
+  const fee = floorFee(Math.round(amtBDT * db.settings.cashoutFeePct * (1 - disc / 100) / 100)) // server floors any non-zero fee at ৳1
   const w = user ? walletOf(user.id) : null
   const mine = db.txs.filter(x => x.userId === user?.id && x.category === 'direct_withdraw')
   const activeOut = outMethods.includes(method) ? method : outMethods[0]

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2, Eye } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -27,6 +27,17 @@ const FEATURE_BLOCKS = [
 ] as const
 type FeatureBlockKey = typeof FEATURE_BLOCKS[number]['key']
 const featureBlockLabel = (key: string) => FEATURE_BLOCKS.find(f => f.key === key)?.label ?? key
+
+/** One CSV cell, spreadsheet-formula-injection safe: a value whose first
+    non-space character is = + - @ (or that starts with tab/CR) is prefixed
+    with an apostrophe so Excel/Sheets show it as text, never execute it.
+    Every export (users, transactions, deposits, withdrawals, per-user
+    statement) goes through this. */
+const csvCell = (v: unknown): string => {
+  let s = String(v ?? '')
+  if (/^[\t\r]/.test(s) || /^\s*[=+\-@]/.test(s)) s = "'" + s
+  return '"' + s.replace(/"/g, '""') + '"'
+}
 const emptyFeatureBlocks = (): Record<FeatureBlockKey, boolean> =>
   Object.fromEntries(FEATURE_BLOCKS.map(f => [f.key, false])) as Record<FeatureBlockKey, boolean>
 const normalizeFeatureBlocks = (raw: any): Record<FeatureBlockKey, boolean> => {
@@ -71,7 +82,7 @@ function AutoCheckChips({ c, loan }: { c?: AutoChecks; loan?: boolean }) {
 }
 
 export default function Admin() {
-  const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors } = useApp()
+  const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer } = useApp()
   const usdt = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
   const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   useMarket(30_000)
@@ -94,12 +105,67 @@ export default function Admin() {
   // lists it. Support lands on Support Chat, content on News.
   const visibleTabs = TABS.filter(t => (myScope === 'full' || (SCOPE_TABS[myScope] ?? []).includes(t.id)) && (t.id !== 'overview' || myScope === 'full' || myScope === 'finance'))
   useEffect(() => { if (!visibleTabs.some(t => t.id === tab)) setTab(myScope === 'support' ? 'support' : myScope === 'content' ? 'news' : visibleTabs[0]?.id ?? 'support') }, [tab, myScope]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Opening Admin forces a full pull (directory + overview) instead of
+  // waiting for the 60s heavy-poll cadence.
+  useEffect(() => { refreshServer() }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // Phase 3 UI state: feature switches, broadcast composer, global
   // search and the System Health API probe.
   const [feat, setFeat] = useState<any>(null)
   useEffect(() => { if (tab === 'features') { const f = { deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }; setFeat(f); setFeatSeed(JSON.stringify(f)) } }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- re-seed from server settings each time the tab opens
   const [bcTitle, setBcTitle] = useState(''); const [bcBody, setBcBody] = useState(''); const [bcBusy, setBcBusy] = useState(false)
   const [bcEmail, setBcEmail] = useState(false); const [bcArm, setBcArm] = useState(false)
+  // Database restore (full admin only): pick a backup JSON, type RESTORE
+  // to confirm, then POST it. The parsed backup is held in memory only.
+  const restoreFileRef = useRef<HTMLInputElement>(null)
+  const [restoreName, setRestoreName] = useState('')
+  const [restoreData, setRestoreData] = useState<any>(null)
+  const [restoreConfirm, setRestoreConfirm] = useState('')
+  const [restoreBusy, setRestoreBusy] = useState(false)
+  const [blobCache, setBlobCache] = useState<Record<string, string>>({})
+  const loadReceipt = async (id: string) => {
+    try { const r = await apiGet('/v1/admin/deposit-receipt/' + encodeURIComponent(id)); if (r?.receipt) setBlobCache(c => ({ ...c, ['dep:' + id]: r.receipt })) }
+    catch { toast({ kind: 'error', title: 'Could not load receipt' }) }
+  }
+  const loadLoanPhoto = async (id: string) => {
+    try { const r = await apiGet('/v1/admin/loan-photo/' + encodeURIComponent(id)); setBlobCache(c => ({ ...c, ...(r?.photo ? { ['loan:' + id]: r.photo } : {}), ...(r?.idPhoto ? { ['loanid:' + id]: r.idPhoto } : {}) })) }
+    catch { toast({ kind: 'error', title: 'Could not load photo' }) }
+  }
+  const pickRestoreFile = async (f: File | undefined) => {
+    setRestoreConfirm('')
+    if (!f) { setRestoreName(''); setRestoreData(null); return }
+    try {
+      const parsed = JSON.parse(await f.text())
+      // The download saves the backup object itself; tolerate a saved
+      // { backup: {...} } response wrapper too.
+      const backup = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        && parsed.backup && typeof parsed.backup === 'object' && !Array.isArray(parsed.backup)
+        ? parsed.backup : parsed
+      if (!backup || typeof backup !== 'object' || Array.isArray(backup) || !Object.keys(backup).length) throw new Error('That file does not look like a NovaWallet backup.')
+      setRestoreName(f.name); setRestoreData(backup)
+      toast({ kind: 'info', title: 'Backup file loaded', body: f.name + ' — type RESTORE below to enable the restore button.' })
+    } catch (e: any) {
+      setRestoreName(''); setRestoreData(null)
+      toast({ kind: 'error', title: 'Could not read that backup file', body: e?.message || 'The file is not valid JSON.' })
+    }
+  }
+  const runRestore = async () => {
+    if (!restoreData || restoreConfirm !== 'RESTORE' || restoreBusy) return
+    setRestoreBusy(true)
+    try {
+      const r = await apiPost('/v1/admin/restore', { confirm: 'RESTORE', backup: restoreData })
+      const detail = [r?.message, r?.detail].find(v => typeof v === 'string' && v)
+        || (r?.restored && typeof r.restored === 'object'
+          ? Object.entries(r.restored).map(([k, v]) => k + ': ' + v).join(' · ')
+          : typeof r?.restored === 'number' ? r.restored + ' records restored' : '')
+      toast({ kind: 'success', title: 'Database restored', body: detail || 'The backup has been applied. Fresh data is being pulled now.' })
+      setRestoreName(''); setRestoreData(null); setRestoreConfirm('')
+      if (restoreFileRef.current) restoreFileRef.current.value = ''
+      refreshServer()
+    } catch (e: any) {
+      const detail = typeof e?.data?.detail === 'string' && e.data.detail !== e.message ? e.data.detail : undefined
+      toast({ kind: 'error', title: e?.message || 'Restore failed', body: detail })
+    } finally { setRestoreBusy(false) }
+  }
   const [searchOpen, setSearchOpen] = useState(false); const [searchQ, setSearchQ] = useState('')
   const [apiHealth, setApiHealth] = useState<any>(null)
   useEffect(() => { if (tab !== 'health') return; setApiHealth(null); apiGet('/health').then(r => setApiHealth(r)).catch(() => setApiHealth({ ok: false })) }, [tab])
@@ -117,7 +183,7 @@ export default function Admin() {
   const downloadCsv = (name: string, rows: Record<string, any>[]) => {
     if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' })
     const keys = Object.keys(rows[0])
-    const csv = [keys.join(','), ...rows.map(r => keys.map(k => '"' + String(r[k] ?? '').replace(/"/g, '""') + '"').join(','))].join('\n')
+    const csv = [keys.map(csvCell).join(','), ...rows.map(r => keys.map(k => csvCell(r[k])).join(','))].join('\n')
     // UTF-8 BOM so Excel renders non-ASCII names (e.g. Bengali) correctly.
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click(); URL.revokeObjectURL(a.href)
   }
@@ -426,17 +492,17 @@ export default function Admin() {
               {db.deposits.length === 0 ? <Card><Empty title="No deposit requests" /></Card> : db.deposits.map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
                   <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt && !d.receipt.startsWith('data:image') ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p>
-                  {d.receipt?.startsWith('data:image') && <a href={d.receipt} target="_blank" rel="noreferrer" className="inline-block mt-1.5"><img src={d.receipt} alt="Payment receipt" className="h-20 w-auto max-w-[220px] rounded-xl border border-slate-200 dark:border-slate-700 object-cover" /><span className="block text-[11px] font-bold text-violet-600 mt-1">📎 View receipt</span></a>}<p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
+                  {(() => { const rc = d.receipt?.startsWith('data:image') ? d.receipt : blobCache['dep:' + d.id]; return rc ? <a href={rc} target="_blank" rel="noreferrer" className="inline-block mt-1.5"><img src={rc} alt="Payment receipt" className="h-20 w-auto max-w-[220px] rounded-xl border border-slate-200 dark:border-slate-700 object-cover" /><span className="block text-[11px] font-bold text-violet-600 mt-1">📎 View receipt</span></a> : d.hasReceipt ? <button onClick={() => void loadReceipt(d.id)} className="mt-1.5 text-[11px] font-bold text-violet-600">📎 Load receipt</button> : null })()}<p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY (tagged — admin-reviewed for now)' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
                   <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                   {d.status === 'pending' && <><Btn variant="success" className="!py-2" onClick={() => decideDeposit(d.id, true)}><Check size={15} /> Approve</Btn><Btn variant="danger" className="!py-2" onClick={() => decideDeposit(d.id, false)}><X size={15} /> Reject</Btn></>}
                 </Card>
               ))}
             </section>
             <Card className="p-5">
-              <h3 className="font-extrabold mb-2">Ledger integrity (double-entry)</h3>
+              <h3 className="font-extrabold mb-2">Ledger integrity</h3>
               <p className="text-sm text-slate-500">Completed transactions: <b>{db.txs.filter(t => t.status === 'completed').length}</b> · Fees collected: <b className="text-emerald-600">{usdt(Math.round(stats.fees))}</b> · Referral commissions paid: <b className="text-emerald-600">{usdt(stats.refPaid)}</b></p>
-              <p className="text-sm text-slate-500 mt-1">Every money movement writes a balanced double-entry pair on the server — debits always equal credits.</p>
-              <p className="text-sm text-slate-500 mt-1">Balances are never edited directly outside audited adjustments (see Users tab), which also write ledger entries.</p>
+              <p className="text-sm text-slate-500 mt-1">Every money movement is recorded on the server with its amount, fee and status, so balances can be reconciled against the transaction history.</p>
+              <p className="text-sm text-slate-500 mt-1">Balances are never edited directly outside audited adjustments (see Users tab), which are recorded in the statement like any other movement.</p>
             </Card>
           </div>
         )}
@@ -588,7 +654,7 @@ export default function Admin() {
                 {l.applicantName && (
                   <div className="mt-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 flex gap-3.5">
                     <div className="flex flex-col gap-2 shrink-0">
-                      {l.photo && <img src={l.photo} alt={l.applicantName} title="Applicant photo" className="w-16 h-16 rounded-2xl object-cover" />}
+                      {(() => { const ph = l.photo || blobCache['loan:' + l.id]; const idp = l.idPhoto || blobCache['loanid:' + l.id]; return <>{ph && <img src={ph} alt={l.applicantName} title="Applicant photo" className="w-16 h-16 rounded-2xl object-cover" />}{idp && <img src={idp} alt="ID photo" title="ID photo" className="w-16 h-16 rounded-2xl object-cover" />}{!ph && (l.hasPhoto || l.hasIdPhoto) && <button onClick={() => void loadLoanPhoto(l.id)} className="text-[11px] font-bold text-violet-600">Load photos</button>}</> })()}
                       {l.idPhoto && <img src={l.idPhoto} alt="ID document" title={l.idType ?? 'ID'} className="w-16 h-16 rounded-2xl object-cover" />}
                     </div>
                     <div className="grid sm:grid-cols-2 gap-x-5 gap-y-1 text-[13px] flex-1 min-w-0">
@@ -623,7 +689,7 @@ export default function Admin() {
         {tab === 'referrals' && (
           <div className="anim-fade-up space-y-4">
             <div className="grid grid-cols-3 gap-3">
-              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Commission rate</p><p className="text-xl font-extrabold mt-1">{db.settings.referralPct}%</p></Card>
+              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Commission rate (paid)</p><p className="text-xl font-extrabold mt-1">{Number((db.settings.referralPct * 0.1).toFixed(2))}%</p><p className="text-[10px] text-slate-400 mt-0.5">setting {db.settings.referralPct} × 0.1</p></Card>
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Total paid</p><p className="text-xl font-extrabold mt-1">{usdt(stats.refPaid)}</p></Card>
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Referred users</p><p className="text-xl font-extrabold mt-1">{Math.max(db.users.reduce((sum, u) => sum + (u.referralTotal ?? u.referralCount ?? 0), 0), db.users.filter(u => u.referredBy).length)}</p></Card>
             </div>
@@ -645,7 +711,7 @@ export default function Admin() {
                 <Input label="Message" placeholder="The app will be unavailable from 2:00–2:30 AM. Your funds are safe." value={bcBody} onChange={e => { setBcBody(e.target.value); setBcArm(false) }} />
                 <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer"><input type="checkbox" checked={bcEmail} onChange={e => { setBcEmail(e.target.checked); setBcArm(false) }} className="accent-violet-600 w-4 h-4" /> Also send by email</label>
                 <p className="text-xs text-slate-400">Recipients: <b className="text-slate-600 dark:text-slate-200">{db.users.length} users</b>{bcEmail ? ' — each also gets an email at their account address.' : ' — in-app notification only.'}</p>
-                <Btn className="w-full" variant={bcArm ? 'danger' : 'primary'} disabled={bcBusy} onClick={async () => { if (!bcTitle.trim() || !bcBody.trim()) return toast({ kind: 'error', title: 'Write a title and a message' }); if (!bcArm) { setBcArm(true); setTimeout(() => setBcArm(false), 4000); return } setBcBusy(true); const r = await broadcast(bcTitle.trim(), bcBody.trim(), bcEmail); setBcBusy(false); setBcArm(false); if (typeof r === 'string') return toast({ kind: 'error', title: r }); setBcTitle(''); setBcBody(''); setBcEmail(false); toast({ kind: 'success', title: 'Broadcast sent', body: r.sent !== undefined ? 'Delivered to ' + r.sent + ' user' + (r.sent === 1 ? '' : 's') + (r.emailed !== undefined ? ' · ' + r.emailed + ' emailed' : '') + '.' : 'Every user will see it in their notifications.' }) }}>{bcBusy ? 'Sending…' : bcArm ? '⚠️ Tap again to confirm — send to ' + db.users.length + ' users' + (bcEmail ? ' + email' : '') + '?' : 'Send broadcast'}</Btn>
+                <Btn className="w-full" variant={bcArm ? 'danger' : 'primary'} disabled={bcBusy} onClick={async () => { if (!bcTitle.trim() || !bcBody.trim()) return toast({ kind: 'error', title: 'Write a title and a message' }); if (!bcArm) { setBcArm(true); setTimeout(() => setBcArm(false), 4000); return } setBcBusy(true); const r = await broadcast(bcTitle.trim(), bcBody.trim(), bcEmail); setBcBusy(false); setBcArm(false); if (typeof r === 'string') return toast({ kind: 'error', title: r }); setBcTitle(''); setBcBody(''); setBcEmail(false); const rx = r as typeof r & { emailQueued?: number; emailNotQueued?: number; skippedSuspended?: number }; const parts: string[] = []; if (r.sent !== undefined) parts.push('Delivered to ' + r.sent + ' user' + (r.sent === 1 ? '' : 's')); if (rx.emailQueued !== undefined) parts.push(rx.emailQueued + ' email' + (rx.emailQueued === 1 ? '' : 's') + ' queued'); if (rx.emailNotQueued) parts.push(rx.emailNotQueued + ' email' + (rx.emailNotQueued === 1 ? '' : 's') + ' NOT queued'); if (rx.skippedSuspended) parts.push(rx.skippedSuspended + ' suspended account' + (rx.skippedSuspended === 1 ? '' : 's') + ' skipped'); if (rx.emailQueued === undefined && r.emailed !== undefined) parts.push(r.emailed + ' emailed'); toast({ kind: 'success', title: 'Broadcast sent', body: parts.length ? parts.join(' · ') + '.' : 'Every user will see it in their notifications.' }) }}>{bcBusy ? 'Sending…' : bcArm ? '⚠️ Tap again to confirm — send to ' + db.users.length + ' users' + (bcEmail ? ' + email' : '') + '?' : 'Send broadcast'}</Btn>
               </div>
             </Card>
           </div>
@@ -952,11 +1018,29 @@ export default function Admin() {
                 ) })}</div>
               )}
             </Card>
+            {myScope === 'full' && (
             <Card className="p-5">
               <h3 className="font-extrabold flex items-center gap-2"><Download size={17} className="text-violet-500" /> Database backup</h3>
-              <p className="text-xs text-slate-400 mt-1 mb-4">Download a full JSON snapshot of the live database — users, wallets, transactions, deposits, withdrawals, loans, KYC, tickets and settings. Keep it somewhere safe.</p>
-              <Btn onClick={async () => { try { const r = await apiGet('/v1/admin/backup'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.backup, null, 1)], { type: 'application/json' })); a.download = 'novawallet-backup.json'; a.click(); URL.revokeObjectURL(a.href); toast({ kind: 'success', title: 'Backup downloaded' }) } catch (e: any) { toast({ kind: 'error', title: e.message }) } }}>Download backup</Btn>
+              <p className="text-xs text-slate-400 mt-1 mb-4">Download a full JSON snapshot of the live database — users, wallets, transactions, deposits, withdrawals, loans, KYC, tickets and settings.</p>
+              <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 rounded-2xl bg-amber-50 dark:bg-amber-500/10 px-3.5 py-2.5 mb-4">⚠️ Sensitive file: the backup contains PIN hashes and other private account data. Store it somewhere safe and never share it.</p>
+              <Btn onClick={async () => { try { const r = await apiGet('/v1/admin/backup'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.backup, null, 1)], { type: 'application/json' })); a.download = 'novawallet-backup.json'; a.click(); URL.revokeObjectURL(a.href); toast({ kind: 'success', title: 'Backup downloaded', body: 'It contains PIN hashes — keep it private and somewhere safe.' }) } catch (e: any) { toast({ kind: 'error', title: e.message }) } }}>Download backup</Btn>
+              <div className="border-t border-slate-200/70 dark:border-slate-800 mt-5 pt-5">
+                <h4 className="font-extrabold text-sm flex items-center gap-2"><RotateCcw size={15} className="text-rose-500" /> Restore from backup</h4>
+                <p className="text-xs text-slate-400 mt-1 mb-3">Full admin only. Restoring <b>overwrites the live database</b> with the backup file — download a fresh backup first so you can undo it. This cannot be undone from here.</p>
+                <input ref={restoreFileRef} type="file" accept="application/json,.json" className="hidden" onChange={e => void pickRestoreFile(e.target.files?.[0])} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Btn variant="outline" onClick={() => restoreFileRef.current?.click()}>Choose backup JSON…</Btn>
+                  {restoreName && <span className="text-xs font-semibold text-slate-500 break-all">{restoreName}</span>}
+                </div>
+                {restoreData && (
+                  <div className="mt-3 space-y-3">
+                    <Input label="Type RESTORE to confirm" value={restoreConfirm} onChange={e => setRestoreConfirm(e.target.value)} placeholder="RESTORE" autoComplete="off" />
+                    <Btn variant="danger" className="w-full" disabled={restoreConfirm !== 'RESTORE' || restoreBusy} onClick={() => void runRestore()}>{restoreBusy ? <Loader2 size={16} className="animate-spin" /> : 'Restore database from this backup'}</Btn>
+                  </div>
+                )}
+              </div>
             </Card>
+            )}
           </div>
         )}
 
@@ -993,7 +1077,7 @@ export default function Admin() {
                 <Input label="Cash out fee %" type="number" step="0.1" value={setForm.cashoutFeePct} onChange={e => setSetForm(s => ({ ...s, cashoutFeePct: Number(e.target.value) }))} />
                 <Input label="Step-up verification above (BDT)" type="number" step="1000" value={setForm.stepUpThresholdBdt ?? 25000} onChange={e => setSetForm(s => ({ ...s, stepUpThresholdBdt: Number(e.target.value) }))} />
                 <Input label="First deposit bonus (%)" type="number" step="10" value={setForm.firstDepositBonusPct ?? 100} onChange={e => setSetForm(s => ({ ...s, firstDepositBonusPct: Number(e.target.value) }))} />
-                <Input label="Referral commission %" type="number" value={setForm.referralPct} onChange={e => setSetForm(s => ({ ...s, referralPct: Number(e.target.value) }))} />
+                <div><Input label="Referral commission %" type="number" value={setForm.referralPct} onChange={e => setSetForm(s => ({ ...s, referralPct: Number(e.target.value) }))} /><p className="text-[11px] text-slate-400 mt-1">Users actually receive this × 0.1 = <b>{Number(((setForm.referralPct || 0) * 0.1).toFixed(2))}%</b> of each referred deposit — that effective rate is what the Referral page shows.</p></div>
                 <Input label="Loan interest % / year" type="number" value={setForm.loanRatePct} onChange={e => setSetForm(s => ({ ...s, loanRatePct: Number(e.target.value) }))} />
                 <Input label="Min loan (USDT)" type="number" value={Math.round(setForm.minLoan / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, minLoan: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
                 <Input label="Max loan / limit (USDT)" type="number" value={Math.round(setForm.maxLoan / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, maxLoan: Math.round(Number(e.target.value) * s.bdtPerUsd), loanLimit: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
@@ -1004,7 +1088,7 @@ export default function Admin() {
               </div>
               <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Maintenance mode
                 <input type="checkbox" checked={setForm.maintenance} onChange={e => setSetForm(s => ({ ...s, maintenance: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
-              <Btn className="w-full" onClick={() => { const seed = JSON.parse(setSeed || '{}'); const { payMethods: _pm, features: _feat, ...rest } = setForm; const changed: Record<string, unknown> = {}; for (const [k, v] of Object.entries(rest)) if (JSON.stringify(v) !== JSON.stringify(seed[k])) changed[k] = v; if (!Object.keys(changed).length) return toast({ kind: 'info', title: 'No changes to save' }); void confirmToast(updateSettings(changed as Partial<typeof setForm>) as unknown, { kind: 'success', title: 'Settings saved' }).then(ok => { if (ok) setSetSeed(JSON.stringify({ ...db.settings, ...changed })) }) }}>Save settings</Btn>
+              <Btn className="w-full" onClick={() => { const seed = JSON.parse(setSeed || '{}'); const { payMethods: _pm, features: _feat, ...rest } = setForm; const changed: Record<string, unknown> = {}; for (const [k, v] of Object.entries(rest)) if (JSON.stringify(v) !== JSON.stringify(seed[k])) changed[k] = v; if (!Object.keys(changed).length) return toast({ kind: 'info', title: 'No changes to save' }); void (async () => { const err = await updateSettings(changed as Partial<typeof setForm>); if (err) return toast({ kind: 'error', title: 'Settings not saved', body: err }); toast({ kind: 'success', title: 'Settings saved' }); setSetSeed(JSON.stringify({ ...db.settings, ...changed })) })() }}>Save settings</Btn>
               <p className="text-xs text-slate-400">Payment methods supported: Bank Transfer and Crypto Deposit — the same in every region. Cryptocurrencies: 32 coins with live market data. Admin roles: Full (owner), Finance, Content, Support — enforced by the server on every request.</p>
             </Card>
           </div>
@@ -1028,7 +1112,8 @@ export default function Admin() {
           <div className="anim-fade-up">
             <Card className="p-5">
               <h3 className="font-extrabold text-rose-600 mb-2">Danger zone</h3>
-              <Btn variant="danger" onClick={() => { resetDemo(); toast({ kind: 'info', title: 'Demo data reset to seed' }) }}>Reset demo data</Btn>
+              <p className="text-xs text-slate-400 mb-3">Clears only this device's local copy of the app data. Nothing on the server is deleted or reset — balances, users and settings are untouched, and the app resyncs from the server on next sign-in.</p>
+              <Btn variant="danger" onClick={() => { resetDemo(); toast({ kind: 'info', title: 'Local data cleared on this device', body: 'Server data is unchanged. Sign in again to resync.' }) }}>Clear local data on this device</Btn>
             </Card>
           </div>
         )}
@@ -1587,7 +1672,7 @@ export function AdminUserPage() {
               {canSeeMoney && (
                 <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4">
                   <p className="font-extrabold text-sm mb-1">Feature blocks</p>
-                  <p className="text-xs text-slate-400 mb-3">Block individual services for this user only. Each switch saves immediately.</p>
+                  <p className="text-xs text-slate-400 mb-3">Block individual services for this user only. Each switch saves immediately. Granularity limits: blocking Cash Out does <b>not</b> stop Send Money or Payment (block those separately); blocking Deposit does <b>not</b> stop money arriving from other users; staking is gated under the Trade &amp; Swap block (there is no separate staking switch); and admin approvals respect these blocks, so a blocked user's pending request cannot be approved into that service.</p>
                   {!extras ? <p className="text-sm text-slate-400">Loading…</p> : (
                     <div className="space-y-2">
                       {FEATURE_BLOCKS.map(f => (
@@ -1639,7 +1724,7 @@ export function AdminUserPage() {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                 <p className="font-extrabold text-sm">Statement <span className="text-slate-400 font-semibold">— latest activity · tap a row for details, hold & cancel</span></p>
-                <Btn variant="outline" className="!py-1.5 !text-xs shrink-0" onClick={() => { const rows = byDateDesc(db.txs.filter(t => t.userId === u.id)); if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' }); const csv = [['Date', 'Transaction ID', 'Title', 'Category', 'Amount (BDT)', 'Status'].join(','), ...rows.map(t => [new Date(t.createdAt).toISOString(), t.id, '"' + String(t.title).replace(/"/g, '""') + '"', t.category, t.amount, t.status].join(','))].join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'statement-' + u.username + '.csv'; a.click(); URL.revokeObjectURL(a.href) }}><Download size={13} /> Export CSV</Btn>
+                <Btn variant="outline" className="!py-1.5 !text-xs shrink-0" onClick={() => { const rows = byDateDesc(db.txs.filter(t => t.userId === u.id)); if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' }); const csv = [['Date', 'Transaction ID', 'Title', 'Category', 'Amount (BDT)', 'Status'].map(csvCell).join(','), ...rows.map(t => [new Date(t.createdAt).toISOString(), t.id, t.title, t.category, t.amount, t.status].map(csvCell).join(','))].join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })); a.download = 'statement-' + u.username + '.csv'; a.click(); URL.revokeObjectURL(a.href) }}><Download size={13} /> Export CSV</Btn>
               </div>
                 {stmt.length === 0 ? <p className="text-sm text-slate-400">No transactions yet.</p> : (
                   <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
@@ -1716,9 +1801,9 @@ export function AdminUserPage() {
                   </div>
                 ))}
                 {canSeeMoney && (() => { const activeCount = extras ? extras.sessions.filter((x: any) => !x.revoked).length : 0; return (
-                  <Btn variant="danger" className="w-full" disabled={!extras || activeCount === 0 || revokeBusy} onClick={async () => { if (!revokeArm) { setRevokeArm(true); setTimeout(() => setRevokeArm(false), 4000); return } setRevokeBusy(true); try { const r = await apiPost('/v1/admin/sessions/revoke-all', { userId: suidOf(u) }); const n = typeof r?.revoked === 'number' ? r.revoked : activeCount; toast({ kind: 'success', title: 'Force logout done', body: n + ' session' + (n === 1 ? '' : 's') + ' revoked — ' + u.name + ' is signed out on every device.' }); loadExtras() } catch (e: any) { toast({ kind: 'error', title: e.message || 'Force logout failed' }) } finally { setRevokeBusy(false); setRevokeArm(false) } }}>{revokeBusy ? <Loader2 size={16} className="animate-spin" /> : revokeArm ? '⚠️ Tap again to confirm — sign out ' + activeCount + ' session' + (activeCount === 1 ? '' : 's') + '?' : 'Force logout all devices' + (extras ? ' (' + activeCount + ' active)' : '')}</Btn>
+                  <Btn variant="danger" className="w-full" disabled={!extras || activeCount === 0 || revokeBusy} onClick={async () => { if (!revokeArm) { setRevokeArm(true); setTimeout(() => setRevokeArm(false), 4000); return } setRevokeBusy(true); try { const r = await apiPost('/v1/admin/sessions/revoke-all', { userId: suidOf(u) }); const n = typeof r?.revoked === 'number' ? r.revoked : activeCount; toast({ kind: 'success', title: 'Force logout done', body: n + ' session' + (n === 1 ? '' : 's') + ' revoked — ' + u.name + ' must sign in again on every device, and push notifications stay stopped until they do.' }); loadExtras() } catch (e: any) { toast({ kind: 'error', title: e.message || 'Force logout failed' }) } finally { setRevokeBusy(false); setRevokeArm(false) } }}>{revokeBusy ? <Loader2 size={16} className="animate-spin" /> : revokeArm ? '⚠️ Tap again to confirm — sign out ' + activeCount + ' session' + (activeCount === 1 ? '' : 's') + '?' : 'Force logout all devices' + (extras ? ' (' + activeCount + ' active)' : '')}</Btn>
                 ) })()}
-                <p className="text-[11px] text-slate-400">Revoking a session signs that device out on its next request.</p>
+                <p className="text-[11px] text-slate-400">Revoking a session signs that device out on its next request; the user must sign in again, and push notifications to that device stop until they do. Force logout revokes every session at once.</p>
               </div>
             )}
             {section === 'risk' && (() => {

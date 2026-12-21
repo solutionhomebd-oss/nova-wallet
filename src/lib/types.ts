@@ -54,7 +54,7 @@ export interface Tx {
 export interface LedgerEntry { id: string; txId: string; account: string; debit: number; credit: number; createdAt: string }
 export interface DepositReq {
   id: string; userId: string; method: string; amount: number; trxId: string
-  receipt?: string; status: 'pending' | 'approved' | 'rejected'; createdAt: string
+  receipt?: string; hasReceipt?: boolean; status: 'pending' | 'approved' | 'rejected'; createdAt: string
   /** Automation-ready routing data: which channel (PayMethod id + kind), how it
       settles, and the normalized reference (trxId trimmed + uppercased) that a
       future provider/matcher keys on. providerRef is filled by the provider
@@ -70,8 +70,8 @@ export interface Loan {
   id: string; userId: string; amount: number; months: number; ratePct: number
   emi: number; totalPayable: number; paid: number
   status: 'pending' | 'approved' | 'rejected' | 'active' | 'repaid'; createdAt: string
-  applicantName?: string; phone?: string; whatsapp?: string; nid?: string; photo?: string
-  idType?: string; idPhoto?: string
+  applicantName?: string; phone?: string; whatsapp?: string; nid?: string; photo?: string; hasPhoto?: boolean
+  idType?: string; idPhoto?: string; hasIdPhoto?: boolean
   guarantorName?: string; guarantorPhone?: string
   processingFee?: number; feeStatus?: 'unpaid' | 'submitted' | 'paid'; feeMethod?: string; feeTxRef?: string
   autoChecks?: AutoChecks

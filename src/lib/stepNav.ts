@@ -13,7 +13,32 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
  */
 export function usePushedHistory() {
   const navigate = useNavigate()
+  const location = useLocation()
   const pushedRef = useRef(0)
+  // React Router stamps each history entry with an index (history.state.idx).
+  // Browser/phone back and forward fire popstate without going through
+  // push()/back(), so resync the pushed counter from the index delta —
+  // otherwise a later in-app back would navigate(-1) past this wizard.
+  const idxRef = useRef<number | null>(typeof window !== 'undefined' && typeof window.history.state?.idx === 'number' ? window.history.state.idx : null)
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const idx = typeof e.state?.idx === 'number' ? e.state.idx : null
+      if (idx !== null && idxRef.current !== null) {
+        pushedRef.current = Math.max(0, pushedRef.current + (idx - idxRef.current))
+      } else if (pushedRef.current > 0) {
+        pushedRef.current -= 1 // no index available: assume a back step
+      }
+      if (idx !== null) idxRef.current = idx
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  // Keep the tracked index current after our own push/replace navigations
+  // (popstate already set it for back/forward, so this is a no-op there).
+  useEffect(() => {
+    const idx = typeof window !== 'undefined' && typeof window.history.state?.idx === 'number' ? window.history.state.idx : null
+    if (idx !== null) idxRef.current = idx
+  }, [location])
   const push = useCallback((to: string) => { pushedRef.current += 1; navigate(to) }, [navigate])
   const replace = useCallback((to: string) => { navigate(to, { replace: true }) }, [navigate])
   const back = useCallback((fallback: string) => {

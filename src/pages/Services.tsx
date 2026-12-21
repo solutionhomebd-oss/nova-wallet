@@ -5,7 +5,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
 import { fileToScaledDataUrl, fmtDateTime, fmtUSDT, isRasterImage, RASTER_IMAGE_ACCEPT } from '../lib/utils'
-import { apiGet } from '../lib/api'
+import { apiGet, floorFee } from '../lib/api'
 import { usePushedHistory, useStepParam } from '../lib/stepNav'
 import type { PayMethod } from '../lib/types'
 
@@ -96,18 +96,28 @@ export function AddMoney() {
   let view: 'channels' | 'methods' | 'deposit' = params.get('view') === 'methods' ? 'methods' : params.get('view') === 'deposit' ? 'deposit' : 'channels'
   if (submitted) view = 'channels'
   else if (view === 'methods' && (singleStep || !chanMethods.length)) view = singleStep && chanMethods.length ? 'deposit' : 'channels'
-  else if (view === 'deposit' && !paramMethod && !(singleStep && chanMethods.length)) view = chanMethods.length ? 'methods' : 'channels'
+  else if (view === 'deposit' && !paramMethod && !(singleStep && chanMethods.length) && !(methodParam && allMethods.length === 0)) view = chanMethods.length ? 'methods' : 'channels'
   const urlFor = (v: 'channels' | 'methods' | 'deposit', c: DepChannel, methodId?: string) =>
     v === 'channels' ? location.pathname
       : location.pathname + '?view=' + v + '&channel=' + c + (v === 'deposit' && methodId ? '&method=' + encodeURIComponent(methodId) : '')
+  // Deep link (?view=deposit&method=…): payMethods hydrate from the server
+  // after first paint, so an unknown method id may simply not have arrived
+  // yet. Wait for hydration (bounded) before stripping the method param.
+  const [hydrateWaitDone, setHydrateWaitDone] = useState(false)
+  useEffect(() => { const t = setTimeout(() => setHydrateWaitDone(true), 4000); return () => clearTimeout(t) }, [])
+  const waitingForMethods = !!methodParam && !paramMethod && allMethods.length === 0 && !hydrateWaitDone
   const canonicalUrl = view === 'deposit'
     ? urlFor('deposit', channel, (paramMethod ?? chanMethods[0])?.id)
     : view === 'methods' ? urlFor('methods', channel) : location.pathname
   useEffect(() => {
+    if (waitingForMethods) return // keep the deep-linked method until payMethods hydrate
     if (location.pathname + location.search !== canonicalUrl) hist.replace(canonicalUrl)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname, location.search, canonicalUrl])
+  }, [location.pathname, location.search, canonicalUrl, waitingForMethods])
   const [ack, setAck] = useState(false)
+  // The acknowledgement confirms a specific amount + method + TrxID —
+  // changing any of them (incl. picking another method) clears it.
+  useEffect(() => { setAck(false) }, [methodParam, channel])
   const fileRef = useRef<HTMLInputElement>(null)
   const mine = db.deposits.filter(d => d.userId === user?.id)
   const bonusPct = db.settings.firstDepositBonusPct ?? 100
@@ -127,7 +137,7 @@ export function AddMoney() {
     if (!amtBDT || amtBDT < minBDT) return toast({ kind: 'error', title: 'Minimum deposit is ' + fmtUSDT(10) })
     if (amtInput > 10000) return toast({ kind: 'error', title: 'Maximum deposit is ' + fmtUSDT(10000) + ' per transaction' })
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
-    const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
+    const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' /* stable placeholder — a timestamp would break the idempotency cache key across retries */, receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
     setLastAmt(amtBDT); setLastMethodLabel(methodLabel); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setReceiptName(''); setAck(false); setSubmitted(true); hist.resetTo(location.pathname)
   }
@@ -176,7 +186,7 @@ export function AddMoney() {
       {firstDep && view === 'channels' && (
         <div className="rounded-[28px] bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-5 mb-4 shadow-xl shadow-orange-500/20">
           <p className="font-extrabold text-lg">🎁 First deposit? Get {bonusPct}% extra{bonusPct === 100 ? ' — 2x your money!' : ''}</p>
-          <p className="text-sm text-white/90 mt-1">We match your first approved deposit with a {bonusPct}% bonus, credited the moment it is approved{bonusPct === 100 ? ' — deposit 50, receive 100 total' : ''}. It also counts toward Level 2 — 82.64 USDT in total deposits unlocks Cash Out &amp; Payment.</p>
+          <p className="text-sm text-white/90 mt-1">We match your first approved deposit with a {bonusPct}% bonus, credited the moment it is approved{bonusPct === 100 ? ' — deposit 50, receive 100 total' : ''}. It also counts toward Level 2 — {fmtUSDT(10000 / db.settings.bdtPerUsd)} in total deposits unlocks Cash Out &amp; Payment.</p>
         </div>
       )}
 
@@ -198,7 +208,7 @@ export function AddMoney() {
           {mine.length === 0 ? <Card><Empty title="No deposits yet" /></Card> : (
             <div className="space-y-2">{mine.map(d => (
               <Card key={d.id} className="p-4 flex items-center gap-3">
-                <div className="flex-1 min-w-0"><p className="font-bold break-words">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
+                <div className="flex-1 min-w-0"><p className="font-bold break-words">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify (admin-reviewed for now)' : ''} · {fmtDateTime(d.createdAt)}</p></div>
                 <Badge tone={statusTone(d.status)}>{d.status}</Badge>
               </Card>))}
             </div>
@@ -230,6 +240,9 @@ export function AddMoney() {
         </div>
       )}
 
+      {view === 'deposit' && !activeMethod && waitingForMethods && (
+        <Card className="p-6 text-center anim-fade-up"><Loader2 size={28} className="mx-auto animate-spin text-violet-500" /><p className="text-sm font-semibold text-slate-500 mt-3">Loading payment methods…</p></Card>
+      )}
       {view === 'deposit' && activeMethod && (
         <div className="anim-fade-up">
           <button onClick={() => hist.back(singleStep ? location.pathname : urlFor('methods', channel))} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
@@ -309,7 +322,7 @@ export function AddMoney() {
 
           <div className="space-y-4 mt-5">
             <div>
-              <Input label={`${t('dep_amount_sent')} (USDT)`} type="number" placeholder="e.g. 50" value={amount} onChange={e => setAmount(e.target.value)} />
+              <Input label={`${t('dep_amount_sent')} (USDT)`} type="number" placeholder="e.g. 50" value={amount} onChange={e => { setAmount(e.target.value); setAck(false) }} />
               {amtInput > 0 && <p className="text-sm font-bold text-slate-500 dark:text-slate-400 mt-1.5">= ৳{amtBDT.toLocaleString('en-US')}</p>}
             </div>
             {firstDep && amtBDT > 0 && (
@@ -318,7 +331,7 @@ export function AddMoney() {
                 <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtAmt(amtInput)} + bonus {fmtAmt(bonusAmt)} = <b>{fmtAmt(amtInput + bonusAmt)}</b> in your wallet when the deposit is approved.</p>
               </div>
             )}
-            <Input label={isCrypto ? 'Transaction hash (optional)' : activeMethod.kind === 'binance' ? 'Binance order / transaction ID' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
+            <Input label={isCrypto ? 'Transaction hash (optional)' : activeMethod.kind === 'binance' ? 'Binance order / transaction ID' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => { setTrx(e.target.value); setAck(false) }} />
             <div>
               <span className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Payment receipt (optional)</span>
               <input ref={fileRef} type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => {
@@ -373,13 +386,13 @@ export function CashOut() {
   const [cstep, goCstep, backCstep, resetCstep] = useStepParam(2, () => amtBDT >= 50 && !!dest.trim())
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPct = db.settings.cashoutFeePct * (1 - disc / 100)
-  const fee = Math.round(amtBDT * effPct / 100)
+  const fee = floorFee(Math.round(amtBDT * effPct / 100)) // server floors any non-zero fee at ৳1
   const mine = db.withdrawals.filter(d => d.userId === user?.id)
   const w = user ? walletOf(user.id) : null
   const submit = async () => {
     if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
     if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
-    if (user && user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Cash out unlocks at Level 2 — reach 82.64 USDT in deposits or refer 50 friends.' })
+    if (user && user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Cash out unlocks at Level 2 — reach ' + fmtUSDT(10000 / db.settings.bdtPerUsd) + ' in deposits or refer 50 friends.' })
     const suThC = db.settings.stepUpThresholdBdt ?? 0
     if (suThC && amtBDT > suThC) {
       if (!stepPw) return setErrMsg('This cash out is above ৳' + suThC.toLocaleString() + ' — enter your account password for the extra verification.')
@@ -402,7 +415,7 @@ export function CashOut() {
       {user && user.level < 2 && (
         <div className="rounded-2xl border border-amber-300/70 bg-amber-50 dark:bg-amber-500/10 p-4 mb-4 flex items-center gap-3">
           <Award size={20} className="text-amber-500 shrink-0" />
-          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex-1">Cash out needs Level 2. It unlocks automatically at 82.64 USDT in total deposits or 50 referrals.</p>
+          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex-1">Cash out needs Level 2. It unlocks automatically at {fmtUSDT(10000 / db.settings.bdtPerUsd)} in total deposits or 50 referrals.</p>
           <Btn variant="outline" onClick={() => navigate('/level')}>Unlock</Btn>
         </div>
       )}
@@ -410,12 +423,12 @@ export function CashOut() {
         <StepBar steps={['Details', 'Review', 'Confirm']} current={cstep} />
         {cstep === 0 && (
           <div className="space-y-4 anim-fade-up">
-            <Select label="Network" value={activeNetwork} onChange={(e: any) => setNetwork(e.target.value)}>{networks.map(n => <option key={n}>{n}</option>)}</Select>
+            <Select label="Network" value={activeNetwork} onChange={(e: any) => { setNetwork(e.target.value); setPin(''); setStepPw('') }}>{networks.map(n => <option key={n}>{n}</option>)}</Select>
             <div className="relative">
-              <Input label="Amount (USDT)" type="number" value={amount} onChange={e => setAmount(e.target.value)} />
-              <MaxBtn onClick={() => setAmount(String(Math.floor((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100))} />
+              <Input label="Amount (USDT)" type="number" value={amount} onChange={e => { setAmount(e.target.value); setPin(''); setStepPw('') }} />
+              <MaxBtn onClick={() => { setAmount(String(Math.floor((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100)); setPin(''); setStepPw('') }} />
             </div>
-            <Input label={destLabel} value={dest} onChange={e => setDest(e.target.value)} />
+            <Input label={destLabel} value={dest} onChange={e => { setDest(e.target.value); setPin(''); setStepPw('') }} />
             <WizardNav nextLabel="Review cash out" onNext={() => {
               if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
               if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
@@ -509,7 +522,7 @@ export function SendMoney() {
   const amtBDT = Math.round(toBDT(amt))
   const discS = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPctS = db.settings.sendFeePct * (1 - discS / 100)
-  const fee = Math.round(amtBDT * effPctS / 100 * 100) / 100
+  const fee = floorFee(Math.round(amtBDT * effPctS / 100 * 100) / 100) // server floors any non-zero fee at ৳1
   const w = user ? walletOf(user.id) : null
   // Step in ?step= so back returns to the previous step; review/confirm
   // need a recipient + valid amount (also blocks back-after-submit).

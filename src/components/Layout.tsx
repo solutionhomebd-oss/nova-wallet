@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { Bell, CreditCard, Home, LogOut, MonitorSmartphone, Moon, Newspaper, ShieldCheck, Sun, User as UserIcon, ArrowLeftRight } from 'lucide-react'
 import LogoMark from './LogoMark'
@@ -27,6 +28,24 @@ export default function Layout() {
   const confirm = useConfirm()
   const askLogout = () => confirm.confirm({ title: 'Log out?', body: 'Your login stays saved on this device — unlock again any time with your PIN, fingerprint or password.', confirmLabel: 'Log out', onConfirm: () => { lockNow() } })
   const unread = db.notifications.filter(n => n.userId === user?.id && !n.read).length
+  // Service-worker update prompt: when a new SW takes control (deploy),
+  // offer a reload instead of silently running the stale bundle. The
+  // first-ever install also fires controllerchange — that one is ignored
+  // because there was no previous controller.
+  const [updateReady, setUpdateReady] = useState(false)
+  const hadController = useRef(typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? !!navigator.serviceWorker.controller : false)
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const onController = () => { if (hadController.current) setUpdateReady(true); hadController.current = true }
+    const onMessage = (e: MessageEvent) => { if (e.data?.type === 'SW_UPDATED' && hadController.current) setUpdateReady(true) }
+    navigator.serviceWorker.addEventListener('controllerchange', onController)
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    // Ask the browser to check for a newer SW now and hourly while open.
+    const check = () => { navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}) }
+    check()
+    const iv = setInterval(check, 60 * 60 * 1000)
+    return () => { navigator.serviceWorker.removeEventListener('controllerchange', onController); navigator.serviceWorker.removeEventListener('message', onMessage); clearInterval(iv) }
+  }, [])
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop sidebar */}
@@ -71,6 +90,13 @@ export default function Layout() {
         </header>
 
         <main className="max-w-3xl mx-auto px-4 pt-5 pb-28 lg:pb-10">
+          {updateReady && (
+            <div className="mb-4 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-800 dark:text-violet-200 px-4 py-3 text-sm font-semibold flex items-center gap-3">
+              <span className="flex-1">✨ A new version of NovaWallet is available.</span>
+              <button onClick={() => window.location.reload()} className="shrink-0 rounded-xl bg-violet-600 text-white px-3.5 py-1.5 text-xs font-extrabold active:scale-95 transition">Reload</button>
+              <button onClick={() => setUpdateReady(false)} aria-label="Dismiss update notice" className="shrink-0 text-violet-500 font-extrabold px-1">✕</button>
+            </div>
+          )}
           {db.settings.maintenance && user?.role !== 'admin' && (
             <div className="mb-4 rounded-2xl bg-amber-100 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 px-4 py-3 text-sm font-semibold">⚠️ {t('maintenance_on')}</div>
           )}

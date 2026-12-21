@@ -10,6 +10,9 @@ import { useStepParam } from '../lib/stepNav'
 
 export function Referral() {
   const { user, db, toast, t, fmtMoney } = useApp()
+  // The server actually pays referralPct x 0.1 (default 5 -> 0.5%) — show
+  // the effective rate users receive, not the raw admin setting.
+  const effRefPct = Number((db.settings.referralPct * 0.1).toFixed(2))
   if (!user) return null
   const link = `https://novawallet.pp.ua/r/${user.referralCode}`
   // Server-authoritative referral data: loadState ships myReferrals,
@@ -47,7 +50,7 @@ export function Referral() {
       </div>
       <div className="mt-4 rounded-3xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 p-4 flex items-start gap-3">
         <Gift size={22} className="text-emerald-500 shrink-0 mt-0.5" />
-        <p className="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed">When a friend joins with your code and completes <b>KYC verification</b>, they automatically get a <b>$5 bonus</b> and you get <b>$10</b> — credited instantly, no need to claim. You also keep earning {db.settings.referralPct}% commission on their deposits.</p>
+        <p className="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed">When a friend joins with your code and completes <b>KYC verification</b>, they automatically get a <b>$5 bonus</b> and you get <b>$10</b> — credited instantly, no need to claim. You also keep earning {effRefPct}% commission on their deposits.</p>
       </div>
       <Card className="p-5 mt-4 space-y-3">
         <div className="flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-4 py-3">
@@ -109,6 +112,14 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
   const docsOkG = !!(appName.trim() && phoneNum.replace(/\D/g, '').length >= 6 && whatsapp.trim() && nid.trim() && idPhoto && photo && gName.trim() && gPhone.trim())
   const [wstep, goWstep, backWstep, resetWstep] = useStepParam(3, st => amtBDTg >= db.settings.minLoan && amtBDTg <= db.settings.maxLoan && amtBDTg <= effLimitG && (st < 2 || docsOkG))
   const [applyBusy, setApplyBusy] = useState(false); const [feeBusy, setFeeBusy] = useState(false)
+  // Single-flight guard for every PIN verify (repay / close / NOC / apply):
+  // a double tap must not verify twice or submit twice.
+  const [pinBusy, setPinBusy] = useState(false)
+  const verifyPinOnce = async (): Promise<string | null> => {
+    if (pinBusy) return 'Please wait — verifying your PIN…'
+    setPinBusy(true)
+    try { return await verifyTxPin(txPin) } finally { setPinBusy(false) }
+  }
   const navigate = useNavigate(); const go = (v: LoanView) => navigate(v === 'hub' ? '/loan' : '/loan/' + v); const [closeDone, setCloseDone] = useState(false); const [closeArm, setCloseArm] = useState(false); const [txPin, setTxPin] = useState(''); const [okModal, setOkModal] = useState<{ title: string; rows: [string, string][] } | null>(null); const [errMsg, setErrMsg] = useState('')
   if (!user) return null
   const s = db.settings
@@ -150,15 +161,15 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
     return true
   }
   const submit = async () => {
-    if (applyBusy) return
-    if (user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Loans unlock at Level 2 — reach 82.64 USDT in deposits or refer 50 friends.' })
-    const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr)
-    if (!validateDocs()) return
-    if (amtBDT < s.minLoan || amtBDT > s.maxLoan) return toast({ kind: 'error', title: `Loan amount must be between ${fmtMoney(s.minLoan)} and ${fmtMoney(s.maxLoan)}` })
-    if (amtBDT > effLoanLimit) return toast({ kind: 'error', title: user.loanLimitOverride ? `Your personal loan limit is ${fmtMoney(effLoanLimit)}.` : `Your Level ${user.level} loan limit is ${fmtMoney(effLoanLimit)} — upgrade your level for a higher limit.` })
+    if (applyBusy || pinBusy) return
+    if (user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Loans unlock at Level 2 — reach ' + fmtUSDT(10000 / db.settings.bdtPerUsd) + ' in deposits or refer 50 friends.' })
+    setApplyBusy(true)
+    const pinErr = await verifyPinOnce(); if (pinErr) { setApplyBusy(false); return setErrMsg(pinErr) }
+    if (!validateDocs()) { setApplyBusy(false); return }
+    if (amtBDT < s.minLoan || amtBDT > s.maxLoan) { setApplyBusy(false); return toast({ kind: 'error', title: `Loan amount must be between ${fmtMoney(s.minLoan)} and ${fmtMoney(s.maxLoan)}` }) }
+    if (amtBDT > effLoanLimit) { setApplyBusy(false); return toast({ kind: 'error', title: user.loanLimitOverride ? `Your personal loan limit is ${fmtMoney(effLoanLimit)}.` : `Your Level ${user.level} loan limit is ${fmtMoney(effLoanLimit)} — upgrade your level for a higher limit.` }) }
     // Await the server before claiming success — previously the success
     // modal showed instantly, even when the server rejected the apply.
-    setApplyBusy(true)
     const err = await (applyLoan(amtBDT, mo, { applicantName: appName.trim(), phone: code + ' ' + phoneNum.trim(), whatsapp: whatsapp.trim(), nid: nid.trim(), photo, guarantorName: gName.trim(), guarantorPhone: gPhone.trim(), idType, idPhoto }) as unknown as Promise<string | null | undefined>).finally(() => setApplyBusy(false))
     if (typeof err === 'string' && err) return setErrMsg(err)
     setSubmittedSummary({ amtBDT, mo, emi: calc.emi }); setSubmittedApp(true); setTxPin(''); setAmount(''); setAck(false); resetWstep(); setOkModal({ title: 'Application submitted 🎉', rows: [['Amount', fmtMoney(amtBDT)], ['Duration', mo + ' months'], ['Monthly EMI', fmtMoney(calc.emi)], ['Status', 'Pending approval'], ['Note', 'Loans are never auto-approved — an admin reviews every application.']] })
@@ -187,7 +198,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
               {methods.length === 0 && <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-sm font-semibold text-amber-700 dark:text-amber-200">Currently Unavailable — no payment methods are configured right now. Please contact support.</p>}
               <div className="space-y-2">
                 {methods.map(m => (
-                  <button key={m.id} onClick={() => setFeeMethod(m.id)} className="w-full text-left">
+                  <button key={m.id} onClick={() => { setFeeMethod(m.id); setFeeRef('') }} className="w-full text-left">
                     <ModalRow><span className="flex items-center gap-2.5"><span className={`w-4 h-4 rounded-full border-2 shrink-0 ${sel.id === m.id ? 'bg-violet-600 border-violet-600' : 'border-slate-300 dark:border-slate-600'}`} /><span className="font-bold text-sm">{m.kind === 'crypto' ? '₿ ' : m.kind === 'binance' ? '◆ ' : m.kind === 'mfs' ? '📱 ' : '🏦 '}{payMethodTitle(m)}</span></span></ModalRow>
                   </button>
                 ))}
@@ -210,7 +221,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
       {user.level < 2 && (
         <div className="rounded-2xl border border-amber-300/70 bg-amber-50 dark:bg-amber-500/10 p-4 mb-4 flex items-center gap-3">
           <Award size={20} className="text-amber-500 shrink-0" />
-          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex-1">Loans need Level 2. It unlocks automatically at 82.64 USDT in total deposits or 50 referrals.</p>
+          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex-1">Loans need Level 2. It unlocks automatically at {fmtUSDT(10000 / db.settings.bdtPerUsd)} in total deposits or 50 referrals.</p>
           <Btn variant="outline" onClick={() => navigate('/level')}>Unlock</Btn>
         </div>
       )}
@@ -293,8 +304,8 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             </div>
             <PinField pin={txPin} setPin={setTxPin} />
             <div className="flex gap-2">
-              <div className="flex-1"><Input label="Repay amount" type="number" placeholder="e.g. 50" value={repayAmt[active.id] ?? ''} onChange={e => setRepayAmt(r => ({ ...r, [active.id]: e.target.value }))} /></div>
-              <Btn className="self-end !py-3" onClick={async () => { const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); const payAmt = Math.round(toBDT(Number(repayAmt[active.id]) || 0)); const err = await repayLoan(active, payAmt); if (err) setErrMsg(err); else { setOkModal({ title: 'Repayment successful ✓', rows: [['Loan', active.id], ['You paid', fmtMoney(payAmt)], ['Remaining after this', fmtMoney(Math.max(outstanding - payAmt, 0))], ['Status', outstanding - payAmt <= 0 ? 'Fully repaid 🎉' : 'Active']] }); setRepayAmt(r => ({ ...r, [active.id]: '' })); setTxPin('') } }}>Repay</Btn>
+              <div className="flex-1"><Input label="Repay amount" type="number" placeholder="e.g. 50" value={repayAmt[active.id] ?? ''} onChange={e => { setRepayAmt(r => ({ ...r, [active.id]: e.target.value })); setTxPin('') }} /></div>
+              <Btn className="self-end !py-3" disabled={pinBusy} onClick={async () => { if (pinBusy) return; const pinErr = await verifyPinOnce(); if (pinErr) return setErrMsg(pinErr); const payAmt = Math.round(toBDT(Number(repayAmt[active.id]) || 0)); const err = await repayLoan(active, payAmt); if (err) setErrMsg(err); else { setOkModal({ title: 'Repayment successful ✓', rows: [['Loan', active.id], ['You paid', fmtMoney(payAmt)], ['Remaining after this', fmtMoney(Math.max(outstanding - payAmt, 0))], ['Status', outstanding - payAmt <= 0 ? 'Fully repaid 🎉' : 'Active']] }); setRepayAmt(r => ({ ...r, [active.id]: '' })); setTxPin('') } }}>{pinBusy ? 'Verifying…' : 'Repay'}</Btn>
             </div>
             <button onClick={() => setRepayAmt(r => ({ ...r, [active.id]: String(Math.round(fromBDT(active.emi) * 100) / 100) }))} className="text-xs font-bold text-violet-600">Use EMI amount ({fmtMoney(active.emi)})</button>
           </Card>
@@ -326,7 +337,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">Closing pays the entire remaining balance from your wallet at once. The loan is marked repaid immediately — no more EMIs.</p>
             <PinField pin={txPin} setPin={setTxPin} />
-            <Btn variant="danger" className="w-full py-3.5" onClick={async () => { if (!closeArm) { setCloseArm(true); setTimeout(() => setCloseArm(false), 4000); return } const pinErr = await verifyTxPin(txPin); if (pinErr) { setErrMsg(pinErr); setCloseArm(false); return } const err = await repayLoan(active, outstanding); if (err) { toast({ kind: 'error', title: err }); setCloseArm(false) } else { setCloseArm(false); setCloseDone(true); setTxPin(''); setOkModal({ title: 'Loan closed 🎉', rows: [['Loan', active.id], ['Paid off', fmtMoney(outstanding)], ['Status', 'Closed'], ['Next step', 'Request your NOC from the Loan hub']] }); toast({ kind: 'success', title: 'Loan closed', body: 'Your loan has been fully repaid.' }) } }}>{closeArm ? '⚠️ Tap again to confirm — pay ' + fmtMoney(outstanding) + ' and close' : 'Close loan — pay ' + fmtMoney(outstanding)}</Btn>
+            <Btn variant="danger" className="w-full py-3.5" disabled={pinBusy} onClick={async () => { if (pinBusy) return; if (!closeArm) { setCloseArm(true); setTimeout(() => setCloseArm(false), 4000); return } const pinErr = await verifyPinOnce(); if (pinErr) { setErrMsg(pinErr); setCloseArm(false); return } const err = await repayLoan(active, outstanding); if (err) { toast({ kind: 'error', title: err }); setCloseArm(false) } else { setCloseArm(false); setCloseDone(true); setTxPin(''); setOkModal({ title: 'Loan closed 🎉', rows: [['Loan', active.id], ['Paid off', fmtMoney(outstanding)], ['Status', 'Closed'], ['Next step', 'Request your NOC from the Loan hub']] }); toast({ kind: 'success', title: 'Loan closed', body: 'Your loan has been fully repaid.' }) } }}>{closeArm ? '⚠️ Tap again to confirm — pay ' + fmtMoney(outstanding) + ' and close' : 'Close loan — pay ' + fmtMoney(outstanding)}</Btn>
           </Card>
         ) : repaidLoans.length > 0 ? (
           <Card className="p-5 text-center"><CheckCircle2 size={44} className="mx-auto text-emerald-500" /><p className="font-extrabold mt-3">Already closed</p><p className="text-sm text-slate-500 mt-1">Your loan {repaidLoans[0].id} is fully repaid. Head to Request NOC for your certificate.</p></Card>
@@ -348,7 +359,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
               ) : (
                 <>
                 <PinField pin={txPin} setPin={setTxPin} />
-                <Btn className="w-full" onClick={async () => { const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); setTxPin(''); setOkModal({ title: 'NOC requested ✓', rows: [['Loan', l.id], ['Status', 'Requested'], ['Delivery', 'Your certificate arrives in the Support chat']] }); addTicket('NOC request — ' + l.id, 'Hello, I have fully repaid my loan ' + l.id + ' (' + fmtMoney(l.amount) + ', total paid ' + fmtMoney(l.totalPayable) + '). Please issue my No Objection Certificate (NOC).'); toast({ kind: 'success', title: 'NOC requested', body: 'Our team will prepare your certificate and reply in Support.' }) }}>Request NOC for {l.id}</Btn>
+                <Btn className="w-full" disabled={pinBusy} onClick={async () => { if (pinBusy) return; const pinErr = await verifyPinOnce(); if (pinErr) return setErrMsg(pinErr); setTxPin(''); setOkModal({ title: 'NOC requested ✓', rows: [['Loan', l.id], ['Status', 'Requested'], ['Delivery', 'Your certificate arrives in the Support chat']] }); addTicket('NOC request — ' + l.id, 'Hello, I have fully repaid my loan ' + l.id + ' (' + fmtMoney(l.amount) + ', total paid ' + fmtMoney(l.totalPayable) + '). Please issue my No Objection Certificate (NOC).'); toast({ kind: 'success', title: 'NOC requested', body: 'Our team will prepare your certificate and reply in Support.' }) }}>{pinBusy ? 'Verifying PIN…' : 'Request NOC for ' + l.id}</Btn>
                 </>
               )}
             </Card>)})}
@@ -381,9 +392,9 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             <StepBar steps={['Eligibility', 'Documents', 'Verify', 'Acknowledge']} current={wstep} />
             {wstep === 0 && (
               <div className="space-y-4 anim-fade-up">
-                <Input label={`Amount in ${currency} (min ${fmtMoney(s.minLoan)} – max ${fmtMoney(s.maxLoan)})`} type="number" value={amount} onChange={e => setAmount(e.target.value)} />
+                <Input label={`Amount in ${currency} (min ${fmtMoney(s.minLoan)} – max ${fmtMoney(s.maxLoan)})`} type="number" value={amount} onChange={e => { setAmount(e.target.value); setAck(false); setTxPin('') }} />
                 {currency !== 'BDT' && amt > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} at today's rate.</p>}
-                <Select label="Duration" value={months} onChange={(e: any) => setMonths(e.target.value)}>
+                <Select label="Duration" value={months} onChange={(e: any) => { setMonths(e.target.value); setAck(false); setTxPin('') }}>
                   {[3, 6, 12, 18, 24].map(m => <option key={m} value={m}>{m} months</option>)}
                 </Select>
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-2.5">
@@ -446,8 +457,8 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             {wstep === 2 && (
               <div className="space-y-4 anim-fade-up">
                 <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 border border-violet-100 dark:border-violet-500/20 p-4">
-                  <p className="font-extrabold text-sm">🤖 AI document check</p>
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">We read the details from your documents and flag anything that looks off. Correct any field right here — the checks update as you type. In this demo the checks run on your device; with the live backend, an AI reads the document photo itself.</p>
+                  <p className="font-extrabold text-sm">🤖 Document check</p>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">These checks run on your device from the details you entered and flag anything that looks off — correct any field right here and they update as you type. An admin reviews your documents before any decision; loans are never auto-approved.</p>
                 </div>
                 {idPhoto && <img src={idPhoto} alt="ID document" className="w-full max-h-44 object-cover rounded-2xl border border-slate-200 dark:border-slate-700" />}
                 <div className="space-y-2.5">
@@ -459,7 +470,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <CheckLine ok={!!idPhoto && !!photo}>Document photo and your photo attached</CheckLine>
                 </div>
                 <div className="rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 space-y-4">
-                  <p className="font-extrabold text-sm">Edit the details the AI read</p>
+                  <p className="font-extrabold text-sm">Edit your details</p>
                   <Input label="Full name" value={appName} onChange={e => setAppName(e.target.value)} />
                   <Input label={`${idType} number`} value={nid} onChange={e => setNid(e.target.value)} />
                   <Input label="WhatsApp number" value={whatsapp} onChange={e => setWhatsapp(e.target.value)} />
@@ -486,7 +497,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <span className="text-sm leading-relaxed">I confirm that all information and documents in this application are correct, and I agree to repay the loan in monthly instalments of <b>{fmtMoney(Math.round(calc.emi))}</b> as shown above.</span>
                 </label>
                 <PinField pin={txPin} setPin={setTxPin} />
-                <WizardNav onBack={backWstep} nextLabel={applyBusy ? 'Submitting…' : 'Submit for Approval'} nextDisabled={!ack || txPin.length !== 4 || applyBusy} onNext={submit} />
+                <WizardNav onBack={backWstep} nextLabel={pinBusy ? 'Verifying PIN…' : applyBusy ? 'Submitting…' : 'Submit for Approval'} nextDisabled={!ack || txPin.length !== 4 || applyBusy || pinBusy} onNext={submit} />
               </div>
             )}
           </>
@@ -549,8 +560,8 @@ export function LevelPage() {
           <div className="flex items-center gap-3 mt-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4">
             {depTotal >= 10000 ? <CheckCircle2 size={22} className="text-emerald-500 shrink-0" /> : <Wallet size={22} className="text-slate-400 shrink-0" />}
             <div className="flex-1">
-              <p className="font-bold text-sm">Deposit 82.64 USDT in total</p>
-              <p className="text-xs text-slate-500">{fmtUSDT(depTotal / db.settings.bdtPerUsd)} of 82.64 USDT deposited{depTotal > 0 && depTotal < 10000 ? ' — ' + fmtUSDT((10000 - depTotal) / db.settings.bdtPerUsd) + ' to go' : ''}</p>
+              <p className="font-bold text-sm">Deposit {fmtUSDT(10000 / db.settings.bdtPerUsd)} in total</p>
+              <p className="text-xs text-slate-500">{fmtUSDT(depTotal / db.settings.bdtPerUsd)} of {fmtUSDT(10000 / db.settings.bdtPerUsd)} deposited{depTotal > 0 && depTotal < 10000 ? ' — ' + fmtUSDT((10000 - depTotal) / db.settings.bdtPerUsd) + ' to go' : ''}</p>
               <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 mt-2 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all" style={{ width: depPct + '%' }} /></div>
             </div>
             <Btn onClick={() => navigate('/add')}>Add Money</Btn>

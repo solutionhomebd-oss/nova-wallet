@@ -21,7 +21,7 @@ const SUPPORT_CHANNELS: { label: string; href: string | null; icon: typeof Mail;
   { label: 'Email', href: 'mailto:support@novawallet.pp.ua', icon: Mail, cls: 'bg-violet-600' },
 ]
 export default function Profile() {
-  const { user, db, walletOf, updateProfile, changePassword, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, signOut, submitKyc, revokeSession, toast, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, requestUpgrade, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, t, lang, setLanguage, currency, currencyIsAuto, detectedCurrency, setCurrency, fmtMoney } = useApp()
+  const { user, db, walletOf, updateProfile, changePassword, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, signOut, submitKyc, revokeSession, toast, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, requestUpgrade, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, t, lang, setLanguage, currency, currencyIsAuto, detectedCurrency, setCurrency, fmtMoney } = useApp()
   const wEarlyP = db.wallets.find(x => x.userId === user?.id)
   const { coins } = useMarket(wEarlyP && Object.entries(wEarlyP.holdings).some(([s, a]) => s !== 'USDT' && a > 0) ? 10_000 : 60_000)
   const navigate = useNavigate()
@@ -34,12 +34,10 @@ export default function Profile() {
     else if ((location.state as any)?.openSupport) { navigate('/support', { replace: true }) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const [appInstalled, setAppInstalled] = useState(() => window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any).standalone === true)
-  useEffect(() => {
-    const done = () => setAppInstalled(true)
-    window.addEventListener('appinstalled', done)
-    return () => window.removeEventListener('appinstalled', done)
-  }, [])
+  // "Installed" only when this window IS the installed app (standalone
+  // display mode). The appinstalled event firing in a browser tab does
+  // not make this tab the installed app.
+  const appInstalled = window.matchMedia?.('(display-mode: standalone)').matches || (navigator as any).standalone === true
   const doInstall = async () => {
     if (appInstalled) return toast({ kind: 'success', title: 'NovaWallet is already installed on this device.' })
     const r = await promptInstall()
@@ -51,9 +49,7 @@ export default function Profile() {
   const [fp, setFp] = useState({ email: user?.email ?? '', pin: '', next: '', confirm: '' })
   const [fpMethod, setFpMethod] = useState<'email' | 'pin'>('email')
   const [fpOtp, setFpOtp] = useState('')
-  const [fpOtpDemo, setFpOtpDemo] = useState<string | null>(null)
   const [fpOtpVerified, setFpOtpVerified] = useState(false)
-  const [fpMode, setFpMode] = useState<'server' | 'local'>('server')
   const [fpGrant, setFpGrant] = useState<string | null>(null)
   const [fpBusy, setFpBusy] = useState(false)
   const [fpSent, setFpSent] = useState(false)
@@ -62,51 +58,33 @@ export default function Profile() {
     if (fpBusy) return
     setFpBusy(true)
     try {
+      // Server-emailed code only (newest code wins). An unreachable API
+      // or unavailable email delivery is an honest error — a code is
+      // never generated or shown on this device.
       const r = await requestEmailOtp(fp.email)
       if (r.error) { toast({ kind: 'error', title: r.error }); return }
-      if (r.emailed) {
-        setFpMode('server'); setFpOtpDemo(null)
-        if (r.waitSeconds > 0) fpWaitToast(r.waitSeconds)
-        else toast({ kind: 'success', title: 'Verification code sent', body: 'Check your inbox for a 6-digit code.' })
-        setFpSent(true); setFpOtp(''); setFpOtpVerified(false)
-      } else {
-        const lr = requestPasswordOtp(fp.email)
-        if (lr.error) { toast({ kind: 'error', title: lr.error }); return }
-        setFpMode('local')
-        if (lr.waitSeconds > 0) { fpWaitToast(lr.waitSeconds); setFpOtpDemo(null); setFpSent(true); setFpOtpVerified(false); return }
-        setFpOtpDemo(lr.otp); setFpSent(true); setFpOtp(''); setFpOtpVerified(false)
-        toast({ kind: 'success', title: 'Verification code sent', body: 'Check your inbox for a 6-digit code.' })
-      }
+      if (r.waitSeconds > 0) fpWaitToast(r.waitSeconds)
+      else toast({ kind: 'success', title: 'Verification code sent', body: 'Check your inbox for a 6-digit code.' })
+      setFpSent(true); setFpOtp(''); setFpOtpVerified(false)
     } finally { setFpBusy(false) }
   }
   const verifyFpCodeP = async () => {
     if (fpBusy) return
-    if (fpMode === 'server') {
-      setFpBusy(true)
-      try {
-        const r = await verifyEmailOtp(fp.email, fpOtp)
-        if (r.error) { toast({ kind: 'error', title: r.error }); return }
-        setFpGrant(r.grant); setFpOtpVerified(true); toast({ kind: 'success', title: 'Email verified ✓', body: 'Now choose your new password.' })
-      } finally { setFpBusy(false) }
-    } else {
-      const e = verifyPasswordOtp(fp.email, fpOtp)
-      if (e) { toast({ kind: 'error', title: e }); return }
-      setFpOtpVerified(true); toast({ kind: 'success', title: 'Email verified ✓', body: 'Now choose your new password.' })
-    }
+    setFpBusy(true)
+    try {
+      const r = await verifyEmailOtp(fp.email, fpOtp)
+      if (r.error) { toast({ kind: 'error', title: r.error }); return }
+      setFpGrant(r.grant); setFpOtpVerified(true); toast({ kind: 'success', title: 'Email verified ✓', body: 'Now choose your new password.' })
+    } finally { setFpBusy(false) }
   }
   const doResetOtpP = async () => {
     if (fpBusy) return
-    if (fpMode === 'server') {
-      setFpBusy(true)
-      try {
-        const e = await resetPasswordByGrant(fp.email, fpGrant || '', fp.next)
-        if (e) { toast({ kind: 'error', title: e }); return }
-      } finally { setFpBusy(false) }
-    } else {
-      const e = resetPasswordWithOtp(fp.email, fpOtp, fp.next)
+    setFpBusy(true)
+    try {
+      const e = await resetPasswordByGrant(fp.email, fpGrant || '', fp.next)
       if (e) { toast({ kind: 'error', title: e }); return }
-    }
-    setModal(null); setFp({ email: user?.email ?? fp.email, pin: '', next: '', confirm: '' }); setFpOtp(''); setFpOtpDemo(null); setFpOtpVerified(false); setFpSent(false); setFpGrant(null)
+    } finally { setFpBusy(false) }
+    setModal(null); setFp({ email: user?.email ?? fp.email, pin: '', next: '', confirm: '' }); setFpOtp(''); setFpOtpVerified(false); setFpSent(false); setFpGrant(null)
     toast({ kind: 'success', title: 'Password reset complete', body: 'Use your new password the next time you log in or unlock.' })
   }
   const doResetPinP = async () => {
@@ -114,10 +92,7 @@ export default function Profile() {
     setFpBusy(true)
     try {
       const e = await resetPasswordByPin(fp.email, fp.pin, fp.next)
-      if (e === 'account_not_on_server') {
-        const le = resetPassword(fp.email, fp.pin, fp.next)
-        if (le) { toast({ kind: 'error', title: le }); return }
-      } else if (e) { toast({ kind: 'error', title: e }); return }
+      if (e) { toast({ kind: 'error', title: e }); return }
     } finally { setFpBusy(false) }
     setModal(null); setFp({ email: user?.email ?? fp.email, pin: '', next: '', confirm: '' })
     toast({ kind: 'success', title: 'Password reset complete', body: 'Use your new password the next time you log in or unlock.' })
@@ -469,7 +444,7 @@ export default function Profile() {
           </div>
         ) : (
           <div className="space-y-5">
-            <Input label="Account email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => { setFp(s => ({ ...s, email: e.target.value })); setFpOtpDemo(null); setFpOtpVerified(false); setFpOtp(''); setFpSent(false); setFpGrant(null) }} />
+            <Input label="Account email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => { setFp(s => ({ ...s, email: e.target.value })); setFpOtpVerified(false); setFpOtp(''); setFpSent(false); setFpGrant(null) }} />
             {!fpSent ? (
               <>
                 <p className="text-sm text-slate-500 leading-relaxed">We'll send a <b>6-digit verification code</b> to this email address. Enter the code on the next step to prove it's you.</p>
@@ -480,7 +455,6 @@ export default function Profile() {
                 <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
                   <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{fp.email}</b>. It expires in 2 minutes.</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
-                  {fpOtpDemo && <p className="text-xs font-bold text-violet-600 dark:text-violet-300 mt-2.5">Demo mode — your code is shown here: <span className="font-mono text-base tracking-[.3em]">{fpOtpDemo}</span></p>}
                 </div>
                 {!fpOtpVerified ? (
                   <>
@@ -724,7 +698,7 @@ export default function Profile() {
                   <span className="text-2xl font-extrabold">{methodsOn}/3</span>
                 </div>
                 <div className="h-2 rounded-full bg-white/20 mt-3.5 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all" style={{ width: (methodsOn / 3 * 100) + '%' }} /></div>
-                <p className="text-[11px] text-white/70 mt-2.5 leading-relaxed">Your login stays saved on this device. Unlock fast with PIN or fingerprint — your password always works as a fallback.</p>
+                <p className="text-[11px] text-white/70 mt-2.5 leading-relaxed">Your login stays saved on this device. Unlock fast with PIN or fingerprint (a local lock only) — your account password always works as a fallback and is still required to sign in.</p>
               </div>
               <div className="space-y-3">
                 <div className="rounded-3xl border-2 border-emerald-500/50 bg-emerald-50/60 dark:bg-emerald-500/5 px-4 py-4">
@@ -747,7 +721,7 @@ export default function Profile() {
                       {pinValConfirm.length === 4 && pinVal.length === 4 && pinValConfirm !== pinVal && <p className="text-center text-sm font-bold text-rose-500">PINs don't match yet.</p>}
                       <div className="flex gap-2">
                         <Btn variant="ghost" className="flex-1 py-3" onClick={() => { setPinEdit(false); setPinVal(''); setPinValConfirm('') }}>Cancel</Btn>
-                        <Btn className="flex-1 py-3" disabled={pinVal.length !== 4 || pinValConfirm !== pinVal} onClick={() => { const e = setDevicePin(pinVal); if (e) return toast({ kind: 'error', title: e }); setPinEdit(false); setPinVal(''); setPinValConfirm(''); toast({ kind: 'success', title: 'Login PIN saved on this device', body: 'Next time you can unlock in seconds.' }) }}>Save PIN</Btn>
+                        <Btn className="flex-1 py-3" disabled={pinVal.length !== 4 || pinValConfirm !== pinVal} onClick={async () => { const e = await setDevicePin(pinVal); if (e) return toast({ kind: 'error', title: e }); setPinEdit(false); setPinVal(''); setPinValConfirm(''); toast({ kind: 'success', title: 'Login PIN saved on this device', body: 'Next time you can unlock in seconds.' }) }}>Save PIN</Btn>
                       </div>
                     </div>
                   ) : (
@@ -760,11 +734,11 @@ export default function Profile() {
                 <div className={`rounded-3xl border-2 px-4 py-4 ${fingerprintSet ? 'border-violet-500 bg-violet-50/70 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
                   <div className="flex items-center gap-3">
                     <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-600 text-white flex items-center justify-center shrink-0"><Fingerprint size={20} /></span>
-                    <div className="flex-1 min-w-0"><p className="font-extrabold text-sm">Fingerprint / Face unlock</p><p className="text-xs text-slate-500 mt-0.5">{appInstalled ? 'The fastest way in — one touch, no typing. Your fingerprint never leaves this device.' : 'Available inside the installed app only. Install NovaWallet, open the installed app, then set it up here.'}</p></div>
+                    <div className="flex-1 min-w-0"><p className="font-extrabold text-sm">Fingerprint / Face unlock</p><p className="text-xs text-slate-500 mt-0.5">{appInstalled ? 'One touch to unlock the app on this device. This is a local lock only — it does not sign you in and never replaces your account password. Your fingerprint never leaves this device.' : 'Available inside the installed app only. Install NovaWallet, open the installed app, then set it up here.'}</p></div>
                     {fingerprintSet ? <Badge tone="green">On</Badge> : <Badge tone="slate">Off</Badge>}
                   </div>
                   <div className="flex gap-2 mt-3.5">
-                    {!fingerprintSet && appInstalled && <Btn className="!py-2.5 flex-1" onClick={async () => { const e = await setupFingerprint(); if (e) return toast({ kind: 'error', title: e }); toast({ kind: 'success', title: 'Fingerprint login is on', body: 'Unlock with one touch from now on.' }) }}><Fingerprint size={16} /> Set up fingerprint</Btn>}
+                    {!fingerprintSet && appInstalled && <Btn className="!py-2.5 flex-1" onClick={async () => { const e = await setupFingerprint(); if (e) return toast({ kind: 'error', title: e }); toast({ kind: 'success', title: 'Fingerprint unlock is on', body: 'Unlock this device with one touch. Your password still protects sign-in.' }) }}><Fingerprint size={16} /> Set up fingerprint</Btn>}
                     {!fingerprintSet && !appInstalled && <Btn className="!py-2.5 flex-1" onClick={doInstall}><Smartphone size={16} /> Install the app first</Btn>}
                     {fingerprintSet && <Btn variant="ghost" className="!py-2.5 flex-1" onClick={() => { clearFingerprint(); toast({ kind: 'success', title: 'Fingerprint removed from this device' }) }}>Remove fingerprint</Btn>}
                   </div>
@@ -772,7 +746,7 @@ export default function Profile() {
               </div>
               <div className="rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 px-4 py-3 mt-4 flex gap-2.5">
                 <Lock size={16} className="text-slate-500 shrink-0 mt-0.5" />
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">PIN and fingerprint live <b>only on this device</b> — they are never uploaded. Lock the app any time from the top bar; the lock screen will ask for one of these methods.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">PIN and fingerprint are a <b>local lock on this device only</b> — they are never uploaded, do not sign you in, and never replace your account password. Lock the app any time from the top bar; the lock screen will ask for one of these methods.</p>
               </div>
               <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
             </>
@@ -821,8 +795,8 @@ export default function Profile() {
       </Modal>
       <Modal open={modal === 'terms'} onClose={() => setModal(null)} title={t('p_terms')}>
         <div className="space-y-2.5">
-          <ModalRow><p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed"><b>Terms:</b> NovaWallet is a demo digital finance platform. Deposits and withdrawals are processed only after admin verification. Loans are subject to admin approval and KYC. Crypto prices are indicative market data, not a guarantee of executable price.</p></ModalRow>
-          <ModalRow><p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed"><b>Privacy:</b> We store only the data needed to operate your wallet. Passwords and PINs are hashed. Financial movements are recorded in an immutable double-entry ledger for audit. We never sell personal data.</p></ModalRow>
+          <ModalRow><p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed"><b>Terms:</b> NovaWallet is a digital finance platform. Deposits and withdrawals are processed only after admin verification. Loans are subject to admin approval and KYC. Crypto prices are indicative market data, not a guarantee of executable price.</p></ModalRow>
+          <ModalRow><p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed"><b>Privacy:</b> We store only the data needed to operate your wallet. Passwords and PINs are hashed. Financial movements are recorded in your transaction history with their amount, fee and status, so balances can be checked against that history. We never sell personal data.</p></ModalRow>
         </div>
         <div className="grid grid-cols-2 gap-2 mt-3">
           <Btn variant="outline" className="py-3" onClick={() => { setModal(null); navigate('/terms') }}>Full Terms of Service</Btn>

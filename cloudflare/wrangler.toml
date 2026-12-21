@@ -1,0 +1,19 @@
+# NovaWallet API Worker — deploy config (draft, 2026-11-20)
+# Fill database_id after the D1 database "novawallet-db" is created.
+name = "novawallet-api"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "novawallet-db"
+database_id = "ecbf947e-38ca-4673-a94f-a83269be161d"
+
+# Workers AI (KYC/loan vision auto-checks read env.AI; flag-only).
+[ai]
+binding = "AI"
+
+# Cron: support sweep + daily pruning (scheduled handler in worker.js;
+# both behind atomic settings gates, so 10-minute ticks are cheap).
+[triggers]
+crons = ["*/10 * * * *"]

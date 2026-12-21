@@ -31,7 +31,16 @@ export default function Home() {
   const [hide, setHide] = useState(false)
   const [bd, setBd] = useState<null | 'total' | 'available' | 'locked' | 'crypto'>(null)
   const [bannerIdx, setBannerIdx] = useState(0)
-  const activeBanners = db.banners.filter(b => b.active)
+  const activeBanners = db.banners.filter(b => b.active).map(b => {
+    // The shipped seed banners promise fixed numbers ("Earn 5%",
+    // "Instant loan up to ৳100,000", "Zero-fee USDT deposits"). Rewrite
+    // that seed copy from live settings so it can never over-promise;
+    // banners an admin edited (different title) pass through untouched.
+    if (b.id === 'b1' && b.title.startsWith('Earn 5%')) return { ...b, title: 'Earn ' + Number((db.settings.referralPct * 0.1).toFixed(2)) + '% on every referral', subtitle: 'Invite friends, earn commission on their deposits.' }
+    if (b.id === 'b2' && b.title.startsWith('Instant loan')) return { ...b, title: 'Loan up to ' + fmtMoney(db.settings.maxLoan), subtitle: 'Apply in minutes. Admin-reviewed, transparent EMI — never auto-approved.' }
+    if (b.id === 'b3' && b.title.startsWith('Zero-fee')) return { ...b, title: 'USDT deposits', subtitle: 'Deposit crypto directly to your NovaWallet address — credited after admin review.' }
+    return b
+  })
   useEffect(() => {
     if (activeBanners.length < 2) return
     const t = setInterval(() => setBannerIdx(i => (i + 1) % activeBanners.length), 5000)
@@ -133,7 +142,7 @@ export default function Home() {
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('referral_earnings')}</h3><Link to="/referral" className="text-violet-600"><ChevronRight /></Link></div>
           <p className="text-3xl font-extrabold text-violet-600">{fmtMoney(refEarned)}</p>
-          <p className="text-sm text-slate-500 mt-1">{myRefCount} {t('friends_joined')} · {db.settings.referralPct}% {t('commission_rate')}</p>
+          <p className="text-sm text-slate-500 mt-1">{myRefCount} {t('friends_joined')} · {Number((db.settings.referralPct * 0.1).toFixed(2))}% {t('commission_rate')}</p>
         </Card>
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('latest_news')}</h3><Link to="/news" className="text-violet-600"><ChevronRight /></Link></div>

@@ -8,7 +8,7 @@ import { fmtBDT } from './utils'
 import { hashSecret, nowISO, rid, uid } from './utils'
 import { createUserWithEmailAndPassword, EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut as fbSignOut, updatePassword as fbUpdatePassword } from 'firebase/auth'
 import { firebaseAuth } from './firebase'
-import { apiBootstrap, apiMe, apiGet, apiPost, authToken, errCode, publicPost } from './api'
+import { apiBootstrap, apiMe, apiGet, apiPost, authToken, errCode, publicPost, ME_UNREACHABLE, NETWORK_ERROR_MESSAGE, newIdempotencyKey } from './api'
 import LogoLoader from '../components/LogoLoader'
 
 const KEY = 'novawallet.db.v3'
@@ -95,6 +95,10 @@ function load(): DB {
       })
       if (!Array.isArray((db as any).sessions)) (db as any).sessions = []
       db.users.forEach(u => { if (!u.level) u.level = u.role === 'admin' ? 4 : u.kyc === 'verified' ? 2 : 1 })
+      // Purge legacy local-reset artifacts; Firebase-known accounts keep
+      // no local password hash. (A pre-Firebase account's hash survives
+      // only until its one-time migration login wipes it.)
+      db.users.forEach(u => { delete u.resetOtpHash; delete u.resetOtpExpires; if (u.fbUid) u.passwordHash = '' })
       db.news.forEach(n => { if (!n.coin) n.coin = ({ Bitcoin: 'BTC', Ethereum: 'ETH' } as any)[n.category] ?? 'NOVA' })
       return db
     }
@@ -130,20 +134,18 @@ interface Ctx {
   appInstalled: boolean
   devicePinSet: boolean
   fingerprintSet: boolean
-  setDevicePin: (pin: string) => string | null
+  setDevicePin: (pin: string) => Promise<string | null>
   clearDevicePin: () => void
   setupFingerprint: () => Promise<string | null>
   clearFingerprint: () => void
-  unlockWithPin: (pin: string) => string | null
+  unlockWithPin: (pin: string) => Promise<string | null>
   unlockWithFingerprint: () => Promise<string | null>
-  unlockWithPassword: (password: string) => string | null
+  unlockWithPassword: (password: string) => Promise<string | null>
   lockNow: () => void
   signOut: () => void
-  resetPassword: (email: string, pin: string, newPassword: string) => string | null
   addUserPayMethod: (type: 'bank' | 'crypto', label: string, detail: string) => void
   updateUserPayMethod: (id: string, type: 'bank' | 'crypto', label: string, detail: string) => void
   removeUserPayMethod: (id: string) => void
-  requestPasswordOtp: (email: string) => { error: string | null; otp: string | null; waitSeconds: number }
   requestEmailOtp: (email: string) => Promise<{ error: string | null; emailed: boolean; waitSeconds: number }>
   resetPasswordByPin: (email: string, pin: string, newPassword: string) => Promise<string | null>
   verifyResetPin: (email: string, pin: string) => Promise<string | null>
@@ -157,8 +159,6 @@ interface Ctx {
   confirmEmailChange: (code: string) => Promise<string | null>
   verifyEmailOtp: (email: string, code: string) => Promise<{ error: string | null; grant: string | null }>
   resetPasswordByGrant: (email: string, grant: string, newPassword: string) => Promise<string | null>
-  verifyPasswordOtp: (email: string, otp: string) => string | null
-  resetPasswordWithOtp: (email: string, otp: string, newPassword: string) => string | null
   register: (p: { name: string; username: string; email: string; phone: string; password: string; pin: string; referralCode?: string; turnstileToken?: string; verifyGrant?: string }) => Promise<string | null>
   checkUsername: (username: string) => Promise<{ available: boolean; valid: boolean } | null>
   walletOf: (userId: string) => DB['wallets'][number]
@@ -237,7 +237,10 @@ interface Ctx {
   /** Send a notification to EVERY user (server broadcast), optionally also
       by email. Returns the server's { sent, emailed } counts (either may be
       absent on an older server) or an error string. */
-  broadcast: (title: string, body: string, email?: boolean) => Promise<{ sent?: number; emailed?: number } | string>
+  broadcast: (title: string, body: string, email?: boolean) => Promise<{ sent?: number; emailed?: number; emailQueued?: number; emailNotQueued?: number; skippedSuspended?: number } | string>
+  /** Force a full server pull now (state + directory + admin overview),
+      bypassing the poll cadence — e.g. when the Admin panel opens. */
+  refreshServer: () => void
   /** RBAC: change an admin's scope, or promote/demote a user (owner only, server-enforced). */
   setAdminScope: (userId: string, scope: string) => void
   setAdminRole: (userId: string, role: 'admin' | 'user') => void
@@ -250,10 +253,55 @@ export const useApp = () => { const c = useContext(AppCtx); if (!c) throw new Er
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<DB>(load)
-  type PendingBoot = { email: string; username: string; name: string; phone: string; needsPin: boolean; reason: string; pinHash?: string; passwordHash?: string; fbUid?: string; localId?: string }
+  type PendingBoot = { email: string; username: string; name: string; phone: string; needsPin: boolean; reason: string; pinHash?: string; fbUid?: string; localId?: string }
   const [pendingBootstrap, setPendingBootstrap] = useState<PendingBoot | null>(null)
   const suppressPersistRef = useRef(false)
   const [userId, setUserId] = useState<string | null>(() => localStorage.getItem(SESSION))
+  // Identity generation: bumped on every login/register/sign-out so a slow
+  // background sync started for a previous session can never apply its
+  // state (or kick the user to setup) after a different session took over.
+  const sessionGenRef = useRef(0)
+  const bumpSessionGen = () => ++sessionGenRef.current
+  // Polling discipline: one pull at a time (in-flight guard), every pull
+  // carries a sequence number and a response that is no longer the newest
+  // pull is discarded instead of applied, and the heavy slices
+  // (directory + admin overview/scoped-data) refresh at most every 60s —
+  // the 10s poll only re-pulls /v1/state so balances stay fresh.
+  const pullSeqRef = useRef(0)
+  const pullInFlightRef = useRef(false)
+  const lastHeavyPullRef = useRef(0)
+  // Short-lived grant from POST /v1/password/verify-pin, forwarded to
+  // reset-by-pin. Kept in memory only, keyed to the verified email + PIN
+  // (hashed), and dropped at its server expiry.
+  const pinResetGrantRef = useRef<{ email: string; pinHash: string; grant: string; expiresAt: number } | null>(null)
+  const signingOutRef = useRef(false)
+  // True while `gen` is still the live session and the signed-in user is
+  // either `uid` or not set yet (login in flight — the generation check
+  // is what stops a signed-out/superseded login from resurrecting).
+  const stillCurrent = (gen: number, uid?: string | null, allowUid?: string | null) =>
+    gen === sessionGenRef.current && (uid == null || userIdRef.current == null || userIdRef.current === uid || userIdRef.current === allowUid)
+  // Idempotency: one key per submit intent. Identical payload retried
+  // within 60s (e.g. after a timeout) reuses the key so the server can
+  // dedupe; a successful submit clears the entry, so intentionally
+  // repeating the same transaction afterwards gets a fresh key.
+  const userIdRef = useRef(userId); userIdRef.current = userId
+  const idemCacheRef = useRef(new Map<string, { key: string; at: number }>())
+  const idemCacheKey = (action: string, payload: Record<string, unknown>) => {
+    const { pin: _pin, password: _pw, ...safe } = payload as any
+    return action + '|' + JSON.stringify(safe)
+  }
+  const idemKeyFor = (action: string, payload: Record<string, unknown>): string => {
+    const ck = idemCacheKey(action, payload)
+    const now = Date.now()
+    for (const [k, v] of idemCacheRef.current) if (now - v.at > 60000) idemCacheRef.current.delete(k)
+    const hit = idemCacheRef.current.get(ck)
+    if (hit) return hit.key
+    const key = newIdempotencyKey()
+    idemCacheRef.current.set(ck, { key, at: now })
+    return key
+  }
+  const idemDone = (action: string, payload: Record<string, unknown>) => { idemCacheRef.current.delete(idemCacheKey(action, payload)) }
+  const withIdem = (action: string, payload: Record<string, unknown>) => ({ ...payload, idempotencyKey: idemKeyFor(action, payload) })
   // A quick refresh inside the SAME tab goes straight back in (no lock) — UNLESS
   // the app was explicitly locked (Log out, idle or away lock): that lock is
   // PERSISTED (nova.locked), so refreshing on the lock screen can never bypass
@@ -490,6 +538,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // on the server after first sight. (Real records occur when the
         // account was created on this very device — gating the refresh
         // on stubs left those frozen at their registration-time values.)
+        existing.passwordHash = '' // server-known account: never persist a local password hash
         if (su.phone !== undefined) existing.phone = su.phone
         existing.kyc = su.kyc ?? existing.kyc
         existing.level = su.level ?? existing.level
@@ -597,6 +646,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // The server no longer returns pinHash (PINs verify via /v1/pin/verify);
       // purge any legacy local copy so it stops being persisted.
       lu.pinHash = ''
+      lu.passwordHash = '' // Firebase is the password authority; nothing local to persist
       if (state.profile.referralCode) lu.referralCode = state.profile.referralCode
       if (state.profile.fullName || state.profile.name) lu.name = state.profile.fullName || state.profile.name
       if ('loanLimitOverride' in state.profile) { if (state.profile.loanLimitOverride === null || state.profile.loanLimitOverride === undefined) delete lu.loanLimitOverride; else lu.loanLimitOverride = state.profile.loanLimitOverride }
@@ -765,6 +815,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const applyMoneyResult = (r: any) => {
     if (!user) return
+    // A response for a session that has since signed out / switched user
+    // must not land in the new session's DB.
+    if (userIdRef.current !== user.id) return
     if (r?.tickets) mutate(d => {
       const merged = mergeTicketMsgs(d.tickets, r.tickets)
       const resolve = uidResolver(d)
@@ -780,13 +833,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Re-pull the admin overview after a failed optimistic action, so the
   // panel snaps back to the server's truth.
   const resyncAdmin = async () => {
-    const scope = dbRef.current.users.find(x => x.id === userIdRef.current)?.adminScope ?? 'full'
+    const gen = sessionGenRef.current
+    const uid = userIdRef.current
+    const scope = dbRef.current.users.find(x => x.id === uid)?.adminScope ?? 'full'
     try {
       if (scope === 'support' || scope === 'content') {
         const sd = await apiGet('/v1/admin/scoped-data')
-        if (sd) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
+        if (sd && stillCurrent(gen, uid)) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
       } else {
-        const ov = await apiGet('/v1/admin/overview'); if (ov?.overview) mutate(d => applyOverviewInto(d, ov.overview))
+        const ov = await apiGet('/v1/admin/overview'); if (ov?.overview && stillCurrent(gen, uid)) mutate(d => applyOverviewInto(d, ov.overview))
       }
     } catch { /* keep local state / empty states, never crash */ }
   }
@@ -794,55 +849,88 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const u = dbRef.current.users.find(x => x.id === localId)
     return u?.fbUid ?? (u?.stub ? u.id : null)
   }
-  const hydrateServer = async (u: User) => {
-    let st: any = null
+  const hydrateServer = async (u: User, opts?: { heavy?: boolean; force?: boolean }) => {
+    // In-flight guard: overlapping pulls are dropped, never queued. A
+    // forced pull (login, Admin open) supersedes one already running —
+    // the sequence check below then discards the older response.
+    if (pullInFlightRef.current && !opts?.force) return
+    const seq = ++pullSeqRef.current
+    pullInFlightRef.current = true
+    const isLatest = () => seq === pullSeqRef.current
+    const heavy = opts?.heavy ?? true
+    if (heavy) lastHeavyPullRef.current = Date.now()
+    const gen = sessionGenRef.current
     try {
-      st = await apiGet('/v1/state')
-    } catch (e: any) {
-      // Saved session but the server profile was never bootstrapped: do not
-      // sit in a broken app — drop back to the completion flow.
-      if (errCode(e) === 'profile_not_bootstrapped' && firebaseAuth.currentUser) {
-        setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: 'profile_not_bootstrapped', pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
-        try { localStorage.removeItem(SESSION) } catch { /* ignore */ }
-        setUserId(null); setLocked(false)
+      let st: any = null
+      try {
+        st = await apiGet('/v1/state')
+      } catch (e: any) {
+        // Saved session but the server profile was never bootstrapped: do not
+        // sit in a broken app — drop back to the completion flow. ONLY when
+        // this exact session is still the live one: a stale hydrate must
+        // never kick a different/newer session out.
+        if (errCode(e) === 'profile_not_bootstrapped' && firebaseAuth.currentUser
+          && isLatest() && gen === sessionGenRef.current && userIdRef.current === u.id) {
+          bumpSessionGen()
+          setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: 'profile_not_bootstrapped', pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
+          try { localStorage.removeItem(SESSION) } catch { /* ignore */ }
+          setUserId(null); setLocked(false)
+        }
+        return
       }
-      return
+      try {
+        if (!isLatest() || !stillCurrent(gen, u.id)) return
+        if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
+        if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
+        // Light poll: state (balances/history) only. Directory + admin
+        // overview/scoped-data are the heavy payloads and refresh on the
+        // 60s cadence (or a forced pull) — send-money recipient lookup has
+        // its own endpoint, so non-admins lose nothing between refreshes.
+        if (!heavy) return
+        const dir = await apiGet('/v1/directory').catch(() => null)
+        if (!isLatest() || !stillCurrent(gen, u.id)) return
+        if (dir?.users) mutate(d => mergeDirectoryInto(d, dir.users))
+        const role = st?.state?.profile?.role ?? u.role
+        const scope = st?.state?.profile?.adminScope ?? u.adminScope ?? 'full'
+        if (role === 'admin' && (scope === 'support' || scope === 'content')) {
+          // Scoped admins: tickets/wishlist/audit via scoped-data (the full
+          // overview is finance/full only). Failure = empty states, no crash.
+          const sd = await apiGet('/v1/admin/scoped-data').catch(() => null)
+          if (sd && isLatest() && stillCurrent(gen, u.id)) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
+        } else if (role === 'admin') {
+          const ov = await apiGet('/v1/admin/overview')
+          if (ov?.overview && isLatest() && stillCurrent(gen, u.id)) mutate(d => applyOverviewInto(d, ov.overview))
+        }
+      } catch { /* offline: keep local state */ }
+    } finally {
+      if (isLatest()) pullInFlightRef.current = false
     }
-    try {
-      if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
-      if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
-      const dir = await apiGet('/v1/directory').catch(() => null)
-      if (dir?.users) mutate(d => mergeDirectoryInto(d, dir.users))
-      const role = st?.state?.profile?.role ?? u.role
-      const scope = st?.state?.profile?.adminScope ?? u.adminScope ?? 'full'
-      if (role === 'admin' && (scope === 'support' || scope === 'content')) {
-        // Scoped admins: tickets/wishlist/audit via scoped-data (the full
-        // overview is finance/full only). Failure = empty states, no crash.
-        const sd = await apiGet('/v1/admin/scoped-data').catch(() => null)
-        if (sd) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
-      } else if (role === 'admin') {
-        const ov = await apiGet('/v1/admin/overview')
-        if (ov?.overview) mutate(d => applyOverviewInto(d, ov.overview))
-      }
-    } catch { /* offline: keep local state */ }
+  }
+  // Forced full pull for moments that must not wait for the poll cadence
+  // (Admin panel opening, after a database restore).
+  const refreshServer: Ctx['refreshServer'] = () => {
+    const u = dbRef.current.users.find(x => x.id === userIdRef.current)
+    if (u && !u.stub) void hydrateServer(u, { heavy: true, force: true })
   }
   const notifySelf = (title: string, body: string, kind: any, link?: string) => {
     if (user) mutate(d => notify(d, user.id, title, body, kind, link))
   }
   // ---- Server freshness: pull the server state when the app boots with a
   // saved session, whenever it returns to the foreground, and every 10s
-  // while open — so money other people send appears within seconds, on its
-  // own, without logging out and back in. Firebase restores its own
-  // session asynchronously after a cold start, so also pull when it
-  // reports one.
+  // while open and VISIBLE — so money other people send appears within
+  // seconds, on its own, without logging out and back in. Hidden tabs are
+  // skipped entirely (the visibilitychange handler pulls on return). The
+  // 10s poll re-pulls /v1/state only; directory + admin overview refresh
+  // at most every 60s. Firebase restores its own session asynchronously
+  // after a cold start, so also pull when it reports one.
   const hydrateRef = useRef(hydrateServer); hydrateRef.current = hydrateServer
-  const userIdRef = useRef(userId); userIdRef.current = userId
   useEffect(() => {
     if (!userId) return
     const pull = () => {
       if (lockedRef.current) return
+      if (document.visibilityState !== 'visible') return
       const u = dbRef.current.users.find(x => x.id === userIdRef.current)
-      if (u && !u.stub) void hydrateRef.current(u)
+      if (u && !u.stub) void hydrateRef.current(u, { heavy: Date.now() - lastHeavyPullRef.current >= 60000 })
     }
     pull()
     const iv = setInterval(pull, 10000)
@@ -914,6 +1002,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // until the data phase moves server-side; a successful Firebase sign-in
   // also re-syncs the local password copy so lock-screen unlock stays right.
   const login: Ctx['login'] = async (idOrEmail, password) => {
+    // New identity generation: any background sync from a previous
+    // session is stale from this moment on.
+    const gen = bumpSessionGen()
+    const prevUid = userIdRef.current
     const u = dbRef.current.users.find(x => !x.stub && (x.email === idOrEmail || x.username === idOrEmail))
     if (!u) {
       // Cross-device sign-in: the account exists on the server but this
@@ -924,17 +1016,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const cred = await signInWithEmailAndPassword(firebaseAuth, idOrEmail, password)
         const token = await cred.user.getIdToken()
         const me = await apiMe(token)
+        if (me === ME_UNREACHABLE) {
+          // Server unreachable is NOT "no profile": never route to the
+          // setup-completion flow (or into the app) on a network failure.
+          await fbSignOut(firebaseAuth).catch(() => {})
+          return NETWORK_ERROR_MESSAGE
+        }
+        if (!stillCurrent(gen)) return 'Sign-in was interrupted. Please log in again.'
         if (!me?.user) {
           // Firebase account exists but no server profile was ever created
           // (registration interrupted before bootstrap). Don't enter a
           // broken app — collect the missing details + email OTP instead.
-          setPendingBootstrap({ email: idOrEmail, username: '', name: '', phone: '', needsPin: true, reason: 'profile_not_bootstrapped', passwordHash: hashSecret(password), fbUid: cred.user.uid })
+          setPendingBootstrap({ email: idOrEmail, username: '', name: '', phone: '', needsPin: true, reason: 'profile_not_bootstrapped', fbUid: cred.user.uid })
           return 'bootstrap_incomplete'
         }
         if (me.user.status === 'suspended') { await fbSignOut(firebaseAuth).catch(() => {}); return 'This account is suspended. Contact support.' }
         const nu: User = {
           id: uid('USR'), fbUid: cred.user.uid, name: me.user.fullName || me.user.username, username: me.user.username,
-          email: me.user.email, phone: me.user.phone || '', passwordHash: hashSecret(password), pinHash: '', novaAddress: me.user.novaAddress || '',
+          email: me.user.email, phone: me.user.phone || '', passwordHash: '', pinHash: '', novaAddress: me.user.novaAddress || '',
           role: me.user.role, status: me.user.status, kyc: 'unverified', referralCode: me.user.referralCode || '',
           referredBy: null, twoFA: false, level: me.user.level || 1, language: 'en',
           createdAt: nowISO(), lastLogin: nowISO(), sessions: [{ id: 's1', device: 'Android · Chrome', at: nowISO(), current: true }],
@@ -944,9 +1043,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // device session server-side and fills the PBKDF2 PIN verifier.
         // Awaited: a profile_not_bootstrapped / username_taken /
         // registration_closed result routes to the completion flow
-        // instead of entering a half-set-up account.
-        const sync = await syncServerProfile(token, nu)
+        // instead of entering a half-set-up account. A transient failure
+        // still enters the app and re-bootstraps in the background.
+        const sync = await syncServerProfile(token, nu, gen, prevUid)
         if (sync === 'bootstrap_incomplete') return 'bootstrap_incomplete'
+        if (!stillCurrent(gen, nu.id, prevUid)) return 'Sign-in was interrupted. Please log in again.'
         localStorage.setItem(SESSION, nu.id); setUserId(nu.id); setLocked(false)
         return null
       } catch (e: any) {
@@ -959,32 +1060,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const lk = lockError(u.id); if (lk) return lk
     if (u.status === 'suspended') return 'This account is suspended. Contact support.'
-    const localMatch = u.passwordHash === hashSecret(password)
-    let fbOk = false
+    // Legacy pre-Firebase accounts may still carry a local FNV hash from
+    // before Firebase existed. It is used ONLY to authorize the one-time
+    // migration into Firebase below, and is wiped on success — Firebase
+    // is the password authority, and the app is never entered without a
+    // Firebase success.
+    const legacyMatch = !!u.passwordHash && u.passwordHash === hashSecret(password)
     let idToken: string | null = null
     let fbUid: string | null = null
     try {
       const cred = await signInWithEmailAndPassword(firebaseAuth, u.email, password)
-      fbOk = true
       fbUid = cred.user.uid
       idToken = await cred.user.getIdToken()
     } catch (e: any) {
       const code = e?.code || ''
       if (code === 'auth/invalid-credential' || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
-        if (!localMatch) return recordFail(u.id, 'Wrong password. Please try again.')
-        // First sign-in of a pre-Firebase account: migrate it into Firebase.
+        if (!legacyMatch) return recordFail(u.id, 'Wrong password. Please try again.')
+        // First sign-in of a pre-Firebase account: migrate it into
+        // Firebase (this createUser success IS the Firebase success).
         try {
           const cred = await createUserWithEmailAndPassword(firebaseAuth, u.email, password)
-          fbOk = true
           fbUid = cred.user.uid
           idToken = await cred.user.getIdToken()
         } catch (e2: any) {
           const code2 = e2?.code || ''
           if (code2 === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
-          // auth/email-already-in-use (password was reset locally via PIN/OTP,
-          // so Firebase still holds the old one) or auth/weak-password:
-          // fall through with the verified local credentials for this phase.
-          if (code2 !== 'auth/email-already-in-use' && code2 !== 'auth/weak-password') return 'Sign-in failed. Please try again.'
+          if (code2 === 'auth/email-already-in-use') {
+            // Firebase already holds this email with a DIFFERENT password
+            // (e.g. it was reset on the server): the local copy must not
+            // let anyone in. Guide to Forgot password instead.
+            return recordFail(u.id, 'Your password could not be verified. Please tap "Forgot password?" to reset it, then log in with your new password.')
+          }
+          if (code2 === 'auth/weak-password') return 'Your old password is too short for the current sign-in system. Please tap "Forgot password?" to set a new password (at least 6 characters), then log in.'
+          return 'Sign-in failed. Please try again.'
         }
       } else if (code === 'auth/too-many-requests') {
         return 'Too many failed attempts. Please wait a few minutes and try again.'
@@ -992,21 +1100,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return 'Could not reach the authentication server. Check your connection and try again.'
       } else if (code === 'auth/unauthorized-domain') {
         return 'This website domain is not authorized for sign-in yet.'
-      } else if (!localMatch) {
-        return recordFail(u.id, 'Wrong password. Please try again.')
+      } else {
+        return 'Sign-in failed. Please try again.'
       }
     }
-    if (fbOk && !localMatch) {
-      // Self-heal: keep the local copy in sync with the Firebase password.
-      mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = hashSecret(password) })
-    }
+    if (!idToken || !fbUid) return 'Sign-in failed. Please try again.'
+    if (!stillCurrent(gen, u.id, prevUid)) return 'Sign-in was interrupted. Please log in again.'
     recordSuccess(u.id)
-    mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.lastLogin = nowISO(); if (fbUid) du.fbUid = fbUid })
+    mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = ''; du.lastLogin = nowISO(); du.fbUid = fbUid! })
     try { localStorage.setItem('nw.lastLoginAt', String(Date.now())) } catch { /* ignore */ }
-    if (idToken) {
-      const sync = await syncServerProfile(idToken, { ...u, fbUid: fbUid ?? u.fbUid })
-      if (sync === 'bootstrap_incomplete') return 'bootstrap_incomplete'
-    }
+    const sync = await syncServerProfile(idToken, { ...u, passwordHash: '', fbUid }, gen, prevUid)
+    if (sync === 'bootstrap_incomplete') return 'bootstrap_incomplete'
+    if (!stillCurrent(gen, u.id, prevUid)) return 'Sign-in was interrupted. Please log in again.'
     localStorage.setItem(SESSION, u.id); setUserId(u.id); setLocked(false)
     return null
   }
@@ -1014,11 +1119,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // hydrate balances/transactions from the server — D1 is the source of
   // truth, including the role (promoting a user in D1 takes effect here).
   const BOOT_BLOCK_CODES = ['profile_not_bootstrapped', 'username_taken', 'registration_closed', 'verify_required', 'email_verification_required']
-  const syncServerProfile = async (token: string, u: User): Promise<'ok' | 'bootstrap_incomplete'> => {
+  // Transient bootstrap failure (network/5xx): the user still enters the
+  // app, and bootstrap retries in the background with backoff. Only if
+  // every retry fails does a toast appear. A setup-block code surfacing
+  // on a retry routes this exact session to the completion flow.
+  const scheduleBootstrapRetry = (u: User, gen: number) => {
+    const delays = [5000, 15000, 45000]
+    const attempt = (i: number) => {
+      setTimeout(async () => {
+        if (!stillCurrent(gen, u.id)) return
+        const token = await authToken()
+        if (!token || !stillCurrent(gen, u.id)) return
+        try {
+          const r = await apiBootstrap(token, { username: u.username, fullName: u.name, ...(u.pinHash ? { pinHash: u.pinHash } : {}), phone: u.phone, sessionId: storedSessionId(), deviceLabel: deviceLabel() })
+          if (!stillCurrent(gen, u.id)) return
+          saveSessionId(r)
+          if (r?.state) mutate(d => applyStateInto(d, u.id, r.state))
+          void hydrateServer(u, { heavy: true, force: true })
+        } catch (e: any) {
+          if (!stillCurrent(gen, u.id)) return
+          if (BOOT_BLOCK_CODES.includes(errCode(e)) && userIdRef.current === u.id) {
+            bumpSessionGen()
+            setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: errCode(e), pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
+            try { localStorage.removeItem(SESSION) } catch { /* ignore */ }
+            setUserId(null); setLocked(false)
+            return
+          }
+          if (i + 1 < delays.length) attempt(i + 1)
+          else toast({ kind: 'error', title: 'Wallet setup did not finish', body: (e?.message || NETWORK_ERROR_MESSAGE) + ' Some features may not work until you log in again.' })
+        }
+      }, delays[i])
+    }
+    attempt(0)
+  }
+  const syncServerProfile = async (token: string, u: User, gen: number = sessionGenRef.current, allowUid?: string | null): Promise<'ok' | 'bootstrap_incomplete'> => {
     try {
       // Only send pinHash when this device actually holds one (legacy local
       // account); an empty value must never overwrite the server PIN.
       const r = await apiBootstrap(token, { username: u.username, fullName: u.name, ...(u.pinHash ? { pinHash: u.pinHash } : {}), phone: u.phone, sessionId: storedSessionId(), deviceLabel: deviceLabel() })
+      if (!stillCurrent(gen, u.id, allowUid)) return 'ok'
       saveSessionId(r)
       const code = r?.user?.referralCode || r?.referralCode || r?.state?.profile?.referralCode
       if (code) mutate(d => { const du = d.users.find(x => x.id === u.id); if (du) du.referralCode = code })
@@ -1027,16 +1166,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (r?.state) mutate(d => applyStateInto(d, u.id, r.state))
     } catch (e: any) {
       if (BOOT_BLOCK_CODES.includes(errCode(e))) {
-        setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: errCode(e), pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
+        if (stillCurrent(gen, u.id, allowUid)) setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: errCode(e), pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
         return 'bootstrap_incomplete'
       }
-      toast({ kind: 'error', title: 'Wallet setup did not finish', body: (e?.message || 'Could not reach the server.') + ' Some features may not work until you log in again.' })
-      return 'ok' // transient failure: normal login continues as before
+      // Transient failure: enter the app now, re-bootstrap in the
+      // background, toast only if it keeps failing.
+      if (stillCurrent(gen, u.id, allowUid)) scheduleBootstrapRetry(u, gen)
+      return 'ok'
     }
     // Enter the app NOW; directory/overview hydration (the slow part,
     // especially the admin overview) finishes in the background and the
     // periodic pull keeps it fresh. Login must never hang on it.
-    void hydrateServer(u)
+    void hydrateServer(u, { heavy: true, force: true })
     return 'ok'
   }
   // Finish an interrupted registration: fresh email-OTP verifyGrant +
@@ -1065,22 +1206,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     mutate(d => {
       let du = d.users.find(x => x.id === pend.localId) ?? d.users.find(x => pend.fbUid && x.fbUid === pend.fbUid) ?? d.users.find(x => x.email === pend.email)
       if (!du) {
-        du = { id: uid('USR'), fbUid: pend.fbUid, name: p.name.trim(), username: p.username.trim().toLowerCase(), email: pend.email, phone: p.phone.trim(), passwordHash: pend.passwordHash ?? '', pinHash: '', role: 'user', status: 'active', kyc: 'unverified', level: 1, referralCode: refCode || '', referredBy: null, twoFA: false, language: langPref, createdAt: nowISO(), lastLogin: nowISO(), sessions: [{ id: rid(), device: deviceLabel(), at: nowISO(), current: true }] }
+        du = { id: uid('USR'), fbUid: pend.fbUid, name: p.name.trim(), username: p.username.trim().toLowerCase(), email: pend.email, phone: p.phone.trim(), passwordHash: '', pinHash: '', role: 'user', status: 'active', kyc: 'unverified', level: 1, referralCode: refCode || '', referredBy: null, twoFA: false, language: langPref, createdAt: nowISO(), lastLogin: nowISO(), sessions: [{ id: rid(), device: deviceLabel(), at: nowISO(), current: true }] }
         d.users.push(du); d.wallets.push({ userId: du.id, available: 0, locked: 0, holdings: {} })
       } else {
-        du.username = p.username.trim().toLowerCase(); du.name = p.name.trim(); du.phone = p.phone.trim(); du.pinHash = ''; du.lastLogin = nowISO()
+        du.username = p.username.trim().toLowerCase(); du.name = p.name.trim(); du.phone = p.phone.trim(); du.pinHash = ''; du.passwordHash = ''; du.lastLogin = nowISO()
         if (pend.fbUid) du.fbUid = pend.fbUid
         if (refCode) du.referralCode = refCode
       }
       localId = du.id
     })
     setPendingBootstrap(null)
+    bumpSessionGen()
     if (localId) { localStorage.setItem(SESSION, localId); setUserId(localId); setLocked(false) }
     const me = dbRef.current.users.find(x => x.id === localId)
-    if (me) void hydrateServer(me)
+    if (me) void hydrateServer(me, { heavy: true, force: true })
     return null
   }
   const cancelBootstrap: Ctx['cancelBootstrap'] = () => {
+    bumpSessionGen()
     setPendingBootstrap(null)
     void fbSignOut(firebaseAuth).catch(() => {})
   }
@@ -1092,19 +1235,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const fingerprintSet = !!userId && !!localStorage.getItem(fpKey(userId))
   const b64url = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
   const fromB64url = (s: string) => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer }
-  const setDevicePin: Ctx['setDevicePin'] = (pin) => {
+  // Device login PIN is stored as a salted PBKDF2 verifier
+  // (pbkdf2$<iterations>$<salt b64>$<hash b64>), never the PIN itself.
+  // PINs stored by older builds (legacy FNV hash) still verify once and
+  // are migrated to PBKDF2 on that successful unlock.
+  const PBKDF2_ITERATIONS = 150000
+  const b64 = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf as ArrayBuffer)))
+  const unb64 = (v: string) => Uint8Array.from(atob(v), c => c.charCodeAt(0))
+  const derivePinVerifier = async (pin: string, salt: Uint8Array, iterations: number): Promise<string> => {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits'])
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations }, key, 256)
+    return b64(bits)
+  }
+  const makePinVerifier = async (pin: string): Promise<string> => {
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    return 'pbkdf2$' + PBKDF2_ITERATIONS + '$' + b64(salt) + '$' + (await derivePinVerifier(pin, salt, PBKDF2_ITERATIONS))
+  }
+  const setDevicePin: Ctx['setDevicePin'] = async (pin) => {
     if (!user) return 'Not signed in'
     if (!/^\d{4}$/.test(pin)) return 'Login PIN must be exactly 4 digits.'
-    localStorage.setItem(pinKey(user.id), hashSecret(pin)); setQuickTick(x => x + 1)
-    mutate(d => notify(d, user.id, 'Login PIN set', 'Quick login with a device PIN is now on for this device.', 'security'))
+    const uidAtStart = user.id
+    try {
+      const verifier = crypto.subtle ? await makePinVerifier(pin) : hashSecret(pin)
+      if (userIdRef.current !== uidAtStart) return 'Not signed in'
+      localStorage.setItem(pinKey(uidAtStart), verifier); setQuickTick(x => x + 1)
+    } catch { return 'Could not save the login PIN on this device. Please try again.' }
+    mutate(d => notify(d, uidAtStart, 'Login PIN set', 'Quick unlock with a device PIN is now on for this device. It only unlocks this device — it is not your account password.', 'security'))
     return null
   }
   const clearDevicePin = () => { if (!userId) return; localStorage.removeItem(pinKey(userId)); setQuickTick(x => x + 1) }
   const clearFingerprint = () => { if (!userId) return; localStorage.removeItem(fpKey(userId)); setQuickTick(x => x + 1) }
   const setupFingerprint: Ctx['setupFingerprint'] = async () => {
     if (!user) return 'Not signed in'
-    if (!appInstalled) return 'Fingerprint login needs the installed app. Install NovaWallet first (Profile \u2192 Install App), open the installed app, then set it up here.'
-    if (!window.PublicKeyCredential) return 'This device or browser does not support fingerprint login.'
+    if (!appInstalled) return 'Fingerprint unlock needs the installed app. Install NovaWallet first (Profile \u2192 Install App), open the installed app, then set it up here.'
+    if (!window.PublicKeyCredential) return 'This device or browser does not support fingerprint unlock.'
     try {
       const cred = await navigator.credentials.create({ publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
@@ -1116,17 +1280,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } } as any) as PublicKeyCredential | null
       if (!cred) return 'Fingerprint setup was cancelled.'
       localStorage.setItem(fpKey(user.id), b64url(cred.rawId)); setQuickTick(x => x + 1)
-      mutate(d => notify(d, user.id, 'Fingerprint login on', 'Fingerprint unlock is now set up on this device.', 'security'))
+      mutate(d => notify(d, user.id, 'Fingerprint unlock on', 'Fingerprint now unlocks the app on this device only. It does not sign you in and never replaces your account password.', 'security'))
       return null
     } catch { return 'Fingerprint setup failed or was cancelled. Please try again.' }
   }
-  const unlockWithPin: Ctx['unlockWithPin'] = (pin) => {
+  const unlockWithPin: Ctx['unlockWithPin'] = async (pin) => {
     if (!user) return 'Not signed in'
     const lk = lockError(user.id); if (lk) return lk
     const stored = localStorage.getItem(pinKey(user.id))
     if (!stored) return 'No login PIN is set on this device.'
-    if (hashSecret(pin) !== stored) return recordFail(user.id, 'Incorrect login PIN.')
-    recordSuccess(user.id); lastActiveRef.current = Date.now(); setLocked(false)
+    const uidAtStart = user.id
+    let ok = false
+    let legacy = false
+    if (stored.startsWith('pbkdf2$')) {
+      const [, iterStr, saltB64, hashB64] = stored.split('$')
+      try { ok = !!crypto.subtle && (await derivePinVerifier(pin, unb64(saltB64), Number(iterStr) || PBKDF2_ITERATIONS)) === hashB64 } catch { ok = false }
+    } else {
+      legacy = true
+      ok = hashSecret(pin) === stored
+    }
+    if (!ok) return recordFail(uidAtStart, 'Incorrect login PIN.')
+    if (userIdRef.current !== uidAtStart) return 'Not signed in'
+    // Migrate a legacy-stored PIN to the salted PBKDF2 verifier.
+    if (legacy && crypto.subtle) { try { localStorage.setItem(pinKey(uidAtStart), await makePinVerifier(pin)) } catch { /* keep legacy; retried next unlock */ } }
+    recordSuccess(uidAtStart); lastActiveRef.current = Date.now(); setLocked(false)
     return null
   }
   const unlockWithFingerprint: Ctx['unlockWithFingerprint'] = async () => {
@@ -1146,82 +1323,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return null
     } catch { return 'Fingerprint verification failed or was cancelled.' }
   }
-  const unlockWithPassword: Ctx['unlockWithPassword'] = (password) => {
+  const unlockWithPassword: Ctx['unlockWithPassword'] = async (password) => {
     if (!user) return 'Not signed in'
     const lk = lockError(user.id); if (lk) return lk
-    if (user.passwordHash !== hashSecret(password)) return recordFail(user.id, 'Wrong password. Please try again.')
-    recordSuccess(user.id); lastActiveRef.current = Date.now(); setLocked(false)
+    const uidAtStart = user.id
+    const gen = sessionGenRef.current
+    // No local password hash is kept anymore: unlocking re-authenticates
+    // against Firebase with the signed-in user's email.
+    try {
+      const cred = await signInWithEmailAndPassword(firebaseAuth, user.email, password)
+      if (user.fbUid && cred.user.uid !== user.fbUid) return recordFail(uidAtStart, 'Wrong password. Please try again.')
+    } catch (e: any) {
+      const code = e?.code || ''
+      if (code === 'auth/network-request-failed') return NETWORK_ERROR_MESSAGE
+      if (code === 'auth/too-many-requests') return 'Too many failed attempts. Please wait a few minutes and try again.'
+      return recordFail(uidAtStart, 'Wrong password. Please try again.')
+    }
+    if (!stillCurrent(gen, uidAtStart) || userIdRef.current !== uidAtStart) return 'Not signed in'
+    recordSuccess(uidAtStart)
+    mutate(d => { const du = d.users.find(x => x.id === uidAtStart); if (du) du.passwordHash = '' })
+    lastActiveRef.current = Date.now(); setLocked(false)
     return null
   }
   const lockNow = () => { lastActiveRef.current = Date.now(); setLocked(true) }
   const signOut = () => {
+    if (signingOutRef.current) return
+    signingOutRef.current = true
+    void (async () => {
+      // Best-effort: revoke THIS device's server session before the local
+      // wipe / Firebase sign-out, so the session cannot be replayed after
+      // sign-out. Short timeout, failure ignored — sign-out never blocks
+      // on the network (the request may still land after we move on).
+      try {
+        const sessionId = storedSessionId()
+        await Promise.race([
+          apiPost('/v1/sessions/revoke-self', sessionId ? { sessionId } : {}),
+          new Promise(resolve => setTimeout(resolve, 1500)),
+        ])
+      } catch { /* ignore: local sign-out proceeds regardless */ }
+      finishSignOut()
+    })()
+  }
+  const finishSignOut = () => {
+    signingOutRef.current = false
+    pinResetGrantRef.current = null
     // Clear the local DB and device session id: the next person on this
     // device must not inherit balances/history, and the server session
     // registration starts fresh at the next login. Theme/language stay.
+    // The generation bump makes every in-flight background sync stale,
+    // and device quick-unlock verifiers (PIN + fingerprint) are removed
+    // so they can never unlock a later session on this device.
+    bumpSessionGen()
+    idemCacheRef.current.clear()
     setLocked(false); setPendingBootstrap(null)
     try {
       localStorage.removeItem(SESSION); localStorage.removeItem('nova.sessionId')
       localStorage.removeItem(LOCKFLAG); localStorage.removeItem(LASTSEEN); localStorage.removeItem(KEY)
-      for (const k of Object.keys(localStorage)) if (k.startsWith('nw.adPending.')) localStorage.removeItem(k)
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('nw.adPending.') || k.startsWith('nova.loginpin.') || k.startsWith('nova.webauthn.')) localStorage.removeItem(k)
+      }
     } catch { /* ignore */ }
     suppressPersistRef.current = true
     const fresh = seedDB(); dbRef.current = fresh; setDb(fresh)
     setUserId(null); setAdminErrors([])
     void fbSignOut(firebaseAuth).catch(() => {})
   }
-  const resetPassword: Ctx['resetPassword'] = (email, pin, newPassword) => {
-    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
-    if (!u) return 'No account found for that email.'
-    const lk3 = lockError(u.id); if (lk3) return lk3
-    // Local fallback is only for pre-server accounts whose PIN hash still
-    // lives on this device; server accounts verify via reset-by-pin.
-    if (!u.pinHash) return 'Your PIN cannot be verified on this device. Please use the email code method, or contact support.'
-    if (u.pinHash !== hashSecret(pin)) return recordFail(u.id, 'Incorrect transaction PIN — identity could not be verified.')
-    recordSuccess(u.id)
-    if (newPassword.length < 6) return 'Password must be at least 6 characters.'
-    mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = hashSecret(newPassword); notify(d, u.id, 'Password reset', 'Your password was reset using your transaction PIN. If this was not you, contact support immediately.', 'security') })
-    return null
-  }
-  // Local (demo) email-OTP fallback, used only while the server reports
-  // emailed:false. Mirrors the server rules: 2-minute validity and no
-  // resend while a code is still valid (waitSeconds tells the UI how long).
-  const requestPasswordOtp: Ctx['requestPasswordOtp'] = (email) => {
-    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
-    if (!u) return { error: 'No account found for that email.', otp: null, waitSeconds: 0 }
-    const lk = lockError(u.id); if (lk) return { error: lk, otp: null, waitSeconds: 0 }
-    if (u.resetOtpHash && u.resetOtpExpires && Date.now() < u.resetOtpExpires) return { error: null, otp: null, waitSeconds: Math.ceil((u.resetOtpExpires - Date.now()) / 1000) }
-    const otp = String(Math.floor(100000 + Math.random() * 900000))
-    mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.resetOtpHash = hashSecret(otp); du.resetOtpExpires = Date.now() + 2 * 60 * 1000 })
-    return { error: null, otp, waitSeconds: 0 }
-  }
-  const verifyPasswordOtp: Ctx['verifyPasswordOtp'] = (email, otp) => {
-    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
-    if (!u) return 'No account found for that email.'
-    const lk = lockError(u.id); if (lk) return lk
-    if (!u.resetOtpHash || !u.resetOtpExpires) return 'No code was requested for this email yet. Tap “Send code” first.'
-    if (Date.now() > u.resetOtpExpires) return 'That code has expired. Please request a new one.'
-    if (u.resetOtpHash !== hashSecret(otp.trim())) return recordFail(u.id, 'Incorrect code — please check and try again.')
-    return null
-  }
-  const resetPasswordWithOtp: Ctx['resetPasswordWithOtp'] = (email, otp, newPassword) => {
-    const bad = verifyPasswordOtp(email, otp)
-    if (bad) return bad
-    if (newPassword.length < 6) return 'Password must be at least 6 characters.'
-    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())!
-    recordSuccess(u.id)
-    mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = hashSecret(newPassword); delete du.resetOtpHash; delete du.resetOtpExpires; notify(d, u.id, 'Password reset', 'Your password was reset using an email verification code. If this was not you, contact support immediately.', 'security') })
-    return null
-  }
-  // Server email-OTP flow (real delivery via Gmail SMTP on the Worker).
-  // requestEmailOtp reports emailed:false while SMTP is not configured —
-  // the UI then falls back to the local demo functions above, unchanged.
+  // Password reset is server-only. There is NO local/demo OTP: codes are
+  // generated and emailed by the Worker, only the newest code is valid,
+  // and an unreachable API is an honest network error — a code is never
+  // generated or shown on this device.
   const requestEmailOtp: Ctx['requestEmailOtp'] = async (email) => {
     try {
       const r = await publicPost('/v1/password/request-otp', { email: email.trim().toLowerCase() })
-      return { error: null, emailed: !!r.emailed, waitSeconds: Number(r.waitSeconds || 0) }
+      if (!r.emailed) {
+        // Server answered but did not email a code (e.g. email delivery
+        // not configured): say so honestly instead of faking a code.
+        return { error: 'Email codes are not available right now. Please use the PIN method, or contact support.', emailed: false, waitSeconds: 0 }
+      }
+      return { error: null, emailed: true, waitSeconds: Number(r.waitSeconds || 0) }
     } catch (e: any) {
-      if (e instanceof TypeError) return { error: null, emailed: false, waitSeconds: 0 } // API unreachable — demo fallback
-      return { error: e.message || 'Could not send the code.', emailed: false, waitSeconds: 0 }
+      if (['account_not_on_server', 'account_not_found', 'user_not_found', 'not_found'].includes(errCode(e))) {
+        return { error: 'Account not found. Check the email address and try again.', emailed: false, waitSeconds: 0 }
+      }
+      return { error: e.message || NETWORK_ERROR_MESSAGE, emailed: false, waitSeconds: 0 }
     }
   }
   const verifyEmailOtp: Ctx['verifyEmailOtp'] = async (email, code) => {
@@ -1237,51 +1421,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await publicPost('/v1/password/reset', { email: email.trim().toLowerCase(), grant, newPassword })
     } catch (e: any) {
       if (errCode(e) === 'not_configured') return 'Email password reset is not fully set up yet. Please use the PIN method, or contact support.'
+      if (['account_not_on_server', 'account_not_found', 'user_not_found'].includes(errCode(e))) return 'Account not found. Check the email address and try again.'
       return e.message || 'Password reset failed.'
     }
-    // Keep this device's local copy in sync (login also accepts the local
-    // hash for migrated accounts) and clear any local lockout.
+    // Clear any local lockout/legacy hash on this device; the real
+    // password lives in Firebase and no local copy is kept.
     const em = email.trim().toLowerCase()
     const u = dbRef.current.users.find(x => x.email === em)
     if (u) {
       recordSuccess(u.id)
-      mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = hashSecret(newPassword); delete du.resetOtpHash; delete du.resetOtpExpires })
+      mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = ''; delete du.resetOtpHash; delete du.resetOtpExpires })
     }
     return null
   }
   // PIN-method reset, server-backed: the Worker verifies the PIN (PBKDF2 +
-  // lockout) and sets the REAL Firebase password, so it works on any device.
-  // Returns 'account_not_on_server' verbatim so Auth can fall back to the
-  // local-only reset for accounts that never reached the server.
-  // Step 1 of the two-page PIN reset: verify email + PIN only.
+  // lockout) and sets the REAL Firebase password, so it works on any
+  // device. Two steps: verifyResetPin (identity) then resetPasswordByPin
+  // (Enter + Confirm new password in the UI).
   const verifyResetPin: Ctx['verifyResetPin'] = async (email, pin) => {
     try {
-      await publicPost('/v1/password/verify-pin', { email: email.trim().toLowerCase(), pin })
+      const r = await publicPost('/v1/password/verify-pin', { email: email.trim().toLowerCase(), pin })
+      // Capture the short-lived grant; resetPasswordByPin forwards it so
+      // the reset step proves this verification instead of re-checking.
+      if (typeof r?.grant === 'string' && r.grant) {
+        const ttlMs = (Number(r.grantExpiresIn) > 0 ? Number(r.grantExpiresIn) : 300) * 1000
+        pinResetGrantRef.current = { email: email.trim().toLowerCase(), pinHash: hashSecret(pin), grant: r.grant, expiresAt: Date.now() + ttlMs - 5000 }
+      }
       return null
     } catch (e: any) {
-      if (errCode(e) !== 'account_not_on_server') return e.message || 'Verification failed.'
+      if (['account_not_on_server', 'account_not_found', 'user_not_found', 'not_found'].includes(errCode(e))) {
+        return 'Account not found. Check the email address and try again.'
+      }
+      return e.message || 'Verification failed.'
     }
-    // Pre-server local account: verify against the on-device PIN hash.
-    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
-    if (!u) return 'Account not found. Check the email address and try again.'
-    const lk = lockError(u.id); if (lk) return lk
-    if (!u.pinHash) return 'Your PIN cannot be verified on this device. Please use the email code method, or contact support.'
-    if (u.pinHash !== hashSecret(pin)) return recordFail(u.id, 'Incorrect transaction PIN — identity could not be verified.')
-    return null
   }
   const resetPasswordByPin: Ctx['resetPasswordByPin'] = async (email, pin, newPassword) => {
+    const em0 = email.trim().toLowerCase()
+    let grant = pinResetGrantRef.current && pinResetGrantRef.current.email === em0
+      && pinResetGrantRef.current.pinHash === hashSecret(pin) && pinResetGrantRef.current.expiresAt > Date.now()
+      ? pinResetGrantRef.current.grant : null
+    if (!grant) {
+      // Single-step callers (Profile) never ran verifyResetPin — verify
+      // now to obtain the grant the reset endpoint expects.
+      const verr = await verifyResetPin(email, pin)
+      if (verr) return verr
+      grant = pinResetGrantRef.current?.grant ?? null
+    }
     try {
-      await publicPost('/v1/password/reset-by-pin', { email: email.trim().toLowerCase(), pin, newPassword })
+      await publicPost('/v1/password/reset-by-pin', { email: em0, pin, newPassword, ...(grant ? { grant } : {}) })
+      pinResetGrantRef.current = null
     } catch (e: any) {
+      // A consumed/expired grant must not poison the retry: drop it so the
+      // next attempt re-verifies and mints a fresh one.
+      if (/grant|stage_expired|expired/i.test(errCode(e) + ' ' + (e?.message ?? ''))) pinResetGrantRef.current = null
       if (errCode(e) === 'not_configured') return 'Password reset is not fully set up yet. Please contact support.'
-      if (errCode(e) === 'account_not_on_server') return 'account_not_on_server'
+      if (['account_not_on_server', 'account_not_found', 'user_not_found', 'not_found'].includes(errCode(e))) {
+        return 'Account not found. Check the email address and try again.'
+      }
       return e.message || 'Password reset failed.'
     }
     const em = email.trim().toLowerCase()
     const u = dbRef.current.users.find(x => x.email === em)
     if (u) {
       recordSuccess(u.id)
-      mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = hashSecret(newPassword); delete du.resetOtpHash; delete du.resetOtpExpires })
+      mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.passwordHash = ''; delete du.resetOtpHash; delete du.resetOtpExpires })
     }
     return null
   }
@@ -1290,10 +1493,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const requestRegOtp: Ctx['requestRegOtp'] = async (email) => {
     try {
       const r = await publicPost('/v1/verify-email/request', { email: email.trim().toLowerCase() })
+      if (!r.emailed && !r.alreadyRegistered) {
+        // No code was emailed: registration must not proceed unverified
+        // and no code is ever shown on this device.
+        return { error: 'Email verification is not available right now. Please try again later, or contact support.', emailed: false, waitSeconds: 0, alreadyRegistered: false }
+      }
       return { error: null, emailed: !!r.emailed, waitSeconds: Number(r.waitSeconds || 0), alreadyRegistered: !!r.alreadyRegistered }
     } catch (e: any) {
-      if (e instanceof TypeError) return { error: null, emailed: false, waitSeconds: 0, alreadyRegistered: false }
-      return { error: e.message || 'Could not send the verification code.', emailed: false, waitSeconds: 0, alreadyRegistered: false }
+      return { error: e.message || NETWORK_ERROR_MESSAGE, emailed: false, waitSeconds: 0, alreadyRegistered: false }
     }
   }
   const confirmRegOtp: Ctx['confirmRegOtp'] = async (email, code) => {
@@ -1343,7 +1550,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const confirmEmailChange: Ctx['confirmEmailChange'] = async (code) => {
     try {
       const r = await apiPost('/v1/email-change/confirm', { code })
-      if (userId && r.email) mutate(d => { const du = d.users.find(x => x.id === userId); if (du) { du.email = r.email; du.emailVerified = true } })
+      if (userId && r.email && userIdRef.current === userId) mutate(d => { const du = d.users.find(x => x.id === userId); if (du) { du.email = r.email; du.emailVerified = true; du.passwordHash = '' } })
       return null
     } catch (e: any) {
       if (errCode(e) === 'not_configured') return 'Email change is not fully set up yet. Please contact support.'
@@ -1379,6 +1586,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     })()
   }
   const register: Ctx['register'] = async (p) => {
+    const gen = bumpSessionGen()
+    const prevUid = userIdRef.current
     const cur = dbRef.current
     if (cur.users.some(x => x.email === p.email)) return 'An account with this email already exists.'
     if (cur.users.some(x => x.username === p.username)) return 'That username is taken.'
@@ -1426,7 +1635,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       id: uid('USR'), fbUid: newFbUid ?? undefined, name: p.name, username: p.username, email: p.email, phone: p.phone,
       // Keep the local PIN hash only if bootstrap failed, so the next
       // login's bootstrap can still register the PIN with the server.
-      passwordHash: hashSecret(p.password), pinHash: boot ? '' : hashSecret(p.pin), role: 'user', status: 'active',
+      passwordHash: '', pinHash: boot ? '' : hashSecret(p.pin), role: 'user', status: 'active',
       kyc: 'unverified', level: 1,
       // Placeholder only until the server responds; applyStateInto /
       // mergeDirectoryInto overwrite it with the real server code.
@@ -1440,20 +1649,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notifyAdmins(d, '👤 New user registered', nu.name + ' (' + nu.email + ') just created an account.', 'info', '/admin?tab=users&user=' + nu.id)
       notify(d, nu.id, 'Welcome to NovaWallet', 'Verify your KYC from your profile to unlock loans and higher limits.', 'info')
     })
-    if (!boot) {
-      // Account exists in Firebase + locally, but do NOT enter the app
-      // half-set-up. Setup-block codes go straight to the completion flow
-      // (fresh OTP grant / new username); other failures keep the old
-      // sign-out-and-log-in message.
-      if (BOOT_BLOCK_CODES.includes(bootErrCode)) {
-        setPendingBootstrap({ email: p.email, username: p.username, name: p.name, phone: p.phone, needsPin: false, reason: bootErrCode, pinHash: hashSecret(p.pin), fbUid: newFbUid ?? undefined, localId: nu.id })
-        return 'bootstrap_incomplete'
-      }
-      await fbSignOut(firebaseAuth).catch(() => {})
-      return 'Your account was created, but wallet setup did not finish: ' + bootErr + ' Please tap Login above and log in — setup will complete automatically.'
+    if (!boot && BOOT_BLOCK_CODES.includes(bootErrCode)) {
+      // Setup-block codes go straight to the completion flow (fresh OTP
+      // grant / new username) — never enter the app half-set-up.
+      setPendingBootstrap({ email: p.email, username: p.username, name: p.name, phone: p.phone, needsPin: false, reason: bootErrCode, pinHash: hashSecret(p.pin), fbUid: newFbUid ?? undefined, localId: nu.id })
+      return 'bootstrap_incomplete'
     }
+    if (!stillCurrent(gen, nu.id, prevUid)) return 'Sign-up was interrupted. Please log in.'
+    if (boot?.state) mutate(d => applyStateInto(d, nu.id, boot.state))
     localStorage.setItem(SESSION, nu.id); setUserId(nu.id); setLocked(false)
-    void hydrateServer(nu)
+    if (!boot) {
+      // Transient bootstrap failure (network/5xx): the Firebase account
+      // exists, so enter the app and re-bootstrap in the background with
+      // backoff; a toast appears only if every retry fails. The local
+      // PIN hash rides along in nu.pinHash for that retry payload.
+      void bootErr
+      scheduleBootstrapRetry(nu, gen)
+    } else {
+      void hydrateServer(nu, { heavy: true, force: true })
+    }
     return null
   }
 
@@ -1461,7 +1675,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badAmount(p.amount)) return 'Enter a valid amount.'
     try {
-      const r = await apiPost('/v1/deposit', { method: p.method, amount: p.amount, trxId: p.trxId, receipt: p.receipt, methodId: p.methodId, kind: p.kind, verification: p.verification ?? 'manual' })
+      // Blank-hash crypto deposits carry a STABLE placeholder, never a
+      // timestamp: the payload feeds the idempotency cache key, so a
+      // retry after a timeout must produce the identical payload (and
+      // reuse the same key) instead of looking like a new deposit.
+      const trxId = /^CRYPTO-\d+$/.test(p.trxId.trim()) ? 'CRYPTO-' : p.trxId
+      const depPayload = { method: p.method, amount: p.amount, trxId, receipt: p.receipt, methodId: p.methodId, kind: p.kind, verification: p.verification ?? 'manual' }
+      const r = await apiPost('/v1/deposit', withIdem('deposit', depPayload))
+      idemDone('deposit', depPayload)
       applyMoneyResult(r)
       mutate(d => {
         notifyAdmins(d, '💰 New deposit request', user.name + ' requested a ' + p.method + ' deposit of ৳' + p.amount.toLocaleString() + ' — review it in Finance.', 'deposit', '/admin?tab=deposits')
@@ -1494,7 +1715,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const lim = limitError(user, p.amount); if (lim) return lim
     try {
       // The server verifies the transaction PIN and owns the lockout.
-      const r = await apiPost('/v1/withdraw', { method: p.method, amount: p.amount, destination: p.destination, pin: p.pin })
+      const wdPayload = { method: p.method, amount: p.amount, destination: p.destination, pin: p.pin }
+      const r = await apiPost('/v1/withdraw', withIdem('withdraw', wdPayload))
+      idemDone('withdraw', wdPayload)
       recordSuccess(user.id)
       applyMoneyResult(r)
       mutate(d => {
@@ -1511,7 +1734,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (user.status === 'frozen') return 'Your wallet is frozen. Contact support.'
     const lim = limitError(user, p.amount); if (lim) return lim
     try {
-      const r = await apiPost('/v1/direct-withdraw', { method: p.method, amount: p.amount, destination: p.destination })
+      const dwPayload = { method: p.method, amount: p.amount, destination: p.destination }
+      const r = await apiPost('/v1/direct-withdraw', withIdem('direct-withdraw', dwPayload))
+      idemDone('direct-withdraw', dwPayload)
       applyMoneyResult(r)
       notifySelf('Withdrawal completed', 'Your direct withdrawal of ' + p.amount + ' BDT to ' + p.method + ' is complete.', 'transaction')
       return null
@@ -1521,7 +1746,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badAmount(amount)) return 'Enter a valid amount.'
     try {
-      const r = await apiPost('/v1/stake', { amount, apy, termDays })
+      const stakePayload = { amount, apy, termDays }
+      const r = await apiPost('/v1/stake', withIdem('stake', stakePayload))
+      idemDone('stake', stakePayload)
       applyMoneyResult(r)
       notifySelf('🌱 Stake started', 'You staked ৳' + amount.toLocaleString() + ' at ' + apy + '% APY (' + (termDays === 0 ? 'Flexible — unstake anytime' : termDays + ' days') + ').', 'earn', '/earn')
       return null
@@ -1530,7 +1757,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const unstake: Ctx['unstake'] = async (stakeId) => {
     if (!user) return 'Not signed in'
     try {
-      const r = await apiPost('/v1/unstake', { stakeId })
+      const unstakePayload = { stakeId }
+      const r = await apiPost('/v1/unstake', withIdem('unstake', unstakePayload))
+      idemDone('unstake', unstakePayload)
       applyMoneyResult(r)
       notifySelf('💰 Unstaked', 'Your stake plus interest is back in your available balance.', 'earn', '/earn')
       return null
@@ -1540,7 +1769,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (fromSym === toSym) return 'Choose two different assets.'
     try {
-      const r = await apiPost('/v1/swap', { fromSym, toSym, amountFrom, prices })
+      const swapPayload = { fromSym, toSym, amountFrom, prices }
+      const r = await apiPost('/v1/swap', withIdem('swap', swapPayload))
+      idemDone('swap', swapPayload)
       applyMoneyResult(r)
       return null
     } catch (e: any) { return e.message }
@@ -1575,7 +1806,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // their id IS the server id, so pass it through (server validates).
     const toUid = serverUidOf(p.toUserId) ?? p.toUserId
     try {
-      const r = await apiPost('/v1/send', { toUserId: toUid, amount: p.amount, note: p.note })
+      const sendPayload = { toUserId: toUid, amount: p.amount, note: p.note }
+      const r = await apiPost('/v1/send', withIdem('send', sendPayload))
+      idemDone('send', sendPayload)
       applyMoneyResult(r)
       return r.tx as Tx
     } catch (e: any) { return e.message }
@@ -1584,7 +1817,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badAmount(amount) || badQty(priceUsd)) return 'Enter a valid amount.'
     try {
-      const r = await apiPost('/v1/trade/buy', { symbol, amount, priceUsd })
+      const buyPayload = { symbol, amount, priceUsd }
+      const r = await apiPost('/v1/trade/buy', withIdem('trade-buy', buyPayload))
+      idemDone('trade-buy', buyPayload)
       applyMoneyResult(r)
       return null
     } catch (e: any) { return e.message }
@@ -1593,7 +1828,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badQty(coinAmount) || badQty(priceUsd)) return 'Enter a valid amount.'
     try {
-      const r = await apiPost('/v1/trade/sell', { symbol, coinAmount, priceUsd })
+      const sellPayload = { symbol, coinAmount, priceUsd }
+      const r = await apiPost('/v1/trade/sell', withIdem('trade-sell', sellPayload))
+      idemDone('trade-sell', sellPayload)
       applyMoneyResult(r)
       return null
     } catch (e: any) { return e.message }
@@ -1602,7 +1839,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badAmount(amount)) return 'Enter a valid amount.' 
     try {
-      const r = await apiPost('/v1/loan/apply', { amount, months, info })
+      const loanPayload = { amount, months, info }
+      const r = await apiPost('/v1/loan/apply', withIdem('loan-apply', loanPayload))
+      idemDone('loan-apply', loanPayload)
       applyMoneyResult(r)
       mutate(d => {
         notify(d, user.id, 'Loan application submitted', 'Your loan application is under admin review. No loan is approved automatically.', 'loan')
@@ -1648,7 +1887,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/earn/claim', { kind, ...(opts.taskId ? { taskId: opts.taskId } : {}), ...(opts.answers ? { answers: opts.answers } : {}) })
       applyMoneyResult(r)
-      if (r?.earn && user && !r?.state) mutate(d => applyStateInto(d, user.id, { wallet: walletOf(user.id), transactions: d.txs.filter(t => t.userId === user.id), deposits: d.deposits.filter(x => x.userId === user.id), withdrawals: d.withdrawals.filter(x => x.userId === user.id), loans: d.loans.filter(x => x.userId === user.id), stakes: d.stakes.filter(x => x.userId === user.id), earn: r.earn }))
+      if (r?.earn && user && userIdRef.current === user.id && !r?.state) mutate(d => applyStateInto(d, user.id, { wallet: walletOf(user.id), transactions: d.txs.filter(t => t.userId === user.id), deposits: d.deposits.filter(x => x.userId === user.id), withdrawals: d.withdrawals.filter(x => x.userId === user.id), loans: d.loans.filter(x => x.userId === user.id), stakes: d.stakes.filter(x => x.userId === user.id), earn: r.earn }))
       return { r }
     } catch (e: any) { return { err: e.message } }
   }
@@ -1777,7 +2016,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const submitLoanFee: Ctx['submitLoanFee'] = async (loanId, method, ref) => {
     if (!user) return 'Not signed in'
-    try { const r = await apiPost('/v1/loan/fee', { loanId, action: 'submit', method, ref }); applyMoneyResult(r); return null }
+    const feePayload = { loanId, action: 'submit', method, ref }
+    try { const r = await apiPost('/v1/loan/fee', withIdem('loan-fee-submit', feePayload)); idemDone('loan-fee-submit', feePayload); applyMoneyResult(r); return null }
     catch (e: any) { return e.message }
   }
   const confirmLoanFee: Ctx['confirmLoanFee'] = async (loanId) => {
@@ -1794,7 +2034,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     if (badAmount(amount)) return 'Enter a valid amount.'
     try {
-      const r = await apiPost('/v1/loan/repay', { loanId: loan.id, amount })
+      const repayPayload = { loanId: loan.id, amount }
+      const r = await apiPost('/v1/loan/repay', withIdem('loan-repay', repayPayload))
+      idemDone('loan-repay', repayPayload)
       applyMoneyResult(r)
       return null
     } catch (e: any) { return e.message }
@@ -1949,13 +2191,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (e?.code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
         return 'Password change failed. Please try again.'
       }
-    } else if (user.fbUid) {
+    } else {
+      // No live Firebase session (or a pre-Firebase local account): a
+      // local-only password change would diverge from Firebase, so it is
+      // refused honestly instead of faked.
       return 'Your sign-in session is not active on this device. Please log out, log in again, then change your password.'
-    } else if (user.passwordHash !== hashSecret(oldPw)) {
-      return recordFail(user.id, 'Current password is incorrect.')
     }
     recordSuccess(user.id)
-    mutate(d => { d.users.find(u => u.id === user.id)!.passwordHash = hashSecret(newPw) })
+    mutate(d => { d.users.find(u => u.id === user.id)!.passwordHash = '' })
     void apiPost('/v1/security/password-changed', {}).catch(() => {})
     return null
   }
@@ -1965,6 +2208,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       // The server verifies the current PIN (no local hash anymore).
       const r = await apiPost('/v1/profile/pin', { oldPin, newPin })
+      if (userIdRef.current !== user.id) return null
       recordSuccess(user.id)
       mutate(d => { const du = d.users.find(u => u.id === user.id); if (du) du.pinHash = '' })
       if (r.state) mutate(d => applyStateInto(d, user.id, r.state))
@@ -1980,7 +2224,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     try {
       const r = await apiPost('/v1/sessions/revoke', { id })
-      if (r.state) mutate(d => applyStateInto(d, user.id, r.state))
+      if (r.state && userIdRef.current === user.id) mutate(d => applyStateInto(d, user.id, r.state))
       return null
     } catch (e: any) { return e?.message || 'Could not sign out that device.' }
   }
@@ -1995,6 +2239,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const markTicketRead: Ctx['markTicketRead'] = async (ticketId, asAdmin) => {
     try {
       const r = await apiPost('/v1/tickets/read', { ticketId, asAdmin })
+      if (user && userIdRef.current !== user.id) return
       if (r.overview) mutate(d => applyOverviewInto(d, r.overview))
       else if (r.state && user) mutate(d => applyStateInto(d, user.id, r.state))
     } catch { /* read dots are cosmetic — never block the chat */ }
@@ -2132,7 +2377,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/admin/broadcast', { title, body, email: !!email })
       applyMoneyResult(r)
-      return { sent: typeof r?.sent === 'number' ? r.sent : undefined, emailed: typeof r?.emailed === 'number' ? r.emailed : undefined }
+      const num = (v: unknown) => typeof v === 'number' ? v : undefined
+      return { sent: num(r?.sent), emailed: num(r?.emailed), emailQueued: num(r?.emailQueued), emailNotQueued: num(r?.emailNotQueued), skippedSuspended: num(r?.skippedSuspended) }
     } catch (e: any) { return e.message }
   }
   const setAdminScope: Ctx['setAdminScope'] = (userId2, scope) => {
@@ -2188,8 +2434,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!suid) return 'That user is not on the server yet — wait a few seconds and try again.'
     try {
       const r = await apiPost('/v1/admin/user-loan-limit', { userId: suid, limit: bdt })
-      if (r?.overview) mutate(d => applyOverviewInto(d, r.overview))
-      else if (r?.state && user) mutate(d => applyStateInto(d, user.id, r.state))
+      if (r?.overview && user && userIdRef.current === user.id) mutate(d => applyOverviewInto(d, r.overview))
+      else if (r?.state && user && userIdRef.current === user.id) mutate(d => applyStateInto(d, user.id, r.state))
       // Local mirror only after the server accepted it.
       mutate(d => {
         const u = d.users.find(x => x.id === userId2); if (!u) return
@@ -2207,9 +2453,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
     applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
-    publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo,
+    publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,
-    locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,
+    locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,
   }
   return (
     <AppCtx.Provider value={value}>

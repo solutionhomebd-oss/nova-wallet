@@ -12,7 +12,7 @@ import { Logo } from '../components/Layout'
 const TURNSTILE_SITE_KEY = ''
 
 export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landing' | 'login' | 'register' }) {
-  const { login, pendingBootstrap, completeBootstrap, cancelBootstrap, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
+  const { login, pendingBootstrap, completeBootstrap, cancelBootstrap, register, checkUsername, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
   const navigate = useNavigate()
   const refCode = new URLSearchParams(window.location.search).get('ref') ?? (() => { try { return localStorage.getItem('nw_ref') ?? '' } catch { return '' } })()
   const [mode] = useState<'landing' | 'login' | 'register'>(refCode ? 'register' : initialMode)
@@ -24,9 +24,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   const [fpConfirm, setFpConfirm] = useState('')
   const [fpMethod, setFpMethod] = useState<'email' | 'pin'>('email')
   const [fpOtp, setFpOtp] = useState('')
-  const [fpOtpDemo, setFpOtpDemo] = useState<string | null>(null)
   const [fpSent, setFpSent] = useState(false)
-  const [fpMode, setFpMode] = useState<'local' | 'server'>('local')
   const [fpGrant, setFpGrant] = useState<string | null>(null)
   const [fpBusy, setFpBusy] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
@@ -82,12 +80,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     setFpBusy(true)
     try {
       const e = await resetPasswordByPin(fp.email, fp.pin, fp.password)
-      if (e === 'account_not_on_server') {
-        // Account never reached the server (pre-backend local account) —
-        // the original local reset is the only route for it.
-        const le = resetPassword(fp.email, fp.pin, fp.password)
-        if (le) { setErr(le); return }
-      } else if (e) { setErr(e); return }
+      if (e) { setErr(e); return }
       toast({ kind: 'success', title: 'Password reset', body: 'Log in with your new password.' })
       setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth'); setFpPinStep(1); setFpConfirm('')
     } finally { setFpBusy(false) }
@@ -100,54 +93,35 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
         const m = Math.floor(secs / 60), ss = String(secs % 60).padStart(2, '0')
         toast({ kind: 'info', title: 'Please wait', body: `A code was already sent to ${fp.email}. It stays valid for ${m}:${ss} more — enter it below, or wait for it to expire to request a new one.` })
       }
+      // Server-emailed code only (newest code wins). An unreachable API
+      // or unavailable email delivery is an honest error — a code is
+      // never generated or shown on this device.
       const r = await requestEmailOtp(fp.email)
       if (r.error) { setErr(r.error); return }
-      if (r.emailed) {
-        setFpMode('server'); setFpOtpDemo(null)
-        if (r.waitSeconds > 0) { waitToast(r.waitSeconds); setFpSent(true); setFpOtpVerified(false); setErr(''); return }
-        setFpSent(true); setFpOtp(''); setFpOtpVerified(false); setErr('')
-      } else {
-        const lr = requestPasswordOtp(fp.email)
-        if (lr.error) { setErr(lr.error); return }
-        setFpMode('local')
-        if (lr.waitSeconds > 0) { waitToast(lr.waitSeconds); setFpOtpDemo(null); setFpSent(true); setFpOtpVerified(false); setErr(''); return }
-        setErr(''); setFpOtpDemo(lr.otp); setFpSent(true); setFpOtp(''); setFpOtpVerified(false)
-      }
+      if (r.waitSeconds > 0) { waitToast(r.waitSeconds); setFpSent(true); setFpOtpVerified(false); setErr(''); return }
+      setFpSent(true); setFpOtp(''); setFpOtpVerified(false); setErr('')
     } finally { setFpBusy(false) }
   }
   const verifyFpCode = async () => {
     if (fpBusy) return
-    if (fpMode === 'server') {
-      setFpBusy(true)
-      try {
-        const r = await verifyEmailOtp(fp.email, fpOtp)
-        if (r.error) { setErr(r.error); return }
-        setFpGrant(r.grant); setErr(''); setFpOtpVerified(true)
-      } finally { setFpBusy(false) }
-    } else {
-      const e = verifyPasswordOtp(fp.email, fpOtp)
-      if (e) { setErr(e); return }
-      setErr(''); setFpOtpVerified(true)
-    }
+    setFpBusy(true)
+    try {
+      const r = await verifyEmailOtp(fp.email, fpOtp)
+      if (r.error) { setErr(r.error); return }
+      setFpGrant(r.grant); setErr(''); setFpOtpVerified(true)
+    } finally { setFpBusy(false) }
   }
   const doResetOtp = async () => {
     if (fpBusy) return
     if (fp.password.length < 6) { setErr('Password must be at least 6 characters.'); return }
     if (fp.password !== fpConfirm) { setErr('Passwords do not match. Enter the same password twice.'); return }
-    if (fpMode === 'server') {
-      setFpBusy(true)
-      try {
-        const e = await resetPasswordByGrant(fp.email, fpGrant || '', fp.password)
-        if (e) { setErr(e); return }
-        toast({ kind: 'success', title: 'Password reset', body: 'Log in with your new password.' })
-        setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth'); setFpOtp(''); setFpOtpDemo(null); setFpSent(false); setFpGrant(null); setFpOtpVerified(false)
-      } finally { setFpBusy(false) }
-      return
-    }
-    const e = resetPasswordWithOtp(fp.email, fpOtp, fp.password)
-    if (e) { setErr(e); return }
-    toast({ kind: 'success', title: 'Password reset', body: 'Log in with your new password.' })
-    setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth'); setFpOtp(''); setFpOtpDemo(null); setFpSent(false); setFpOtpVerified(false)
+    setFpBusy(true)
+    try {
+      const e = await resetPasswordByGrant(fp.email, fpGrant || '', fp.password)
+      if (e) { setErr(e); return }
+      toast({ kind: 'success', title: 'Password reset', body: 'Log in with your new password.' })
+      setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth'); setFpOtp(''); setFpSent(false); setFpGrant(null); setFpOtpVerified(false)
+    } finally { setFpBusy(false) }
   }
   // Live username availability for the registration form: the customer
   // picks their own username, so show at once whether it is free.
@@ -161,11 +135,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     return () => clearTimeout(h)
   }, [form.username])
   const doRegister = async (verifyGrant?: string) => {
-    // verifyGrant is present whenever email verification ran (the OTP
-    // step); it is only absent in demo mode (server reports emailed:false
-    // and does not require a grant). If the server does require one,
-    // register() now surfaces the bootstrap failure instead of entering
-    // a half-set-up account.
+    // verifyGrant comes from the email-OTP step; registration never
+    // proceeds without it.
     setErr('')
     if (form.password.length < 6) return setErr('Password must be at least 6 characters.')
     if (!/^\d{4}$/.test(form.pin)) return setErr('Transaction PIN must be exactly 4 digits.')
@@ -177,8 +148,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     navigate('/')
   }
   // Registration starts with email verification: a 6-digit code proves the
-  // address is real before the account exists. When email delivery is off
-  // (demo mode), registration proceeds directly, exactly as before.
+  // address is real before the account exists. If the code cannot be
+  // emailed, registration stops with an honest error.
   const startRegister = async () => {
     if (unameState === 'taken') return setErr('That username is already taken \u2014 please choose another.')
     if (unameState === 'invalid') return setErr('Username must be 3\u201324 characters: lowercase letters, numbers or underscore.')
@@ -191,7 +162,6 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
       const r = await requestRegOtp(form.email)
       if (r.error) { setErr(r.error); return }
       if (r.alreadyRegistered) { setErr('An account with this email already exists. Please log in.'); return }
-      if (!r.emailed) { await doRegister(); return }
       if (r.waitSeconds > 0) {
         const m = Math.floor(r.waitSeconds / 60), ss = String(r.waitSeconds % 60).padStart(2, '0')
         toast({ kind: 'info', title: 'Please wait', body: `A code was already sent to ${form.email.trim().toLowerCase()}. It stays valid for ${m}:${ss} more — enter it below.` })
@@ -448,7 +418,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
               </div>
               <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
                 {([['email', '✉️ With Email'], ['pin', '🔢 With PIN']] as const).map(([m, l]) => (
-                  <button key={m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
+                  <button key={m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
                 ))}
               </div>
               {fpMethod === 'pin' ? fpPinStep === 1 ? (
@@ -477,7 +447,6 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
                   <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
                     <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{fp.email}</b>. It expires in 2 minutes.</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
-                    {fpOtpDemo && <p className="text-xs font-bold text-violet-600 dark:text-violet-300 mt-2.5">Demo mode — your code is shown here: <span className="font-mono text-base tracking-[.3em]">{fpOtpDemo}</span></p>}
                   </div>
                   <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={fpOtp} onChange={setFpOtp} />
                   <Btn className="w-full py-3.5" disabled={fpOtp.length !== 6 || fpBusy} onClick={verifyFpCode}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify code'}</Btn>
@@ -491,7 +460,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
                   <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doResetOtp}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
                 </>
               )}
-              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className="w-full text-center text-sm font-bold text-slate-500">← Back to login</button>
+              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className="w-full text-center text-sm font-bold text-slate-500">← Back to login</button>
             </div>
           ) : mode === 'login' ? (
             <div className="space-y-4">

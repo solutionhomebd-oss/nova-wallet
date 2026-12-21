@@ -221,7 +221,7 @@ export function AddMoney() {
                 <span className="flex-1 min-w-0">
                   <span className="block font-extrabold text-slate-900 dark:text-white">{m.kind === 'crypto' ? (m.network ?? m.label) : m.label}</span>
                   <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? m.label : m.kind === 'bank' ? 'Bank transfer' : (m.network ?? '')}</span>
-                  <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {t('dep_after_approval')}</span>
+                  <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {m.verification === 'auto' ? '⚡ ' + t('dep_auto_verify') : t('dep_after_approval')}</span>
                 </span>
                 <ChevronRight size={20} className="text-slate-300 dark:text-slate-600 shrink-0" />
               </button>
@@ -303,7 +303,7 @@ export function AddMoney() {
               {infoRow(t('dep_minimum'), fmtUSDT(10))}
               {infoRow('Maximum', fmtUSDT(10000))}
               {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
-              {infoRow(t('dep_arrival'), t('dep_after_approval'))}
+              {infoRow(t('dep_arrival'), activeMethod.verification === 'auto' ? '⚡ ' + t('dep_auto_verify') : t('dep_after_approval'))}
             </div>
           </Card>
 

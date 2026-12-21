@@ -329,7 +329,7 @@ export default function Profile() {
       <Card className="p-2 mt-4">
         <button onClick={() => navigate('/install')} className="w-full flex items-center gap-3 p-3.5 font-semibold text-[15px] hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-2xl text-left">
           <span className="text-violet-600"><Download size={18} /></span> Install App
-          <span className="ml-auto text-sm font-bold text-violet-600">{user?.appBonusAt ? 'Claimed ✓' : appInstalled ? 'Installed ✓' : '$2 bonus'}</span>
+          <span className="ml-auto text-sm font-bold text-violet-600">{appInstalled ? 'Installed ✓' : user?.appBonusAt ? 'Install App' : '$2 bonus'}</span>
         </button>
       </Card>
 

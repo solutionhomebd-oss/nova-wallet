@@ -485,15 +485,18 @@ export function InstallPage() {
         <p className="font-extrabold text-lg mt-3">{t('install_title')}</p>
         <p className="text-sm text-slate-500 mt-1 leading-relaxed">{t('install_body')}</p>
         <p className="mt-3 inline-block text-xs font-extrabold px-3 py-1 rounded-full bg-amber-50 dark:bg-amber-500/10 text-amber-600">🎁 $2 bonus</p>
-        {claimed ? (
-          <div className="mt-5 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 font-extrabold py-3.5 px-4">✓ {t('install_claimed')}</div>
-        ) : appInstalled ? (
+        {appInstalled ? (
           <div>
-            <p className="mt-4 text-sm font-bold text-emerald-600">{t('install_done')}</p>
-            <Btn className="w-full py-3.5 mt-3" disabled={claiming} onClick={claim}>{claiming ? '…' : t('install_claim')}</Btn>
+            <div className="mt-5 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 font-extrabold py-3.5 px-4">✓ {t('install_done')}</div>
+            {claimed
+              ? <p className="mt-3 text-sm font-bold text-emerald-600">✓ {t('install_claimed')}</p>
+              : <Btn className="w-full py-3.5 mt-3" disabled={claiming} onClick={claim}>{claiming ? '…' : t('install_claim')}</Btn>}
           </div>
         ) : (
-          <Btn className="w-full py-3.5 mt-5" onClick={install}>⬇ {t('install_now')}</Btn>
+          <div>
+            {claimed && <p className="mt-4 text-sm font-bold text-emerald-600">✓ {t('install_claimed')}</p>}
+            <Btn className="w-full py-3.5 mt-4" onClick={install}>⬇ {t('install_now')}</Btn>
+          </div>
         )}
       </Card>
       {!appInstalled && (

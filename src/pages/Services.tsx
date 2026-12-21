@@ -85,15 +85,16 @@ export function AddMoney() {
   const depMethods = byChannel[channel]
   const activeMethod = depMethods.find(m => m.id === method) ?? depMethods[0] ?? allMethods[0]
   const isCrypto = activeMethod?.kind === 'crypto'
-  const usdtAmount = activeMethod?.kind === 'crypto' || activeMethod?.kind === 'binance'
   const methodLabel = activeMethod ? payMethodTitle(activeMethod) : ''
+  // Amount is always entered in USDT (owner's rule), with the taka
+  // equivalent shown underneath.
   const amtInput = Number(amount) || 0
-  const amtBDT = usdtAmount ? Math.round(amtInput * db.settings.bdtPerUsd) : Math.round(amtInput)
+  const amtBDT = Math.round(amtInput * db.settings.bdtPerUsd)
   const minBDT = Math.round(10 * db.settings.bdtPerUsd)
-  const fmtAmt = (n: number) => usdtAmount ? fmtUSDT(n) : '৳' + Math.round(n).toLocaleString('en-US')
+  const fmtAmt = (n: number) => fmtUSDT(n)
   const bonusAmt = amtInput * bonusPct / 100
   const submit = async () => {
-    if (!amtBDT || amtBDT < minBDT) return toast({ kind: 'error', title: 'Minimum deposit is ' + (usdtAmount ? fmtUSDT(10) : '৳' + minBDT.toLocaleString('en-US')) })
+    if (!amtBDT || amtBDT < minBDT) return toast({ kind: 'error', title: 'Minimum deposit is ' + fmtUSDT(10) })
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
@@ -265,14 +266,17 @@ export function AddMoney() {
           <Card className="p-4 mt-4">
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {isCrypto && infoRow(t('dep_network'), activeMethod.network)}
-              {infoRow(t('dep_minimum'), usdtAmount ? fmtUSDT(10) : '৳' + minBDT.toLocaleString('en-US'))}
+              {infoRow(t('dep_minimum'), fmtUSDT(10))}
               {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
               {infoRow(t('dep_arrival'), t('dep_after_approval'))}
             </div>
           </Card>
 
           <div className="space-y-4 mt-5">
-            <Input label={`${t('dep_amount_sent')} (${usdtAmount ? 'USDT' : 'BDT'})`} type="number" placeholder={usdtAmount ? 'e.g. 50' : 'e.g. 5000'} value={amount} onChange={e => setAmount(e.target.value)} />
+            <div>
+              <Input label={`${t('dep_amount_sent')} (USDT)`} type="number" placeholder="e.g. 50" value={amount} onChange={e => setAmount(e.target.value)} />
+              {amtInput > 0 && <p className="text-sm font-bold text-slate-500 dark:text-slate-400 mt-1.5">= ৳{amtBDT.toLocaleString('en-US')}</p>}
+            </div>
             {firstDep && amtBDT > 0 && (
               <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4">
                 <p className="font-extrabold">🎁 First deposit bonus — {bonusPct}% match</p>

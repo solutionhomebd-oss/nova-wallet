@@ -879,6 +879,8 @@ async function handleDeposit(request, env, auth, body) {
   if (sgd) return json(request, { error: sgd }, 400);
   const { method, amount, trxId } = body;
   if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  const depSettings = await getSettings(db);
+  if (amount > 10000 * depSettings.bdtPerUsd) return json(request, { error: "Maximum deposit is 10,000 USDT per transaction." }, 400);
   if (!method || !trxId) return json(request, { error: "Method and transaction ID are required." }, 400);
   if (await recentDup(db, "SELECT created_at FROM deposits WHERE user_id = ? AND amount = ? AND status IN ('pending', 'approved') ORDER BY created_at DESC LIMIT 5", [auth.uid, amount])) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
   const id = pubId("DEP");

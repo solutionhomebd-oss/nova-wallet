@@ -95,6 +95,7 @@ export function AddMoney() {
   const bonusAmt = amtInput * bonusPct / 100
   const submit = async () => {
     if (!amtBDT || amtBDT < minBDT) return toast({ kind: 'error', title: 'Minimum deposit is ' + fmtUSDT(10) })
+    if (amtInput > 10000) return toast({ kind: 'error', title: 'Maximum deposit is ' + fmtUSDT(10000) + ' per transaction' })
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
@@ -267,6 +268,7 @@ export function AddMoney() {
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {isCrypto && infoRow(t('dep_network'), activeMethod.network)}
               {infoRow(t('dep_minimum'), fmtUSDT(10))}
+              {infoRow('Maximum', fmtUSDT(10000))}
               {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
               {infoRow(t('dep_arrival'), t('dep_after_approval'))}
             </div>

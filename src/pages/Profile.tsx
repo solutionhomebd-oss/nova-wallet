@@ -12,10 +12,12 @@ import { LANGUAGES } from '../lib/i18n'
 import { SuccessModal } from './Services'
 import { CURRENCIES, PINNED, currencyName } from '../lib/currencies'
 
-// Support contact channels (placeholder handles — replace with the real ones any time)
-const SUPPORT_CHANNELS = [
-  { label: 'WhatsApp', href: 'https://wa.me/8801712345678', icon: MessageCircle, cls: 'bg-emerald-500' },
-  { label: 'Telegram', href: 'https://t.me/novawallet', icon: Send, cls: 'bg-sky-500' },
+// Support contact channels. WhatsApp/Telegram are not connected yet
+// (owner's rule, 2026-12-21): tapping them shows a Currently Unavailable
+// toast pointing to email instead of opening placeholder handles.
+const SUPPORT_CHANNELS: { label: string; href: string | null; icon: typeof Mail; cls: string }[] = [
+  { label: 'WhatsApp', href: null, icon: MessageCircle, cls: 'bg-emerald-500' },
+  { label: 'Telegram', href: null, icon: Send, cls: 'bg-sky-500' },
   { label: 'Email', href: 'mailto:support@novawallet.pp.ua', icon: Mail, cls: 'bg-violet-600' },
 ]
 export default function Profile() {
@@ -325,10 +327,14 @@ export default function Profile() {
         </div>
         <Btn className="w-full mt-4 py-3.5" onClick={() => navigate('/support')}>{t('help_create_ticket')}</Btn>
         <div className="grid grid-cols-3 gap-2 mt-3">
-          {SUPPORT_CHANNELS.map(c => (
+          {SUPPORT_CHANNELS.map(c => c.href ? (
             <a key={c.label} href={c.href} target="_blank" rel="noreferrer" className="flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 font-bold text-xs text-slate-600 dark:text-slate-300">
               <span className={`w-9 h-9 rounded-full ${c.cls} text-white flex items-center justify-center`}><c.icon size={17} /></span>{c.label}
             </a>
+          ) : (
+            <button key={c.label} onClick={() => toast({ kind: 'error', title: 'Currently Unavailable', body: c.label + ' support is not available yet — please contact us by email: support@novawallet.pp.ua' })} className="flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 font-bold text-xs text-slate-600 dark:text-slate-300">
+              <span className={`w-9 h-9 rounded-full ${c.cls} text-white flex items-center justify-center`}><c.icon size={17} /></span>{c.label}
+            </button>
           ))}
         </div>
         {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length > 0 && <p className="text-center text-xs font-semibold text-amber-600 mt-2.5">⏳ {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length} open ticket(s)</p>}
@@ -394,7 +400,7 @@ export default function Profile() {
           <Input label={t('phone')} value={edit.phone} onChange={e => setEdit(s => ({ ...s, phone: e.target.value }))} />
           <Input label="Email" value={user.email} disabled />
         </div>
-        <ModalActions><Btn className="w-full py-3.5" onClick={() => { updateProfile({ ...edit, photo: editPhoto }); setModal(null); toast({ kind: 'success', title: 'Profile updated' }) }}>{t('save_changes')}</Btn></ModalActions>
+        <ModalActions><Btn className="w-full py-3.5" onClick={() => { updateProfile({ ...edit, photo: editPhoto ?? null }); setModal(null); toast({ kind: 'success', title: 'Profile updated' }) }}>{t('save_changes')}</Btn></ModalActions>
       </Modal>
       <Modal open={modal === 'pw'} onClose={() => setModal(null)} title={t('p_password')}>
         <div className="flex flex-col items-center text-center mb-5">

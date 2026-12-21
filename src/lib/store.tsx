@@ -158,7 +158,7 @@ interface Ctx {
   adminReleaseStake: (userId: string, stakeId: string) => Promise<void>
   /** Clear ALL locked holdings: closes stakes, cancels pending cash outs, releases the rest to Available. */
   adminClearLocked: (userId: string) => Promise<void>
-  updateProfile: (p: Partial<User>) => void
+  updateProfile: (p: Partial<User> & { photo?: string | null }) => void
   changePassword: (oldPw: string, newPw: string) => string | null
   changePin: (oldPin: string, newPin: string) => Promise<string | null>
   stepUp: (password: string) => Promise<string | null>
@@ -1584,7 +1584,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const updateProfile: Ctx['updateProfile'] = (p) => {
     if (!user) return
-    mutate(d => { Object.assign(d.users.find(u => u.id === user.id)!, p) })
+    // photo: null means "removed" — it must reach the server as null so
+    // avatar_url is cleared; undefined would be dropped from the JSON body
+    // and the old photo would return on the next server pull.
+    mutate(d => { Object.assign(d.users.find(u => u.id === user.id)!, p, { photo: p.photo ?? undefined }) })
     // Name / phone / photo persist to the server — a local-only edit was
     // wiped by the next server pull and never reached the admin's view.
     if (p.name !== undefined || p.phone !== undefined || p.photo !== undefined) {

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Award, CheckCircle2, Copy, Download, Share2, Upload, XCircle, Zap } from 'lucide-react'
+import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Share2, ShieldAlert, Upload, XCircle, Zap } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
 import { fmtDateTime, fmtUSDT } from '../lib/utils'
 import type { User } from '../lib/types'
 
-import { depositMethods, withdrawMethods, CRYPTO_NETWORK_LABELS, payMethodShortTitle, payMethodTitle, payMethodValue } from '../lib/localPayments'
+import { depositMethods, withdrawMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
 
 function PageHead({ title, sub }: { title: string; sub: string }) {
   return <div className="mb-5 anim-fade-up"><h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">{title}</h1><p className="text-sm text-slate-500 mt-0.5">{sub}</p></div>
@@ -42,12 +42,19 @@ function ResultModal({ open, onClose, kind, title, body, rows }: any) {
   )
 }
 
+const COIN_GLYPH: Record<string, string> = { USDT: '₮', USDC: '$', BTC: '₿', ETH: 'Ξ', BNB: '◆', SOL: '◎', TRX: '▲', LTC: 'Ł', DOGE: 'Ð', XRP: '✕', TON: '✈' }
+const COIN_BG: Record<string, string> = { USDT: 'bg-emerald-500', USDC: 'bg-sky-500', BTC: 'bg-amber-500', ETH: 'bg-indigo-500', BNB: 'bg-yellow-500', SOL: 'bg-violet-500', TRX: 'bg-rose-500' }
+
+/** Add Money in the Rizon/Kolo deposit style: pick a method from a card list,
+ * then a deposit screen with QR + address + network warning. The backend is
+ * unchanged — the deposit is still submitted for admin approval. */
 export function AddMoney() {
   const { addDeposit, db, user, toast, t, currency, fmtMoney, toBDT } = useApp()
   const depMethods = depositMethods(currency, db.settings.payMethods)
+  const [view, setView] = useState<'methods' | 'deposit'>('methods')
   const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState('')
   const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0)
-  const [dstep, setDstep] = useState(0); const [dack, setDack] = useState(false)
+  const [ack, setAck] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const mine = db.deposits.filter(d => d.userId === user?.id)
   const bonusPct = db.settings.firstDepositBonusPct ?? 100
@@ -62,16 +69,16 @@ export function AddMoney() {
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
-    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setDstep(0); setDack(false)
+    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setAck(false); setView('methods')
   }
-  // Stacked rows: short label on top, value on its own full-width line below —
-  // long numbers/addresses can never collide with the label or wrap mid-word
-  // next to a button. Copyable values get their own value box with the Copy
-  // button pinned inside it.
+  const coinIcon = (label: string, kind: string) => (
+    <span className={`w-11 h-11 shrink-0 rounded-full ${kind === 'crypto' ? (COIN_BG[label.toUpperCase()] ?? 'bg-violet-500') : 'bg-slate-500'} text-white flex items-center justify-center font-extrabold text-lg`}>
+      {kind === 'crypto' ? (COIN_GLYPH[label.toUpperCase()] ?? label.slice(0, 1).toUpperCase()) : '🏦'}
+    </span>
+  )
   const infoRow = (label: string, value?: string) => value ? (
-    <div key={label} className="py-2">
-      <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">{label}</p>
-      <p className="font-bold text-[15px] text-slate-800 dark:text-slate-100 mt-0.5 leading-snug">{value}</p>
+    <div key={label} className="flex justify-between gap-3 py-2 text-sm">
+      <span className="text-slate-500">{label}</span><span className="font-bold text-right">{value}</span>
     </div>
   ) : null
   const copyRow = (label: string, value?: string) => value ? (
@@ -98,98 +105,111 @@ export function AddMoney() {
           <p className="text-sm text-white/90 mt-1">We match your first approved deposit with a {bonusPct}% bonus, credited the moment it is approved{bonusPct === 100 ? ' — deposit 50, receive 100 total' : ''}. It also counts toward Level 2 — 82.64 USDT in total deposits unlocks Cash Out &amp; Payment.</p>
         </div>
       )}
-      <Card className="p-5">
-        <StepBar steps={['Method & amount', 'Payment details', 'Review', 'Submit']} current={dstep} />
-        {dstep === 0 && (
-          <div className="space-y-4 anim-fade-up">
-            <Select label={t('payment_method')} value={activeMethod.id} onChange={(e: any) => setMethod(e.target.value)}>{depMethods.map(m => <option key={m.id} value={m.id}>{m.kind === 'crypto' ? '₿ ' : '🏦 '}{payMethodShortTitle(m)}</option>)}</Select>
+
+      {view === 'methods' && (
+        <div className="anim-fade-up">
+          <h2 className="font-extrabold text-lg">{t('dep_choose')}</h2>
+          <p className="text-sm text-slate-500 mt-0.5 mb-4">{t('dep_choose_sub')}</p>
+          <div className="space-y-2.5">
+            {depMethods.map(m => (
+              <button key={m.id} onClick={() => { setMethod(m.id); setView('deposit') }}
+                className="w-full text-left rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-4 flex items-center gap-3.5 active:scale-[0.99] transition shadow-sm">
+                {coinIcon(m.label, m.kind)}
+                <span className="flex-1 min-w-0">
+                  <span className="block font-extrabold text-slate-900 dark:text-white">{m.label}</span>
+                  <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? (m.network ?? '') : 'Bank transfer'}</span>
+                  <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {t('dep_after_approval')}</span>
+                </span>
+                <ChevronRight size={20} className="text-slate-300 dark:text-slate-600 shrink-0" />
+              </button>
+            ))}
+          </div>
+          <h3 className="font-extrabold mt-6 mb-3">My deposit requests</h3>
+          {mine.length === 0 ? <Card><Empty title="No deposits yet" /></Card> : (
+            <div className="space-y-2">{mine.map(d => (
+              <Card key={d.id} className="p-4 flex items-center gap-3">
+                <div className="flex-1"><p className="font-bold">{fmtMoney(d.amount)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
+                <Badge tone={statusTone(d.status)}>{d.status}</Badge>
+              </Card>))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {view === 'deposit' && (
+        <div className="anim-fade-up">
+          <button onClick={() => setView('methods')} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
+            <ChevronLeft size={18} /> {t('dep_back')}
+          </button>
+          <div className="flex items-center gap-3 mb-4">
+            {coinIcon(activeMethod.label, activeMethod.kind)}
+            <div>
+              <h2 className="font-extrabold text-xl leading-tight">{t('dep_deposit')} {activeMethod.label}</h2>
+              {isCrypto && activeMethod.network && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300">{activeMethod.network}</span>}
+            </div>
+          </div>
+
+          {isCrypto ? (
+            <>
+              <div className="rounded-[28px] bg-white border border-slate-200/70 dark:border-slate-800 p-5 flex flex-col items-center shadow-sm">
+                <QRCodeSVG value={payMethodValue(activeMethod)} size={196} />
+                <p className="text-xs text-slate-400 mt-3">{t('dep_address')}</p>
+              </div>
+              <div className="mt-3">{copyRow(t('dep_address'), payMethodValue(activeMethod))}</div>
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 p-4 flex gap-3 mt-1">
+                <ShieldAlert size={20} className="text-amber-500 shrink-0 mt-0.5" />
+                <p className="text-sm leading-relaxed text-amber-800 dark:text-amber-200">{t('dep_warn_a')} <b>{activeMethod.label}{activeMethod.network ? ' · ' + activeMethod.network : ''}</b> {t('dep_warn_b')}</p>
+              </div>
+            </>
+          ) : (
             <div className="rounded-3xl bg-gradient-to-b from-violet-50 to-white dark:from-violet-500/10 dark:to-slate-900 border border-violet-100 dark:border-violet-500/20 p-4">
-              <p className="font-extrabold text-violet-700 dark:text-violet-300 flex items-center gap-2">{isCrypto ? '₿' : '🏦'} {isCrypto ? 'Send crypto to this wallet' : 'Send money to this account'}</p>
+              <p className="font-extrabold text-violet-700 dark:text-violet-300">🏦 Send money to this account</p>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 mt-1">
-                {isCrypto ? (<>
-                  {infoRow('Coin', activeMethod.label)}
-                  {infoRow('Network', activeMethod.network)}
-                  {copyRow('Address', payMethodValue(activeMethod))}
-                </>) : (<>
-                  {infoRow('Bank', activeMethod.label)}
-                  {infoRow('Account Name', activeMethod.accountName)}
-                  {copyRow('Account No.', payMethodValue(activeMethod))}
-                  {copyRow('Routing', activeMethod.routing)}
-                  {copyRow('SWIFT', activeMethod.swift)}
-                  {infoRow('Branch', activeMethod.branch)}
-                </>)}
+                {infoRow('Bank', activeMethod.label)}
+                {infoRow('Account Name', activeMethod.accountName)}
+                {copyRow('Account No.', payMethodValue(activeMethod))}
+                {copyRow('Routing', activeMethod.routing)}
+                {copyRow('SWIFT', activeMethod.swift)}
+                {infoRow('Branch', activeMethod.branch)}
                 {!activeMethod.accountNumber && activeMethod.detail && copyRow('Details', activeMethod.detail)}
               </div>
-              <p className="text-xs text-slate-500 mt-2.5 leading-relaxed">Copy the {isCrypto ? 'address' : 'account number'} exactly and send your payment first — you will enter the amount and Transaction ID in the next steps. Credited after approval.</p>
             </div>
-            <Input label={`Amount (${currency})`} type="number" placeholder="e.g. 5000" value={amount} onChange={e => setAmount(e.target.value)} />
+          )}
+
+          <Card className="p-4 mt-4">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {isCrypto && infoRow(t('dep_network'), activeMethod.network)}
+              {infoRow(t('dep_minimum'), fmtMoney(10))}
+              {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
+              {infoRow(t('dep_arrival'), t('dep_after_approval'))}
+            </div>
+          </Card>
+
+          <div className="space-y-4 mt-5">
+            <Input label={`${t('dep_amount_sent')} (${currency})`} type="number" placeholder="e.g. 5000" value={amount} onChange={e => setAmount(e.target.value)} />
             {currency !== 'BDT' && Number(amount) > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} will be credited after approval, at today's rate.</p>}
-            <WizardNav nextLabel="Continue to payment details" onNext={() => { if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Enter an amount of at least ' + fmtMoney(10) }); setDstep(1) }} />
-          </div>
-        )}
-        {dstep === 1 && (
-          <div className="space-y-4 anim-fade-up">
-            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 text-sm space-y-1.5">
-              <div className="flex justify-between"><span className="text-slate-500">Method</span><span className="font-bold">{methodLabel}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-bold">{fmtMoney(amtBDT)}</span></div>
-            </div>
+            {firstDep && amtBDT > 0 && (
+              <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4">
+                <p className="font-extrabold">🎁 First deposit bonus — {bonusPct}% match</p>
+                <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtMoney(amtBDT)} + bonus {fmtMoney(bonusAmt)} = <b>{fmtMoney(amtBDT + bonusAmt)}</b> in your wallet when the deposit is approved.</p>
+              </div>
+            )}
             <Input label={isCrypto ? 'Transaction hash (optional)' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
             <div>
               <span className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Payment receipt (optional)</span>
               <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => setReceipt(e.target.files?.[0]?.name ?? '')} />
               <Btn variant="outline" onClick={() => fileRef.current?.click()}><Upload size={16} /> {receipt || 'Upload receipt screenshot'}</Btn>
             </div>
-            <WizardNav onBack={() => setDstep(0)} nextLabel="Continue to review" onNext={() => { if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' }); setDstep(2) }} />
-          </div>
-        )}
-        {dstep === 2 && (
-          <div className="space-y-4 anim-fade-up">
-            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
-              <div className="flex justify-between"><span className="text-slate-500">Method</span><span className="font-bold">{methodLabel}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">You pay to</span><span className="font-bold text-right break-all">{payMethodValue(activeMethod)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">{firstDep ? 'Deposit amount' : 'Amount to be credited'}</span><span className="font-extrabold">{fmtMoney(amtBDT)}</span></div>
-              {firstDep && amtBDT > 0 && <div className="flex justify-between"><span className="text-slate-500">First-deposit bonus ({bonusPct}%)</span><span className="font-extrabold text-emerald-500">+{fmtMoney(bonusAmt)}</span></div>}
-              {firstDep && amtBDT > 0 && <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-1.5"><span className="text-slate-500">Total to be credited</span><span className="font-extrabold">{fmtMoney(amtBDT + bonusAmt)}</span></div>}
-              <div className="flex justify-between"><span className="text-slate-500">{isCrypto ? 'Transaction hash' : 'Transaction ID'}</span><span className="font-bold font-mono text-right break-all">{trx.trim() || '—'}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Receipt</span><span className="font-bold">{receipt || 'Not attached'}</span></div>
-            </div>
-            {firstDep && amtBDT > 0 && (
-              <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4">
-                <p className="font-extrabold">🎁 First deposit bonus — {bonusPct}% match</p>
-                <p className="text-sm text-white/85 mt-1 leading-relaxed">This is your first deposit, so you get <b>double</b>: deposit {fmtMoney(amtBDT)} + bonus {fmtMoney(bonusAmt)} = <b>{fmtMoney(amtBDT + bonusAmt)}</b> in your wallet when the deposit is approved.</p>
-              </div>
-            )}
-            <div className="space-y-2.5">
-              <CheckLine ok={amtBDT >= 10}>Amount is {fmtMoney(amtBDT)} — this is what lands in your wallet after approval</CheckLine>
-              <CheckLine ok={isCrypto ? true : trx.trim().length >= 6}>{isCrypto ? 'Crypto deposits are matched by wallet address and amount' : 'Transaction ID format looks right (' + trx.trim().length + ' characters)'}</CheckLine>
-              <CheckLine ok warn={false}>Double-check the Transaction ID — a wrong ID is the top reason deposits are rejected</CheckLine>
-            </div>
-            <WizardNav onBack={() => setDstep(1)} nextLabel="Continue" onNext={() => setDstep(3)} />
-          </div>
-        )}
-        {dstep === 3 && (
-          <div className="space-y-4 anim-fade-up">
-            <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 border border-violet-100 dark:border-violet-500/20 p-4">
-              <p className="font-extrabold text-sm">Acknowledgement</p>
-              <p className="text-xs text-slate-500 mt-1 leading-relaxed">Your deposit stays <b>pending</b> until an admin verifies the payment. You will get a notification the moment it is approved or rejected.</p>
-            </div>
             <label className="flex items-start gap-3 rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 cursor-pointer">
-              <input type="checkbox" checked={dack} onChange={e => setDack(e.target.checked)} className="mt-0.5 accent-violet-600" />
-              <span className="text-sm leading-relaxed">I confirm I sent <b>{fmtMoney(amtBDT)}</b> via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
+              <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5 accent-violet-600" />
+              <span className="text-sm leading-relaxed">I confirm I sent{amtBDT > 0 ? <> <b>{fmtMoney(amtBDT)}</b></> : ' the amount above'} via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
             </label>
-            <WizardNav onBack={() => setDstep(2)} nextLabel="Submit for Approval" nextDisabled={!dack} onNext={submit} />
+            <Btn className="w-full py-3.5" disabled={!ack} onClick={submit}>{t('dep_submit')}</Btn>
+            <p className="text-xs text-slate-400 text-center leading-relaxed">Your deposit stays <b>pending</b> until an admin verifies the payment. You will get a notification the moment it is approved or rejected.</p>
           </div>
-        )}
-      </Card>
-      <h3 className="font-extrabold mt-6 mb-3">My deposit requests</h3>
-      {mine.length === 0 ? <Card><Empty title="No deposits yet" /></Card> : (
-        <div className="space-y-2">{mine.map(d => (
-          <Card key={d.id} className="p-4 flex items-center gap-3">
-            <div className="flex-1"><p className="font-bold">{fmtMoney(d.amount)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
-            <Badge tone={statusTone(d.status)}>{d.status}</Badge>
-          </Card>))}
         </div>
       )}
+
       <SuccessModal open={done} onClose={() => setDone(false)} title="Request submitted"
         rows={[['Status', 'Pending review'], ['Method', methodLabel], ['Amount', fmtMoney(lastAmt)], ['Note', 'You will be notified when an admin approves it.']]} />
     </div>

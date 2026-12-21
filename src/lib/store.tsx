@@ -1022,6 +1022,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       saveSessionId(r)
       const code = r?.user?.referralCode || r?.referralCode || r?.state?.profile?.referralCode
       if (code) mutate(d => { const du = d.users.find(x => x.id === u.id); if (du) du.referralCode = code })
+      // Bootstrap already returns the full state — apply it now so the
+      // balance is correct the moment the user lands on Home.
+      if (r?.state) mutate(d => applyStateInto(d, u.id, r.state))
     } catch (e: any) {
       if (BOOT_BLOCK_CODES.includes(errCode(e))) {
         setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: errCode(e), pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
@@ -1030,7 +1033,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toast({ kind: 'error', title: 'Wallet setup did not finish', body: (e?.message || 'Could not reach the server.') + ' Some features may not work until you log in again.' })
       return 'ok' // transient failure: normal login continues as before
     }
-    await hydrateServer(u)
+    // Enter the app NOW; directory/overview hydration (the slow part,
+    // especially the admin overview) finishes in the background and the
+    // periodic pull keeps it fresh. Login must never hang on it.
+    void hydrateServer(u)
     return 'ok'
   }
   // Finish an interrupted registration: fresh email-OTP verifyGrant +

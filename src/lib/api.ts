@@ -84,6 +84,15 @@ function serverError(data: any, status: number): ApiError {
   return err
 }
 
+// Every request gets a hard timeout — a stalled connection must never
+// leave the UI hanging (login used to sit forever on slow networks).
+async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), ms)
+  try { return await fetch(url, { ...init, signal: ctrl.signal }) }
+  finally { clearTimeout(timer) }
+}
+
 async function call(path: string, init: RequestInit): Promise<any> {
   const token = await authToken()
   if (!token) throw new Error('Not signed in to the server. Please log in again.')
@@ -91,10 +100,10 @@ async function call(path: string, init: RequestInit): Promise<any> {
   try { sid = localStorage.getItem('nova.sessionId') } catch { /* storage unavailable */ }
   let res: Response
   try {
-    res = await fetch(API_BASE + path, {
+    res = await fetchWithTimeout(API_BASE + path, {
       ...init,
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...(sid ? { 'X-Session-Id': sid } : {}), ...(init.headers || {}) },
-    })
+    }, 30000)
   } catch {
     throw new Error('Network problem — check your connection and try again.')
   }
@@ -114,7 +123,13 @@ async function call(path: string, init: RequestInit): Promise<any> {
 export async function publicPost(path: string, body: unknown): Promise<any> {
   // Network failure still throws the raw TypeError — callers use it to
   // detect "API unreachable" and fall back to demo mode.
-  const res = await fetch(API_BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  let res: Response
+  try {
+    res = await fetchWithTimeout(API_BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 20000)
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw new TypeError('Failed to fetch')
+    throw e
+  }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw serverError(data, res.status)
   return data
@@ -133,11 +148,11 @@ export async function apiBootstrap(
 ): Promise<any> {
   let res: Response
   try {
-    res = await fetch(API_BASE + '/v1/bootstrap', {
+    res = await fetchWithTimeout(API_BASE + '/v1/bootstrap', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(profile),
-    })
+    }, 15000)
   } catch {
     throw new Error('Network problem — check your connection and try again.')
   }
@@ -150,9 +165,9 @@ export async function apiMe(token: string): Promise<any | null> {
   // null = no server profile (not bootstrapped yet) or unreachable; the
   // login flow treats a Firebase-authenticated null as "finish setup".
   try {
-    const res = await fetch(API_BASE + '/v1/me', {
+    const res = await fetchWithTimeout(API_BASE + '/v1/me', {
       headers: { Authorization: 'Bearer ' + token },
-    })
+    }, 10000)
     if (!res.ok) return null
     return await res.json()
   } catch {

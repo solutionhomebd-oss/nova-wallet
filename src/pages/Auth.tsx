@@ -29,6 +29,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   const [fpMode, setFpMode] = useState<'local' | 'server'>('local')
   const [fpGrant, setFpGrant] = useState<string | null>(null)
   const [fpBusy, setFpBusy] = useState(false)
+  const [loginBusy, setLoginBusy] = useState(false)
   const [regStep, setRegStep] = useState<'form' | 'otp'>('form')
   const [regOtp, setRegOtp] = useState('')
   const [regBusy, setRegBusy] = useState(false)
@@ -54,10 +55,14 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     navigate(id.includes('admin') ? '/admin' : '/')
   }
   const doLogin = async (id = loginId, pw = loginPw) => {
-    const e = await login(id.trim().toLowerCase(), pw)
-    if (e === 'bootstrap_incomplete') { setErr(''); return } // completion flow below takes over
-    if (e) { setErr(e); return }
-    afterLogin(id)
+    if (loginBusy) return
+    setLoginBusy(true)
+    try {
+      const e = await login(id.trim().toLowerCase(), pw)
+      if (e === 'bootstrap_incomplete') { setErr(''); return } // completion flow below takes over
+      if (e) { setErr(e); return }
+      afterLogin(id)
+    } finally { setLoginBusy(false) }
   }
   const doVerifyPin = async () => {
     if (fpBusy) return
@@ -492,7 +497,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
             <div className="space-y-4">
               <Input label={t('email_or_username')} placeholder="you@email.com" value={loginId} onChange={e => setLoginId(e.target.value)} />
               <Input label={t('password')} type="password" placeholder="••••••••" value={loginPw} onChange={e => setLoginPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && doLogin()} />
-              <Btn className="w-full py-3.5" onClick={() => doLogin()}>{t('login')}</Btn>
+              <Btn className="w-full py-3.5" disabled={loginBusy} onClick={() => doLogin()}>{loginBusy ? <Loader2 size={17} className="animate-spin" /> : t('login')}</Btn>
               <button onClick={() => { setErr(''); setStep('forgot') }} className="w-full text-center text-sm font-bold text-violet-600">Forgot password?</button>
             </div>
           ) : regStep === 'otp' ? (

@@ -1,4 +1,6 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/r/:code", "destination": "/api/invite?code=:code" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
 }
-

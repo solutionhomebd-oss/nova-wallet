@@ -2559,6 +2559,40 @@ async function handleAdminKycGet(request, env, auth, targetUid) {
   });
 }
 
+// Referral welcome bonuses (owner's rule, 2026-12-21): as soon as a
+// referred user completes KYC verification, they automatically get $5 and
+// their referrer gets $10. KYC-triggered so disposable accounts cannot
+// farm it (the same document cannot be verified twice).
+async function maybeReferralBonus(env, db, auth, userId) {
+  try {
+    const u = await getUserRow(db, userId);
+    if (!u?.referred_by) return;
+    const already = await db.prepare("SELECT id FROM transactions WHERE user_id = ? AND note = 'referral_bonus_referee'").bind(userId).first();
+    if (already) return;
+    const settings = await getSettings(db);
+    const refereeBonus = Math.round(5 * settings.bdtPerUsd);
+    const referrerBonus = Math.round(10 * settings.bdtPerUsd);
+    const wallet = await getWallet(db, userId);
+    if (!wallet) return;
+    const stmts = [];
+    const bt = txStmt(db, { userId, category: "referral", title: "Referral welcome bonus ($5)", amount: refereeBonus, note: "referral_bonus_referee" });
+    stmts.push(adjStmt(db, wallet.id, "BDT", refereeBonus));
+    stmts.push(bt.stmt);
+    const refWallet = await getWallet(db, u.referred_by);
+    if (refWallet) {
+      const rt = txStmt(db, { userId: u.referred_by, category: "referral", title: "Referral bonus ($10)", amount: referrerBonus, note: "referral_bonus_referrer" });
+      stmts.push(adjStmt(db, refWallet.id, "BDT", referrerBonus));
+      stmts.push(rt.stmt);
+    }
+    await db.batch(stmts);
+    await auditLog(db, auth, "referral.bonus", userId + " · referee +" + refereeBonus + " · referrer " + u.referred_by + " +" + referrerBonus);
+    await notifyServer(db, userId, "referral", "\u{1F389} $5 referral bonus added", "Thanks for joining NovaWallet with a referral code \u2014 your $5 welcome bonus is now in your balance.", "/transactions");
+    await sendUserEmail(env, db, userId, "account", "Your $5 referral bonus \u{1F389}", "You got the $5 referral bonus!", ["You joined NovaWallet with a referral code and completed KYC verification \u2014 your $5 welcome bonus has been added to your available balance."], fmtTk(refereeBonus));
+    await notifyServer(db, u.referred_by, "referral", "\u{1F389} $10 referral bonus added", "Someone you referred completed KYC verification \u2014 your $10 referral bonus is now in your balance. Keep sharing your link!", "/referral");
+    await sendUserEmail(env, db, u.referred_by, "account", "Your $10 referral bonus \u{1F389}", "You earned a $10 referral bonus!", ["A user you referred to NovaWallet just completed KYC verification, so your $10 referral bonus has been added to your available balance."], fmtTk(referrerBonus));
+  } catch { /* a bonus failure must never break the KYC decision */ }
+}
+
 async function handleAdminKycDecide(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
@@ -2578,6 +2612,7 @@ async function handleAdminKycDecide(request, env, auth, body) {
     await auditLog(db, auth, "kyc.verify_manual", target + (body.reason ? " · " + String(body.reason).slice(0, 200) : ""));
     await notifyServer(db, target, "security", "✅ Verified by NovaWallet", "Your identity was verified by the NovaWallet team. All limits and features are unlocked.", null);
   await sendUserEmail(env, db, target, "account", "Your NovaWallet identity is verified", "Identity verified", ["Your identity was verified by the NovaWallet team. All limits and features are now unlocked."]);
+    await maybeReferralBonus(env, db, auth, target);
     return json(request, { ok: true, overview: await loadOverview(db, true) });
   }
   if (body.ok) {
@@ -2591,6 +2626,7 @@ async function handleAdminKycDecide(request, env, auth, body) {
   await auditLog(db, auth, body.ok ? "kyc.verify" : "kyc.reject", target);
   await notifyServer(db, target, "security", body.ok ? "✅ KYC verified" : "KYC not approved", body.ok ? "Your identity is verified. All limits and features are unlocked." : "Your KYC submission was not approved. Please check your documents and submit again.", null);
   await sendUserEmail(env, db, target, "account", body.ok ? "Your NovaWallet identity is verified" : "KYC not approved — action needed", body.ok ? "Identity verified" : "KYC not approved", [body.ok ? "Your identity verification is complete. All limits and features are now unlocked." : "Your KYC submission was not approved. Please check your documents and submit again from the app."]);
+  if (body.ok) await maybeReferralBonus(env, db, auth, target);
   return json(request, { ok: true, overview: await loadOverview(db, true) });
 }
 
@@ -2603,9 +2639,6 @@ async function handleDecideDeposit(request, env, auth, body) {
   if (!dep || dep.status !== "pending") return json(request, { error: "Deposit not pending." }, 400);
   const ok = !!body.ok;
   let bonusGranted = 0;
-  let refBonusReferee = 0;
-  let refBonusReferrer = 0;
-  let refBonusReferrerId = null;
   const wallet = await getWallet(db, dep.user_id);
   const stmts = [
     db.prepare("UPDATE deposits SET status = ?, reviewed_by = ? WHERE id = ?").bind(ok ? "approved" : "rejected", auth.uid, dep.id),
@@ -2647,26 +2680,6 @@ async function handleDecideDeposit(request, env, auth, body) {
           stmts.push(db.prepare("INSERT INTO referral_commissions (id, referral_id, amount, source_transaction) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), refRow.id, commission, rt.pub));
         }
       }
-      // Referral welcome bonuses (owner's rule, 2026-12-21): when a referred
-      // user's FIRST deposit is approved, the new user automatically gets $5
-      // and the referrer gets $10. Deposit-triggered, not signup-triggered,
-      // so disposable accounts cannot farm it.
-      const priorApproved = await db.prepare("SELECT COUNT(*) AS c FROM deposits WHERE user_id = ? AND status = 'approved'").bind(dep.user_id).first();
-      if (!priorApproved || Number(priorApproved.c) === 0) {
-        const refereeBonus = Math.round(5 * settings.bdtPerUsd);
-        const referrerBonus = Math.round(10 * settings.bdtPerUsd);
-        const bt2 = txStmt(db, { userId: dep.user_id, category: "referral", title: "Referral welcome bonus ($5)", amount: refereeBonus, note: "referral_bonus_referee", ip: dep.ip || undefined });
-        stmts.push(adjStmt(db, wallet.id, "BDT", refereeBonus));
-        stmts.push(bt2.stmt);
-        refBonusReferee = refereeBonus;
-        if (refWallet) {
-          const rt2 = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral bonus ($10)", amount: referrerBonus, note: "referral_bonus_referrer" });
-          stmts.push(adjStmt(db, refWallet.id, "BDT", referrerBonus));
-          stmts.push(rt2.stmt);
-          refBonusReferrer = referrerBonus;
-          refBonusReferrerId = depUser.referred_by;
-        }
-      }
     }
   }
   try { await db.batch(stmts); } catch (e) { return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500); }
@@ -2675,15 +2688,6 @@ async function handleDecideDeposit(request, env, auth, body) {
     if (Number(tot?.t || 0) >= 10000) await maybeAutoLevel2(db, env, dep.user_id, "deposit");
   }
   if (bonusGranted > 0) await auditLog(db, auth, "deposit.bonus", dep.id + " · first deposit · bonus +" + bonusGranted);
-  if (refBonusReferee > 0) {
-    await auditLog(db, auth, "referral.bonus", dep.id + " · referee +" + refBonusReferee + (refBonusReferrerId ? " · referrer " + refBonusReferrerId + " +" + refBonusReferrer : ""));
-    await notifyServer(db, dep.user_id, "referral", "\u{1F389} $5 referral bonus added", "Thanks for joining NovaWallet with a referral code \u2014 your $5 welcome bonus is now in your balance.", "/transactions");
-    await sendUserEmail(env, db, dep.user_id, "account", "Your $5 referral bonus \u{1F389}", "You got the $5 referral bonus!", ["You joined NovaWallet with a referral code and made your first deposit \u2014 your $5 welcome bonus has been added to your available balance."], fmtTk(refBonusReferee));
-    if (refBonusReferrerId) {
-      await notifyServer(db, refBonusReferrerId, "referral", "\u{1F389} $10 referral bonus added", "Someone you referred made their first deposit \u2014 your $10 referral bonus is now in your balance. Keep sharing your link!", "/referral");
-      await sendUserEmail(env, db, refBonusReferrerId, "account", "Your $10 referral bonus \u{1F389}", "You earned a $10 referral bonus!", ["A user you referred to NovaWallet just made their first deposit, so your $10 referral bonus has been added to your available balance."], fmtTk(refBonusReferrer));
-    }
-  }
   await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + dep.amount + " was approved and credited." + (bonusGranted > 0 ? " 🎁 First-deposit bonus: +" + bonusGranted + " credited — you received double!" : "") : "Your deposit of " + dep.amount + " was rejected. Please check the details and try again.", null);
   await sendUserEmail(env, db, dep.user_id, "tx", ok ? "Deposit approved — " + fmtTk(dep.amount) + " credited" : "Deposit not approved", ok ? "Deposit approved" : "Deposit not approved", [ok ? "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " has been approved and credited to your wallet." + (bonusGranted > 0 ? " You also received a first-deposit bonus of " + fmtTk(bonusGranted) + "." : "") : "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " was not approved, so nothing was credited. Please check the details and try again, or contact support."], ok ? fmtTk(Number(dep.amount) + bonusGranted) + " credited" : undefined);
   return json(request, { ok: true, overview: await loadOverview(db, true) });

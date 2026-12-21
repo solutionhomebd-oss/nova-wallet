@@ -10,7 +10,7 @@ import { PageHead, ResultModal, SuccessModal } from './Services'
 export function Referral() {
   const { user, db, toast, t, fmtMoney } = useApp()
   if (!user) return null
-  const link = `${location.origin}${import.meta.env.BASE_URL}register?ref=${user.referralCode}`
+  const link = `https://novawallet.pp.ua/r/${user.referralCode}`
   // Server-authoritative referral data: loadState ships myReferrals,
   // referralLeaders and profile counters (the local user list holds only
   // this device's account, so the old local computation always showed 0).
@@ -46,7 +46,7 @@ export function Referral() {
       </div>
       <div className="mt-4 rounded-3xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 p-4 flex items-start gap-3">
         <Gift size={22} className="text-emerald-500 shrink-0 mt-0.5" />
-        <p className="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed">When a friend joins with your code and makes their <b>first deposit</b>, they automatically get a <b>$5 bonus</b> and you get <b>$10</b> — credited instantly, no need to claim. You also keep earning {db.settings.referralPct}% commission on their deposits.</p>
+        <p className="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed">When a friend joins with your code and completes <b>KYC verification</b>, they automatically get a <b>$5 bonus</b> and you get <b>$10</b> — credited instantly, no need to claim. You also keep earning {db.settings.referralPct}% commission on their deposits.</p>
       </div>
       <Card className="p-5 mt-4 space-y-3">
         <div className="flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-4 py-3">
@@ -57,7 +57,7 @@ export function Referral() {
           <div className="flex-1 min-w-0"><p className="text-[11px] text-slate-400 uppercase font-bold">Referral link</p><p className="font-mono text-xs truncate">{link}</p></div>
           <button onClick={() => copy(link, 'Link')} className="p-2.5 rounded-xl bg-white dark:bg-slate-900 shadow"><Copy size={16} /></button>
         </div>
-        <Btn className="w-full" onClick={() => { if (navigator.share) navigator.share({ title: 'Join NovaWallet', text: 'Join NovaWallet with my code ' + user.referralCode + ' and get a $5 bonus on your first deposit!', url: link }); else copy(link, 'Link') }}><Share2 size={16} /> Share invite</Btn>
+        <Btn className="w-full" onClick={() => { if (navigator.share) navigator.share({ title: 'Join NovaWallet', text: 'Join NovaWallet with my code ' + user.referralCode + ' and get a $5 bonus after KYC verification!', url: link }); else copy(link, 'Link') }}><Share2 size={16} /> Share invite</Btn>
         <p className="text-[11px] text-slate-400 text-center">Anti-fraud: self-referrals and duplicate accounts are automatically blocked.</p>
       </Card>
 
@@ -499,7 +499,7 @@ export function LevelPage() {
   if (!user) return null
   const lvl = db.levels.find(l => l.level === user.level)
   const refCount = user.referralCount ?? 0
-  const link = `${location.origin}${import.meta.env.BASE_URL}register?ref=${user.referralCode}`
+  const link = `https://novawallet.pp.ua/r/${user.referralCode}`
   const copy = (tx: string, l: string) => { navigator.clipboard?.writeText(tx); toast({ kind: 'success', title: l + ' copied' }) }
   const pct = Math.min(100, Math.round(refCount / 50 * 100))
   const depTotal = user.depositTotalBdt ?? 0

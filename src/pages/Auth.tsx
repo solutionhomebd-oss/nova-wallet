@@ -405,7 +405,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
               </div>
               {form.referralCode.trim() && (
                 <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3">
-                  <p className="text-xs text-emerald-700 dark:text-emerald-200 leading-relaxed">🎁 <b>Referral code applied!</b> You will get a <b>$5 bonus</b> automatically when your first deposit is approved.</p>
+                  <p className="text-xs text-emerald-700 dark:text-emerald-200 leading-relaxed">🎁 <b>Referral code applied!</b> You will get a <b>$5 bonus</b> automatically as soon as your KYC verification is complete.</p>
                 </div>
               )}
               <Input label={t('referral_code_opt')} placeholder="NWXXXXXXXX" value={form.referralCode} onChange={set('referralCode')} />

@@ -350,7 +350,7 @@ export default function Admin() {
               <h3 className="font-extrabold mb-3">Deposit requests</h3>
               {db.deposits.length === 0 ? <Card><Empty title="No deposit requests" /></Card> : db.deposits.map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
-                  <div className="flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p><p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
+                  <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p><p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
                   <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                   {d.status === 'pending' && <><Btn variant="success" className="!py-2" onClick={() => decideDeposit(d.id, true)}><Check size={15} /> Approve</Btn><Btn variant="danger" className="!py-2" onClick={() => decideDeposit(d.id, false)}><X size={15} /> Reject</Btn></>}
                 </Card>
@@ -370,7 +370,7 @@ export default function Admin() {
               <h3 className="font-extrabold mb-3">Withdrawal requests</h3>
               {db.withdrawals.length === 0 ? <Card><Empty title="No withdrawal requests" /></Card> : db.withdrawals.map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
-                  <div className="flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} → {d.destination} · fee {usdt(d.fee)} · payable {usdt(d.amount - d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
+                  <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} → {d.destination} · fee {usdt(d.fee)} · payable {usdt(d.amount - d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
                   <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                   {d.status === 'pending' && <><Btn variant="success" className="!py-2" onClick={() => decideWithdraw(d.id, true)}><Check size={15} /> Complete</Btn><Btn variant="danger" className="!py-2" onClick={() => decideWithdraw(d.id, false)}><X size={15} /> Reject</Btn></>}
                 </Card>
@@ -1432,7 +1432,7 @@ export function AdminUserPage() {
                     <h3 className="font-extrabold mb-2 text-sm">Deposits</h3>
                     <div className="space-y-2">{deps.map(d => (
                       <div key={d.id} className="flex flex-wrap items-center gap-3 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4">
-                        <div className="flex-1 min-w-0"><p className="font-bold text-sm break-words">{usdt(d.amount)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId} · {fmtDateTime(d.createdAt)}</p></div>
+                        <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold text-sm break-words">{usdt(d.amount)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId} · {fmtDateTime(d.createdAt)}</p></div>
                         <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                         {d.status === 'pending' && <><Btn variant="success" className="!py-1.5 !text-xs" onClick={() => decideDeposit(d.id, true)}>Approve</Btn><Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => decideDeposit(d.id, false)}>Reject</Btn></>}
                       </div>))}
@@ -1442,7 +1442,7 @@ export function AdminUserPage() {
                     <h3 className="font-extrabold mb-2 text-sm">Withdrawals / Cash Out</h3>
                     <div className="space-y-2">{wds.map(d => (
                       <div key={d.id} className="flex flex-wrap items-center gap-3 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4">
-                        <div className="flex-1 min-w-0"><p className="font-bold text-sm break-words">{usdt(d.amount)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} → {d.destination} · fee {usdt(d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
+                        <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold text-sm break-words">{usdt(d.amount)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} → {d.destination} · fee {usdt(d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
                         <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                         {d.status === 'pending' && <><Btn variant="success" className="!py-1.5 !text-xs" onClick={() => decideWithdraw(d.id, true)}>Complete</Btn><Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => decideWithdraw(d.id, false)}>Reject</Btn></>}
                       </div>))}

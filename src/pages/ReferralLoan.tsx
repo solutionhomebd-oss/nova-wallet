@@ -6,6 +6,7 @@ import { Avatar, Badge, Btn, Card, CheckLine, Empty, FeatureOff, Input, Modal, M
 import { emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { depositMethods, payMethodTitle, payMethodValue } from '../lib/localPayments'
 import { PageHead, ResultModal, SuccessModal } from './Services'
+import { useStepParam } from '../lib/stepNav'
 
 export function Referral() {
   const { user, db, toast, t, fmtMoney } = useApp()
@@ -98,7 +99,15 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
   const [idType, setIdType] = useState('National ID'); const [idPhoto, setIdPhoto] = useState('')
   const [gName, setGName] = useState(''); const [gPhone, setGPhone] = useState('')
   const [feePay, setFeePay] = useState<string | null>(null); const [feeMethod, setFeeMethod] = useState(''); const [feeRef, setFeeRef] = useState('')
-  const [wstep, setWstep] = useState(0); const [ack, setAck] = useState(false); const [submittedApp, setSubmittedApp] = useState(false)
+  const [ack, setAck] = useState(false); const [submittedApp, setSubmittedApp] = useState(false)
+  const [submittedSummary, setSubmittedSummary] = useState<{ amtBDT: number; mo: number; emi: number } | null>(null)
+  // Step in ?step= so back returns to the previous step; later steps need
+  // an eligible amount (and complete documents from Verify on), which also
+  // blocks back-after-submit resurrecting the application.
+  const amtBDTg = Math.round(toBDT(Number(amount) || 0))
+  const effLimitG = user?.loanLimitOverride ?? db.levels.find(l => l.level === user?.level)?.loanLimit ?? db.settings.loanLimit
+  const docsOkG = !!(appName.trim() && phoneNum.replace(/\D/g, '').length >= 6 && whatsapp.trim() && nid.trim() && idPhoto && photo && gName.trim() && gPhone.trim())
+  const [wstep, goWstep, backWstep, resetWstep] = useStepParam(3, st => amtBDTg >= db.settings.minLoan && amtBDTg <= db.settings.maxLoan && amtBDTg <= effLimitG && (st < 2 || docsOkG))
   const [applyBusy, setApplyBusy] = useState(false); const [feeBusy, setFeeBusy] = useState(false)
   const navigate = useNavigate(); const go = (v: LoanView) => navigate(v === 'hub' ? '/loan' : '/loan/' + v); const [closeDone, setCloseDone] = useState(false); const [closeArm, setCloseArm] = useState(false); const [txPin, setTxPin] = useState(''); const [okModal, setOkModal] = useState<{ title: string; rows: [string, string][] } | null>(null); const [errMsg, setErrMsg] = useState('')
   if (!user) return null
@@ -152,7 +161,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
     setApplyBusy(true)
     const err = await (applyLoan(amtBDT, mo, { applicantName: appName.trim(), phone: code + ' ' + phoneNum.trim(), whatsapp: whatsapp.trim(), nid: nid.trim(), photo, guarantorName: gName.trim(), guarantorPhone: gPhone.trim(), idType, idPhoto }) as unknown as Promise<string | null | undefined>).finally(() => setApplyBusy(false))
     if (typeof err === 'string' && err) return setErrMsg(err)
-    setSubmittedApp(true); setTxPin(''); setOkModal({ title: 'Application submitted 🎉', rows: [['Amount', fmtMoney(amtBDT)], ['Duration', mo + ' months'], ['Monthly EMI', fmtMoney(calc.emi)], ['Status', 'Pending approval'], ['Note', 'Loans are never auto-approved — an admin reviews every application.']] })
+    setSubmittedSummary({ amtBDT, mo, emi: calc.emi }); setSubmittedApp(true); setTxPin(''); setAmount(''); setAck(false); resetWstep(); setOkModal({ title: 'Application submitted 🎉', rows: [['Amount', fmtMoney(amtBDT)], ['Duration', mo + ' months'], ['Monthly EMI', fmtMoney(calc.emi)], ['Status', 'Pending approval'], ['Note', 'Loans are never auto-approved — an admin reviews every application.']] })
   }
   // --- wizard derived state ---
   const eligAmountOk = amtBDT >= s.minLoan && amtBDT <= s.maxLoan
@@ -360,12 +369,12 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             <p className="font-extrabold text-lg mt-3">Application submitted for approval</p>
             <p className="text-sm text-slate-500 mt-1">Your application is with our team. Loans are never auto-approved — you will be notified when an admin reviews it.</p>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm text-left mt-4">
-              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-bold">{fmtMoney(amtBDT)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Duration</span><span className="font-bold">{mo} months</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Monthly EMI</span><span className="font-bold">{fmtMoney(Math.round(calc.emi))}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-bold">{fmtMoney(submittedSummary?.amtBDT ?? amtBDT)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Duration</span><span className="font-bold">{submittedSummary?.mo ?? mo} months</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Monthly EMI</span><span className="font-bold">{fmtMoney(Math.round(submittedSummary?.emi ?? calc.emi))}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Status</span><span className="font-bold text-amber-500">Pending review</span></div>
             </div>
-            <Btn variant="outline" className="w-full mt-4" onClick={() => { setSubmittedApp(false); setWstep(0); setAck(false) }}>Start a new application</Btn>
+            <Btn variant="outline" className="w-full mt-4" onClick={() => { setSubmittedApp(false); resetWstep(); setAck(false) }}>Start a new application</Btn>
           </div>
         ) : (
           <>
@@ -391,7 +400,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <div className="flex justify-between"><span className="text-slate-500">Monthly EMI</span><span className="font-bold text-violet-600">{fmtMoney(Math.round(calc.emi))}</span></div>
                   <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">Total payable</span><span className="font-extrabold">{fmtMoney(Math.round(calc.total))}</span></div>
                 </div>
-                <WizardNav nextLabel="Continue to documents" nextDisabled={!eligAmountOk || !eligLimitOk} onNext={() => setWstep(1)} />
+                <WizardNav nextLabel="Continue to documents" nextDisabled={!eligAmountOk || !eligLimitOk} onNext={() => goWstep(1)} />
               </div>
             )}
             {wstep === 1 && (
@@ -431,7 +440,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <Input label="Guarantor — full name" value={gName} onChange={e => setGName(e.target.value)} />
                   <Input label="Guarantor — mobile number" value={gPhone} onChange={e => setGPhone(e.target.value)} />
                 </div>
-                <WizardNav onBack={() => setWstep(0)} nextLabel="Continue to verification" onNext={() => { if (validateDocs()) setWstep(2) }} />
+                <WizardNav onBack={backWstep} nextLabel="Continue to verification" onNext={() => { if (validateDocs()) goWstep(2) }} />
               </div>
             )}
             {wstep === 2 && (
@@ -457,7 +466,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <Input label="Guarantor — full name" value={gName} onChange={e => setGName(e.target.value)} />
                   <Input label="Guarantor — mobile number" value={gPhone} onChange={e => setGPhone(e.target.value)} />
                 </div>
-                <WizardNav onBack={() => setWstep(1)} nextLabel="Continue to acknowledgement" onNext={() => { if (validateDocs()) setWstep(3) }} />
+                <WizardNav onBack={backWstep} nextLabel="Continue to acknowledgement" onNext={() => { if (validateDocs()) goWstep(3) }} />
               </div>
             )}
             {wstep === 3 && (
@@ -477,7 +486,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <span className="text-sm leading-relaxed">I confirm that all information and documents in this application are correct, and I agree to repay the loan in monthly instalments of <b>{fmtMoney(Math.round(calc.emi))}</b> as shown above.</span>
                 </label>
                 <PinField pin={txPin} setPin={setTxPin} />
-                <WizardNav onBack={() => setWstep(2)} nextLabel={applyBusy ? 'Submitting…' : 'Submit for Approval'} nextDisabled={!ack || txPin.length !== 4 || applyBusy} onNext={submit} />
+                <WizardNav onBack={backWstep} nextLabel={applyBusy ? 'Submitting…' : 'Submit for Approval'} nextDisabled={!ack || txPin.length !== 4 || applyBusy} onNext={submit} />
               </div>
             )}
           </>

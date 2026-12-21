@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Landmark, Loader2, Share2, ShieldAlert, Smartphone, Upload, XCircle, Zap } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
 import { fileToScaledDataUrl, fmtDateTime, fmtUSDT, isRasterImage, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { apiGet } from '../lib/api'
+import { usePushedHistory, useStepParam } from '../lib/stepNav'
 import type { PayMethod } from '../lib/types'
 
 import { depositMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
@@ -77,17 +78,42 @@ export function AddMoney() {
     bank: allMethods.filter(m => m.kind === 'bank'),
     mfs: allMethods.filter(m => m.kind === 'mfs'),
   }
-  const [view, setView] = useState<'channels' | 'methods' | 'deposit'>('channels')
-  const [channel, setChannel] = useState<DepChannel>('crypto')
-  const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState(''); const [receiptName, setReceiptName] = useState('')
-  const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0)
+  // Step lives in the URL (?view=&channel=&method=) so back goes to the
+  // previous step instead of Home (owner's order 2026-12-21). Binance and
+  // Bank have a single method each, so they skip the method-list page and
+  // go straight to the deposit detail; back from there returns to the
+  // channel grid.
+  const [params] = useSearchParams(); const location = useLocation(); const hist = usePushedHistory()
+  const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState(''); const [receiptName, setReceiptName] = useState('')
+  const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0); const [lastMethodLabel, setLastMethodLabel] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const chanParam = params.get('channel')
+  const channel: DepChannel = chanParam === 'binance' || chanParam === 'crypto' || chanParam === 'bank' || chanParam === 'mfs' ? chanParam : 'crypto'
+  const singleStep = channel === 'binance' || channel === 'bank'
+  const chanMethods = byChannel[channel]
+  const methodParam = params.get('method') ?? ''
+  const paramMethod = chanMethods.find(m => m.id === methodParam)
+  let view: 'channels' | 'methods' | 'deposit' = params.get('view') === 'methods' ? 'methods' : params.get('view') === 'deposit' ? 'deposit' : 'channels'
+  if (submitted) view = 'channels'
+  else if (view === 'methods' && (singleStep || !chanMethods.length)) view = singleStep && chanMethods.length ? 'deposit' : 'channels'
+  else if (view === 'deposit' && !paramMethod && !(singleStep && chanMethods.length)) view = chanMethods.length ? 'methods' : 'channels'
+  const urlFor = (v: 'channels' | 'methods' | 'deposit', c: DepChannel, methodId?: string) =>
+    v === 'channels' ? location.pathname
+      : location.pathname + '?view=' + v + '&channel=' + c + (v === 'deposit' && methodId ? '&method=' + encodeURIComponent(methodId) : '')
+  const canonicalUrl = view === 'deposit'
+    ? urlFor('deposit', channel, (paramMethod ?? chanMethods[0])?.id)
+    : view === 'methods' ? urlFor('methods', channel) : location.pathname
+  useEffect(() => {
+    if (location.pathname + location.search !== canonicalUrl) hist.replace(canonicalUrl)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname, location.search, canonicalUrl])
   const [ack, setAck] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const mine = db.deposits.filter(d => d.userId === user?.id)
   const bonusPct = db.settings.firstDepositBonusPct ?? 100
   const firstDep = bonusPct > 0 && !mine.some(d => d.status === 'approved')
-  const depMethods = byChannel[channel]
-  const activeMethod = depMethods.find(m => m.id === method) ?? depMethods[0] ?? allMethods[0]
+  const depMethods = chanMethods
+  const activeMethod = paramMethod ?? depMethods[0] ?? allMethods[0]
   const isCrypto = activeMethod?.kind === 'crypto'
   const methodLabel = activeMethod ? payMethodTitle(activeMethod) : ''
   // Amount is always entered in USDT (owner's rule), with the taka
@@ -103,11 +129,14 @@ export function AddMoney() {
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
-    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setReceiptName(''); setAck(false); setView('channels')
+    setLastAmt(amtBDT); setLastMethodLabel(methodLabel); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setReceiptName(''); setAck(false); setSubmitted(true); hist.resetTo(location.pathname)
   }
   const openChannel = (c: DepChannel) => {
     if (!byChannel[c].length) return toast({ kind: 'error', title: 'Currently Unavailable', body: 'This channel is not available yet. Please choose another.' })
-    setChannel(c); setView('methods')
+    setSubmitted(false)
+    // Binance / Bank: single account each — straight to the deposit page.
+    if (c === 'binance' || c === 'bank') hist.push(urlFor('deposit', c, byChannel[c][0].id))
+    else hist.push(urlFor('methods', c))
   }
   const methodIcon = (m: PayMethod) => {
     if (m.kind === 'binance') return <span className="w-11 h-11 shrink-0 rounded-full bg-[#1E2329] flex items-center justify-center"><BinanceLogo size={24} /></span>
@@ -179,14 +208,14 @@ export function AddMoney() {
 
       {view === 'methods' && (
         <div className="anim-fade-up">
-          <button onClick={() => setView('channels')} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
+          <button onClick={() => hist.back(location.pathname)} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
             <ChevronLeft size={18} /> {t('dep_back')}
           </button>
           <h2 className="font-extrabold text-lg">{channelMeta.find(c => c.id === channel)?.name}</h2>
           <p className="text-sm text-slate-500 mt-0.5 mb-4">{t('dep_choose_sub')}</p>
           <div className="space-y-2.5">
             {depMethods.map(m => (
-              <button key={m.id} onClick={() => { setMethod(m.id); setView('deposit') }}
+              <button key={m.id} onClick={() => hist.push(urlFor('deposit', channel, m.id))}
                 className="w-full text-left rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-4 flex items-center gap-3.5 active:scale-[0.99] transition shadow-sm">
                 {methodIcon(m)}
                 <span className="flex-1 min-w-0">
@@ -203,7 +232,7 @@ export function AddMoney() {
 
       {view === 'deposit' && activeMethod && (
         <div className="anim-fade-up">
-          <button onClick={() => setView('methods')} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
+          <button onClick={() => hist.back(singleStep ? location.pathname : urlFor('methods', channel))} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
             <ChevronLeft size={18} /> {t('dep_back')}
           </button>
           <div className="flex items-center gap-3 mb-4">
@@ -317,7 +346,7 @@ export function AddMoney() {
       )}
 
       <SuccessModal open={done} onClose={() => setDone(false)} title="Request submitted"
-        rows={[['Status', 'Pending review'], ['Method', methodLabel], ['Amount', fmtUSDT(lastAmt / db.settings.bdtPerUsd)], ['Note', 'You will be notified when an admin approves it.']]} />
+        rows={[['Status', 'Pending review'], ['Method', lastMethodLabel], ['Amount', fmtUSDT(lastAmt / db.settings.bdtPerUsd)], ['Note', 'You will be notified when an admin approves it.']]} />
     </div>
   )
 }
@@ -326,7 +355,7 @@ export function CashOut() {
   const { requestWithdraw, db, user, walletOf, toast, t, stepUp } = useApp()
   const navigate = useNavigate()
   const [amount, setAmount] = useState(''); const [dest, setDest] = useState(''); const [pin, setPin] = useState(''); const [network, setNetwork] = useState('')
-  const [done, setDone] = useState(false); const [cstep, setCstep] = useState(0); const [errMsg, setErrMsg] = useState('')
+  const [done, setDone] = useState(false); const [errMsg, setErrMsg] = useState('')
   const [stepPw, setStepPw] = useState('')
   // Cash out is USDT-only (owner's rule); the network choices are the same
   // USDT networks configured in Admin -> Payment Methods.
@@ -339,6 +368,9 @@ export function CashOut() {
   const destLabel = activeNetwork === 'Binance Pay' ? 'Binance Pay ID / email' : 'Your USDT wallet address'
   const amt = Number(amount) || 0
   const amtBDT = Math.round(amt * db.settings.bdtPerUsd)
+  // Step in ?step= so back returns to the previous step; review/confirm
+  // need a valid amount + destination (also blocks back-after-submit).
+  const [cstep, goCstep, backCstep, resetCstep] = useStepParam(2, () => amtBDT >= 50 && !!dest.trim())
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPct = db.settings.cashoutFeePct * (1 - disc / 100)
   const fee = Math.round(amtBDT * effPct / 100)
@@ -355,7 +387,7 @@ export function CashOut() {
     }
     const err = await requestWithdraw({ method: fullMethod, amount: amtBDT, destination: dest.trim(), pin })
     if (err) return setErrMsg(err)
-    setDone(true); setAmount(''); setPin(''); setCstep(0)
+    setDone(true); setAmount(''); setPin(''); resetCstep()
     toast({ kind: 'success', title: 'Cash out requested', body: 'Amount locked until processed.' })
   }
   if (db.settings.features?.withdrawals === false) return (
@@ -387,7 +419,7 @@ export function CashOut() {
             <WizardNav nextLabel="Review cash out" onNext={() => {
               if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
               if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
-              setCstep(1)
+              goCstep(1)
             }} />
           </div>
         )}
@@ -405,7 +437,7 @@ export function CashOut() {
               <CheckLine ok={amtBDT <= (w?.available ?? 0)}>Amount within your balance of {fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd)}</CheckLine>
               <CheckLine ok warn={false}>The amount is locked while your request is processed, and returned in full if it is rejected</CheckLine>
             </div>
-            <WizardNav onBack={() => setCstep(0)} nextLabel="Continue to confirm" onNext={() => setCstep(2)} />
+            <WizardNav onBack={backCstep} nextLabel="Continue to confirm" onNext={() => goCstep(2)} />
           </div>
         )}
         {cstep === 2 && (
@@ -417,7 +449,7 @@ export function CashOut() {
             <PinField pin={pin} setPin={setPin} />
             <StepUpField amountBdt={amtBDT} value={stepPw} onChange={setStepPw} />
             <Btn className="w-full py-3.5" onClick={submit}>Submit for Approval</Btn>
-            <button onClick={() => setCstep(1)} className="w-full text-center text-sm font-bold text-slate-500">Back to review</button>
+            <button onClick={backCstep} className="w-full text-center text-sm font-bold text-slate-500">Back to review</button>
             <p className="text-center text-xs text-slate-500">{t('pin_forgot_prefix')} <Link to="/withdraw" className="font-bold text-violet-600 underline underline-offset-2">{t('act_withdraw')}</Link></p>
           </div>
         )}
@@ -442,7 +474,6 @@ export function SendMoney() {
   const { db, user, sendMoney, walletOf, toast, t, currency, fmtMoney, toBDT } = useApp()
   const navigate = useNavigate()
   const [q, setQ] = useState(''); const [to, setTo] = useState<Recipient | null>(null)
-  const [sstep, setSstep] = useState(0)
   const [amount, setAmount] = useState(''); const [note, setNote] = useState(''); const [receipt, setReceipt] = useState<any>(null); const [errMsg, setErrMsg] = useState('')
   // Recipient lookup is EXACT-match only (owner's order): no live dropdown
   // of partial matches. A full username / email / NW address that exists
@@ -480,6 +511,9 @@ export function SendMoney() {
   const effPctS = db.settings.sendFeePct * (1 - discS / 100)
   const fee = Math.round(amtBDT * effPctS / 100 * 100) / 100
   const w = user ? walletOf(user.id) : null
+  // Step in ?step= so back returns to the previous step; review/confirm
+  // need a recipient + valid amount (also blocks back-after-submit).
+  const [sstep, goSstep, backSstep, resetSstep] = useStepParam(2, () => !!to && amtBDT >= 10)
   const submit = async () => {
     if (!to) return toast({ kind: 'error', title: 'Select a recipient first' })
     if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Minimum send amount is ' + fmtMoney(10) })
@@ -487,7 +521,7 @@ export function SendMoney() {
     if (to.level < 2) return setErrMsg("This account cannot receive money yet — the receiving account must be Level 2 or higher.")
     const r = await sendMoney({ toUserId: to.id, amount: amtBDT, note: note || undefined })
     if (typeof r === 'string') return setErrMsg(r)
-    setReceipt(r)
+    setReceipt(r); setAmount(''); setNote(''); setQ(''); resetSstep()
   }
   return (
     <div>
@@ -536,7 +570,7 @@ export function SendMoney() {
               if (amtBDT + fee > (w?.available ?? 0)) return toast({ kind: 'error', title: 'Insufficient balance (amount + fee exceeds available balance)' })
               if (to.status === 'suspended' || to.status === 'frozen') return toast({ kind: 'error', title: 'This account is ' + to.status, body: 'It cannot receive money.' })
               if (to.level < 2) return toast({ kind: 'error', title: "This account can't receive money yet", body: 'The receiving account must be Level 2 or higher.' })
-              setSstep(1)
+              goSstep(1)
             }} />
           </div>
         )}
@@ -559,7 +593,7 @@ export function SendMoney() {
               <CheckLine ok={to.level >= 2}>Receiving account is Level 2 or higher (currently Level {to.level})</CheckLine>
               <CheckLine ok={amtBDT + fee <= (w?.available ?? 0)}>Amount + fee within your available balance</CheckLine>
             </div>
-            <WizardNav onBack={() => setSstep(0)} nextLabel="Continue to confirm" onNext={() => setSstep(2)} />
+            <WizardNav onBack={backSstep} nextLabel="Continue to confirm" onNext={() => goSstep(2)} />
           </div>
         )}
         {sstep === 2 && (
@@ -569,7 +603,7 @@ export function SendMoney() {
               <div className="flex justify-between"><span className="text-slate-500">Total debit</span><span className="font-extrabold">{fmtMoney(amtBDT + fee)}</span></div>
             </div>
             <Btn className="w-full py-3.5" onClick={submit}>Confirm &amp; Send {fmtMoney(amtBDT)}</Btn>
-            <button onClick={() => setSstep(1)} className="w-full text-center text-sm font-bold text-slate-500">Back to review</button>
+            <button onClick={backSstep} className="w-full text-center text-sm font-bold text-slate-500">Back to review</button>
             <p className="text-[11px] text-center text-slate-400">No PIN needed — sends are instant. The receiving account must be Level 2 or higher; this is enforced server-side.</p>
           </div>
         )}

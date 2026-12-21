@@ -3143,6 +3143,14 @@ async function handleAdminSettings(request, env, auth, body) {
   const db = env.DB;
   if (auth.scope !== "full") return json(request, { error: "scope_denied" }, 403);
   const s = body.settings || {};
+  // Owner's rule (2026-12-21): only ONE Binance Pay and ONE Bank account
+  // in the payment-method list. Validated before any write so a rejected
+  // list never partially saves. Crypto/MFS are unlimited.
+  if (Array.isArray(s.payMethods)) {
+    const kindCount = (k) => s.payMethods.filter((m) => m && m.kind === k).length;
+    if (kindCount("binance") > 1) return json(request, { error: "Only one Binance Pay account can be added \u2014 edit the existing one." }, 400);
+    if (kindCount("bank") > 1) return json(request, { error: "Only one Bank account can be added \u2014 edit the existing one." }, 400);
+  }
   if (s.sendFeePct != null || s.cashoutFeePct != null) {
     const cur = await getSettingKey(db, "fees", {});
     await setSettingKey(db, "fees", { send_pct: s.sendFeePct ?? cur.send_pct ?? 0.5, cashout_pct: s.cashoutFeePct ?? cur.cashout_pct ?? 1.5 });

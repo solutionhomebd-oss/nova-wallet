@@ -244,6 +244,10 @@ export default function Admin() {
     const d = pmEdit.draft
     if (!d.label.trim()) return toast({ kind: 'error', title: d.kind === 'crypto' ? 'Enter the coin / asset' : d.kind === 'bank' ? 'Enter the bank name' : d.kind === 'mfs' ? 'Enter the provider name' : 'Enter a name' })
     const live = db.settings.payMethods
+    // Owner's rule (2026-12-21): only ONE Binance Pay and ONE Bank account
+    // can be added — edit the existing one instead. Crypto/MFS unlimited.
+    if ((d.kind === 'binance' || d.kind === 'bank') && live.some(m => m.id !== d.id && m.kind === d.kind))
+      return toast({ kind: 'error', title: d.kind === 'binance' ? 'Only one Binance Pay account can be added — edit the existing one.' : 'Only one Bank account can be added — edit the existing one.' })
     const dup = live.some(m => m.id !== d.id && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'crypto' ? (m.network ?? '') === (d.network ?? '') : ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? ''))))
     if (dup) return toast({ kind: 'error', title: 'Already added', body: 'This payment method is already in the list.' })
     // Apply the edit onto the LIVE list (by id), never the tab-open

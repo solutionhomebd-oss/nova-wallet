@@ -9,6 +9,7 @@ import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
 import { fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
 import { PageHead, ResultModal, SuccessModal } from './Services'
+import { useStepParam } from '../lib/stepNav'
 import { promptInstall } from '../lib/install'
 
 export function Level2GateModal({ open, onClose, feature }: { open: boolean; onClose: () => void; feature: string }) {
@@ -36,11 +37,13 @@ export function DirectWithdraw() {
   const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [dest, setDest] = useState(''); const [network, setNetwork] = useState('')
   const [gate, setGate] = useState(false)
   const [stepPw, setStepPw] = useState('')
-  const [dwStep, setDwStep] = useState(0)
   const [done, setDone] = useState(false)
   const [lastTx, setLastTx] = useState<{ amount: number; method: string } | null>(null); const [errMsg, setErrMsg] = useState('')
   const amt = Number(amount) || 0
   const amtBDT = Math.round(toBDT(amt))
+  // Step in ?step= so back returns to the previous step; review needs a
+  // valid amount + destination (also blocks back-after-submit).
+  const [dwStep, goDwStep, backDwStep, resetDwStep] = useStepParam(1, () => amtBDT >= 50 && !!dest.trim())
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const fee = Math.round(amtBDT * db.settings.cashoutFeePct * (1 - disc / 100) / 100)
   const w = user ? walletOf(user.id) : null
@@ -61,7 +64,7 @@ export function DirectWithdraw() {
     }
     const err = await directWithdraw({ method: fullMethod, amount: amtBDT, destination: dest.trim() })
     if (err) return setErrMsg(err)
-    setLastTx({ amount: amtBDT, method: fullMethod }); setDone(true); setAmount(''); setDwStep(0)
+    setLastTx({ amount: amtBDT, method: fullMethod }); setDone(true); setAmount(''); resetDwStep()
     toast({ kind: 'success', title: 'Payment completed', body: 'Money sent instantly — no admin review needed.' })
   }
   if (!user) return null
@@ -104,7 +107,7 @@ export function DirectWithdraw() {
           if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum payment is ' + fmtMoney(50) })
           if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
           if (user && user.level < 2) return setGate(true)
-          setDwStep(1)
+          goDwStep(1)
         }} />
         </div>
         ) : (
@@ -118,7 +121,7 @@ export function DirectWithdraw() {
           </div>
           <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 p-4 text-sm"><b>⚡ Instant and final.</b> Payments are sent immediately with no PIN and no review — double-check the destination before confirming.</div>
           <StepUpField amountBdt={amtBDT} value={stepPw} onChange={setStepPw} />
-          <WizardNav onBack={() => setDwStep(0)} nextLabel="Confirm — Pay now" onNext={submit} />
+          <WizardNav onBack={backDwStep} nextLabel="Confirm — Pay now" onNext={submit} />
         </div>
         )}
       </Card>

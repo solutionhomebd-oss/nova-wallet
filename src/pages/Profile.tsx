@@ -133,7 +133,19 @@ export default function Profile() {
     setPmForm({ show: true, id: m.id, type: m.type, label: m.label, detail: m.detail, network: CRYPTO_NETWORK_LABELS[3] })
   }
   const [pinEdit, setPinEdit] = useState(false); const [pinVal, setPinVal] = useState(''); const [pinValConfirm, setPinValConfirm] = useState('')
-  const [notifPrefs, setNotifPrefs] = useState({ tx: true, market: true, promo: false })
+  // Market/promo have no server preference yet — persist them on this
+  // device so the toggles survive a reload instead of silently resetting.
+  // Transaction alerts use the real server pref (emailPrefs/setTxEmails),
+  // the same one as the Transaction emails toggle in the Email modal.
+  const [notifPrefs, setNotifPrefs] = useState<{ market: boolean; promo: boolean }>(() => {
+    try { const raw = localStorage.getItem('nova.notifPrefs'); if (raw) { const p = JSON.parse(raw); return { market: p.market !== false, promo: !!p.promo } } } catch { /* storage unavailable */ }
+    return { market: true, promo: false }
+  })
+  const setNotifPref = (k: 'market' | 'promo', v: boolean) => setNotifPrefs(p => {
+    const next = { ...p, [k]: v }
+    try { localStorage.setItem('nova.notifPrefs', JSON.stringify(next)) } catch { /* storage unavailable */ }
+    return next
+  })
   const [pushOn, setPushOn] = useState(false); const [pushBusy, setPushBusy] = useState(false)
   useEffect(() => { try { navigator.serviceWorker?.ready.then(reg => reg.pushManager.getSubscription()).then(sub => setPushOn(!!sub)).catch(() => {}) } catch { /* push unsupported */ } }, [])
   const togglePush = async (on: boolean) => {
@@ -184,6 +196,11 @@ export default function Profile() {
     setKycFacePhoto(canvas.toDataURL('image/jpeg', 0.75)); stopCam()
   }
   useEffect(() => {
+    // Re-seed the edit form from the CURRENT user every time the modal
+    // opens — it was seeded once at mount, so a photo added later (or a
+    // name changed elsewhere) was stale, and a name-only save sent
+    // photo:null and wiped the avatar.
+    if (modal === 'edit') { setEdit({ name: user?.name ?? '', phone: user?.phone ?? '' }); setEditPhoto(user?.photo) }
     if (modal === 'kyc') { setKycStep(1); setKycDocType(user?.kycDocType ?? 'nid'); setKycDocNumber(user?.kycDocNumber ?? ''); setKycDocPhoto(user?.kycDocPhoto ?? ''); setKycFacePhoto(user?.kycFacePhoto ?? ''); setCamErr(false) }
     if (modal !== 'kyc') stopCam()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -419,7 +436,7 @@ export default function Profile() {
               ? <p className="text-[11px] font-bold text-emerald-500 mt-1.5">✓ Passwords match</p>
               : <p className="text-[11px] font-bold text-rose-500 mt-1.5">✗ Passwords don't match yet</p>)}
           </div>
-          <Btn className="w-full py-3.5" disabled={!pw.old || pw.next.length < 6 || pw.confirm !== pw.next} onClick={() => { if (pw.next.length < 6) return toast({ kind: 'error', title: 'New password too short' }); if (pw.confirm !== pw.next) return toast({ kind: 'error', title: 'New passwords do not match' }); const e = changePassword(pw.old, pw.next); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setPw({ old: '', next: '', confirm: '' }); toast({ kind: 'success', title: 'Password changed' }) } }}>{t('p_password')}</Btn>
+          <Btn className="w-full py-3.5" disabled={!pw.old || pw.next.length < 6 || pw.confirm !== pw.next} onClick={async () => { if (pw.next.length < 6) return toast({ kind: 'error', title: 'New password too short' }); if (pw.confirm !== pw.next) return toast({ kind: 'error', title: 'New passwords do not match' }); const e = await changePassword(pw.old, pw.next); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setPw({ old: '', next: '', confirm: '' }); toast({ kind: 'success', title: 'Password changed' }) } }}>{t('p_password')}</Btn>
           <button onClick={() => setModal('forgot')} className="w-full text-center text-sm font-bold text-violet-600 py-1">Forgot your current password? Reset it instead →</button>
         </div>
       </Modal>
@@ -621,9 +638,12 @@ export default function Profile() {
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Push notifications (this device)
             <input type="checkbox" checked={pushOn} disabled={pushBusy} onChange={e => void togglePush(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
             <span className="block text-xs text-slate-400 mt-1">Get notified even when the app is closed — money received, approvals, support replies.</span></ModalRow>
-          {([['tx', 'Transaction alerts'], ['market', 'Crypto market alerts'], ['promo', 'Promotions & offers']] as const).map(([k, l]) => (
+          <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Transaction alerts
+            <input type="checkbox" checked={emailPrefs.txEmails} onChange={e => void setTxEmails(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
+            <span className="block text-xs text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email — saved to your account.</span></ModalRow>
+          {([['market', 'Crypto market alerts'], ['promo', 'Promotions & offers']] as const).map(([k, l]) => (
             <ModalRow key={k}><label className="flex items-center justify-between font-semibold text-sm">{l}
-              <input type="checkbox" checked={notifPrefs[k]} onChange={e => setNotifPrefs(p => ({ ...p, [k]: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label></ModalRow>
+              <input type="checkbox" checked={notifPrefs[k]} onChange={e => setNotifPref(k, e.target.checked)} className="w-5 h-5 accent-violet-600" /></label></ModalRow>
           ))}
         </div>
         <ModalActions><Btn className="w-full py-3.5" onClick={() => { setModal(null); toast({ kind: 'success', title: 'Preferences saved' }) }}>{t('save')}</Btn></ModalActions>

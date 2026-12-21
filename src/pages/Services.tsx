@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Landmark, Share2, ShieldAlert, Smartphone, Upload, XCircle, Zap } from 'lucide-react'
+import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Landmark, Loader2, Share2, ShieldAlert, Smartphone, Upload, XCircle, Zap } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
-import { fmtDateTime, fmtUSDT } from '../lib/utils'
-import type { PayMethod, User } from '../lib/types'
+import { fileToScaledDataUrl, fmtDateTime, fmtUSDT } from '../lib/utils'
+import { apiGet } from '../lib/api'
+import type { PayMethod } from '../lib/types'
 
 import { depositMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
 
@@ -55,6 +56,9 @@ const BinanceLogo = ({ size = 30 }: { size?: number }) => (
     <path d="M40 18.5 45.5 24 40 29.5 34.5 24Z" />
   </svg>
 )
+/** Send-money recipient as resolved locally or via /v1/lookup — never carries an email. */
+type Recipient = { id: string; username: string; name: string; photo?: string; level: number; kyc: string; novaAddress?: string }
+
 const MFS_BG: Record<string, string> = { bkash: 'bg-[#E2136E]', nagad: 'bg-[#F6921E]', rocket: 'bg-[#8C3494]', upay: 'bg-[#00A651]', cellfin: 'bg-[#0054A6]' }
 
 type DepChannel = 'binance' | 'crypto' | 'bank' | 'mfs'
@@ -75,7 +79,7 @@ export function AddMoney() {
   }
   const [view, setView] = useState<'channels' | 'methods' | 'deposit'>('channels')
   const [channel, setChannel] = useState<DepChannel>('crypto')
-  const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState('')
+  const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState(''); const [receiptName, setReceiptName] = useState('')
   const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0)
   const [ack, setAck] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -99,7 +103,7 @@ export function AddMoney() {
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
-    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setAck(false); setView('channels')
+    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setReceiptName(''); setAck(false); setView('channels')
   }
   const openChannel = (c: DepChannel) => {
     if (!byChannel[c].length) return toast({ kind: 'error', title: 'Currently Unavailable', body: 'This channel is not available yet. Please choose another.' })
@@ -288,8 +292,23 @@ export function AddMoney() {
             <Input label={isCrypto ? 'Transaction hash (optional)' : activeMethod.kind === 'binance' ? 'Binance order / transaction ID' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
             <div>
               <span className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Payment receipt (optional)</span>
-              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => setReceipt(e.target.files?.[0]?.name ?? '')} />
-              <Btn variant="outline" onClick={() => fileRef.current?.click()}><Upload size={16} /> {receipt || 'Upload receipt screenshot'}</Btn>
+              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={async e => {
+                const f = e.target.files?.[0]; e.target.value = ''
+                if (!f) return
+                if (!f.type.startsWith('image/')) return toast({ kind: 'error', title: 'Receipt must be an image', body: 'Please choose a screenshot or photo of the payment.' })
+                if (f.size > 10 * 1024 * 1024) return toast({ kind: 'error', title: 'Receipt image is too large', body: 'Please choose an image under 10 MB.' })
+                try {
+                  // Send the actual image (scaled ~800px JPEG data URL) —
+                  // the server stores it as receipt_url for admin review.
+                  // Previously only the filename was sent, so admins saw
+                  // a name and no receipt.
+                  const dataUrl = await fileToScaledDataUrl(f, 800)
+                  if (dataUrl.length > 700_000) return toast({ kind: 'error', title: 'Receipt image is too large', body: 'Please choose a smaller or clearer screenshot.' })
+                  setReceipt(dataUrl); setReceiptName(f.name)
+                } catch { toast({ kind: 'error', title: 'Could not read that image', body: 'Please try a different screenshot.' }) }
+              }} />
+              <Btn variant="outline" onClick={() => fileRef.current?.click()}><Upload size={16} /> {receiptName || 'Upload receipt screenshot'}</Btn>
+              {receipt && <img src={receipt} alt="Payment receipt preview" className="mt-2.5 h-28 w-auto max-w-full rounded-2xl border border-slate-200 dark:border-slate-700 object-cover" />}
             </div>
             <label className="flex items-start gap-3 rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 cursor-pointer">
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5 accent-violet-600" />
@@ -426,17 +445,38 @@ export function CashOut() {
 export function SendMoney() {
   const { db, user, sendMoney, walletOf, toast, t, currency, fmtMoney, toBDT } = useApp()
   const navigate = useNavigate()
-  const [q, setQ] = useState(''); const [to, setTo] = useState<User | null>(null)
+  const [q, setQ] = useState(''); const [to, setTo] = useState<Recipient | null>(null)
   const [sstep, setSstep] = useState(0)
   const [amount, setAmount] = useState(''); const [note, setNote] = useState(''); const [receipt, setReceipt] = useState<any>(null); const [errMsg, setErrMsg] = useState('')
-  // Recipient lookup is EXACT-username only (owner's order): no live
-  // dropdown of partial matches. A full username that exists shows a green
-  // tick beside the field; anything else shows a red cross.
-  const match = useMemo(() => {
+  // Recipient lookup is EXACT-match only (owner's order): no live dropdown
+  // of partial matches. A full username / email / NW address that exists
+  // shows a green tick beside the field; anything else shows a red cross.
+  // The directory no longer carries other users' emails, so email (and any
+  // local miss) resolves through GET /v1/lookup; username/NW-address hits
+  // in the local directory still match instantly.
+  const localMatch = useMemo<Recipient | null>(() => {
     const s = q.trim().toLowerCase()
     if (!s) return null
-    return db.users.find(u => u.id !== user?.id && u.role === 'user' && (u.username.toLowerCase() === s || u.email.toLowerCase() === s || (u.novaAddress || '').toLowerCase() === s)) ?? null
+    const u = db.users.find(u => u.id !== user?.id && u.role === 'user' && (u.username.toLowerCase() === s || (u.novaAddress || '').toLowerCase() === s))
+    return u ? { id: u.id, username: u.username, name: u.name, photo: u.photo, level: u.level, kyc: u.kyc, novaAddress: u.novaAddress } : null
   }, [q, db.users, user])
+  const [remote, setRemote] = useState<{ q: string; user: Recipient | null } | null>(null)
+  const [lookupBusy, setLookupBusy] = useState(false)
+  useEffect(() => {
+    const s = q.trim()
+    if (!s || localMatch) { setRemote(null); setLookupBusy(false); return }
+    setLookupBusy(true)
+    let cancelled = false
+    const t = setTimeout(() => {
+      apiGet('/v1/lookup?q=' + encodeURIComponent(s))
+        .then(r => { if (!cancelled) setRemote({ q: s, user: r?.user && r.user.id !== user?.id ? r.user : null }) })
+        .catch(() => { if (!cancelled) setRemote({ q: s, user: null }) })
+        .finally(() => { if (!cancelled) setLookupBusy(false) })
+    }, 400)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [q, localMatch, user?.id])
+  const match = localMatch ?? (remote && remote.q === q.trim() ? remote.user : null)
+  const searching = !!q.trim() && !match && lookupBusy
   useEffect(() => { setTo(match) }, [match])
   const amt = Number(amount) || 0
   const amtBDT = Math.round(toBDT(amt))
@@ -467,13 +507,15 @@ export function SendMoney() {
               <Input label={t('send_username')} placeholder="Username, email or NW address…" value={q} onChange={e => setQ(e.target.value)} className="pr-11" />
               {q.trim() && (match
                 ? <CheckCircle2 size={22} className="absolute right-3.5 bottom-3.5 text-emerald-500 pointer-events-none" />
-                : <XCircle size={22} className="absolute right-3.5 bottom-3.5 text-rose-500 pointer-events-none" />)}
+                : searching
+                  ? <Loader2 size={22} className="absolute right-3.5 bottom-3.5 text-slate-400 animate-spin pointer-events-none" />
+                  : <XCircle size={22} className="absolute right-3.5 bottom-3.5 text-rose-500 pointer-events-none" />)}
             </div>
-            {q.trim() && !match && <p className="-mt-2 text-xs font-semibold text-rose-500">No account matches that exactly — check the spelling.</p>}
+            {q.trim() && !match && !searching && <p className="-mt-2 text-xs font-semibold text-rose-500">No account matches that exactly — check the spelling.</p>}
             {to && (
               <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 p-4 flex items-center gap-3">
                 <Avatar name={to.name} size={44} photo={to.photo} />
-                <div className="flex-1"><p className="font-bold">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500">@{to.username} · {to.email} · {to.id}</p></div>
+                <div className="flex-1"><p className="font-bold">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500">@{to.username} · Level {to.level} · {to.id}</p></div>
                 <button onClick={() => setQ('')} className="text-xs font-bold text-violet-600">Change</button>
               </div>
             )}

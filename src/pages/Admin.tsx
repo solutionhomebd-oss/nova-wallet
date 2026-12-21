@@ -67,13 +67,16 @@ export default function Admin() {
   }, [tab, kycFocus])
   // RBAC: a scoped admin only sees their tabs (the server enforces too).
   const myScope = user?.adminScope ?? 'full'
-  const visibleTabs = TABS.filter(t => myScope === 'full' || (SCOPE_TABS[myScope] ?? []).includes(t.id))
-  // System submenu (sidebar/drawer): Audit Log, Reports & Export, System Health.
-  useEffect(() => { if (!visibleTabs.some(t => t.id === tab)) setTab('overview') }, [tab, myScope])
+  // The overview payload (balances, deposits, ledger…) is only served to
+  // finance/full scopes now — support/content admins would see a broken
+  // wall of fake zeros, so hide Overview for them even though SCOPE_TABS
+  // lists it. Support lands on Support Chat, content on News.
+  const visibleTabs = TABS.filter(t => (myScope === 'full' || (SCOPE_TABS[myScope] ?? []).includes(t.id)) && (t.id !== 'overview' || myScope === 'full' || myScope === 'finance'))
+  useEffect(() => { if (!visibleTabs.some(t => t.id === tab)) setTab(myScope === 'support' ? 'support' : myScope === 'content' ? 'news' : visibleTabs[0]?.id ?? 'support') }, [tab, myScope]) // eslint-disable-line react-hooks/exhaustive-deps
   // Phase 3 UI state: feature switches, broadcast composer, global
   // search and the System Health API probe.
   const [feat, setFeat] = useState<any>(null)
-  useEffect(() => { if (tab === 'features' && feat === null) setFeat({ deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }) }, [tab, feat, db.settings.features])
+  useEffect(() => { if (tab === 'features') setFeat({ deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- re-seed from server settings each time the tab opens
   const [bcTitle, setBcTitle] = useState(''); const [bcBody, setBcBody] = useState(''); const [bcBusy, setBcBusy] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false); const [searchQ, setSearchQ] = useState('')
   const [apiHealth, setApiHealth] = useState<any>(null)
@@ -94,6 +97,23 @@ export default function Admin() {
     const keys = Object.keys(rows[0])
     const csv = [keys.join(','), ...rows.map(r => keys.map(k => '"' + String(r[k] ?? '').replace(/"/g, '""') + '"').join(','))].join('\n')
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = name; a.click(); URL.revokeObjectURL(a.href)
+  }
+  // Success-after-confirm: store actions that return a promise are awaited
+  // and only toast success when they resolve without an error string.
+  // Sync fire-and-forget actions can't confirm, so they get NO success
+  // toast (the store toasts server errors itself; the change appears on
+  // resync) — previously success toasted instantly, even on failure.
+  const settleAction = async (ret: unknown): Promise<boolean> => {
+    if (!ret || typeof (ret as any).then !== 'function') return true
+    const r = await ret
+    if (typeof r === 'string' && r) { toast({ kind: 'error', title: r }); return false }
+    return true
+  }
+  const confirmToast = async (ret: unknown, success: { kind: 'success' | 'info'; title: string; body?: string }): Promise<boolean> => {
+    const isAsync = !!ret && typeof (ret as any).then === 'function'
+    const ok = await settleAction(ret)
+    if (ok && isAsync) toast(success)
+    return ok
   }
   const [notifOpen, setNotifOpen] = useState(false)
   const [userQ, setUserQ] = useState('')
@@ -168,8 +188,12 @@ export default function Admin() {
   const [newsForm, setNewsForm] = useState<any>(null)
   const [bannerForm, setBannerForm] = useState<any>(null)
   const [setForm, setSetForm] = useState({ ...db.settings })
+  // Re-seed the settings form from the latest server settings every time
+  // the tab opens — the mount-time snapshot went stale and Save clobbered
+  // newer fees/payMethods changed elsewhere.
+  useEffect(() => { if (tab === 'settings') setSetForm({ ...db.settings }) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
   const [pmList, setPmList] = useState<PayMethod[] | null>(null)
-  useEffect(() => { if (tab === 'payments' && pmList === null) setPmList(db.settings.payMethods.map(m => ({ ...m }))) }, [tab, pmList, db.settings.payMethods])
+  useEffect(() => { if (tab === 'payments') setPmList(db.settings.payMethods.map(m => ({ ...m }))) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- fresh list each time the tab opens
   const [pmEdit, setPmEdit] = useState<{ idx: number | null; draft: PayMethod } | null>(null)
   const [pmDel, setPmDel] = useState<PayMethod | null>(null)
   const savePm = () => {
@@ -179,14 +203,12 @@ export default function Admin() {
     const dup = pmList.some((m, j) => j !== pmEdit.idx && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'crypto' ? (m.network ?? '') === (d.network ?? '') : ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? ''))))
     if (dup) return toast({ kind: 'error', title: 'Already added', body: 'This payment method is already in the list.' })
     const next = pmEdit.idx === null ? [...pmList, d] : pmList.map((m, j) => j === pmEdit.idx ? d : m)
-    setPmList(next); updateSettings({ payMethods: next }); setPmEdit(null)
-    toast({ kind: 'success', title: 'Payment method saved', body: 'Add Money now shows the updated list.' })
+    setPmList(next); void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method saved', body: 'Add Money now shows the updated list.' }); setPmEdit(null)
   }
   const deletePm = () => {
     if (!pmDel || !pmList) return
     const next = pmList.filter(m => m.id !== pmDel.id)
-    setPmList(next); updateSettings({ payMethods: next }); setPmDel(null)
-    toast({ kind: 'success', title: 'Payment method removed', body: 'Customers no longer see it in Add Money.' })
+    setPmList(next); void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method removed', body: 'Customers no longer see it in Add Money.' }); setPmDel(null)
   }
   const [levelForms, setLevelForms] = useState<Record<number, any>>({})
   const [feeInputs, setFeeInputs] = useState<Record<string, string>>({})
@@ -200,7 +222,8 @@ export default function Admin() {
       withdrawals: db.withdrawals.filter(d => d.status === 'completed').reduce((s, d) => s + d.amount, 0),
       transfers: db.txs.filter(t => t.category === 'send' && t.status === 'completed').reduce((s, t) => s + t.amount, 0),
       fees: db.txs.reduce((s, t) => s + (t.status === 'completed' ? t.fee : 0), 0),
-      refPaid: db.referralEarnings.reduce((sum, r) => sum + Math.round(r.amount / db.settings.bdtPerUsd * 100) / 100 * db.settings.bdtPerUsd, 0),
+      // db.referralEarnings is never populated — real payouts are the completed 'referral' transactions.
+      refPaid: db.txs.filter(t => t.category === 'referral' && t.status === 'completed').reduce((sum, t) => sum + t.amount, 0),
       pendingDeposits: db.deposits.filter(d => d.status === 'pending'),
       pendingWithdrawals: db.withdrawals.filter(d => d.status === 'pending'),
       pendingLoans: db.loans.filter(d => d.status === 'pending'),
@@ -350,7 +373,8 @@ export default function Admin() {
               <h3 className="font-extrabold mb-3">Deposit requests</h3>
               {db.deposits.length === 0 ? <Card><Empty title="No deposit requests" /></Card> : db.deposits.map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
-                  <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p><p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
+                  <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt && !d.receipt.startsWith('data:image') ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p>
+                  {d.receipt?.startsWith('data:image') && <a href={d.receipt} target="_blank" rel="noreferrer" className="inline-block mt-1.5"><img src={d.receipt} alt="Payment receipt" className="h-20 w-auto max-w-[220px] rounded-xl border border-slate-200 dark:border-slate-700 object-cover" /><span className="block text-[11px] font-bold text-violet-600 mt-1">📎 View receipt</span></a>}<p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
                   <Badge tone={statusTone(d.status)}>{d.status}</Badge>
                   {d.status === 'pending' && <><Btn variant="success" className="!py-2" onClick={() => decideDeposit(d.id, true)}><Check size={15} /> Approve</Btn><Btn variant="danger" className="!py-2" onClick={() => decideDeposit(d.id, false)}><X size={15} /> Reject</Btn></>}
                 </Card>
@@ -358,7 +382,8 @@ export default function Admin() {
             </section>
             <Card className="p-5">
               <h3 className="font-extrabold mb-2">Ledger integrity (double-entry)</h3>
-              <p className="text-sm text-slate-500">Total ledger entries: <b>{db.ledger.length}</b> · Debits = Credits check: <b className="text-emerald-600">{db.ledger.reduce((s, l) => s + l.debit, 0) - db.ledger.reduce((s, l) => s + l.credit, 0) === 0 ? 'Not applicable per-entry (paired)' : 'Review'} — every transaction writes a balanced pair.</b></p>
+              <p className="text-sm text-slate-500">Completed transactions: <b>{db.txs.filter(t => t.status === 'completed').length}</b> · Fees collected: <b className="text-emerald-600">{usdt(Math.round(stats.fees))}</b> · Referral commissions paid: <b className="text-emerald-600">{usdt(stats.refPaid)}</b></p>
+              <p className="text-sm text-slate-500 mt-1">Every money movement writes a balanced double-entry pair on the server — debits always equal credits.</p>
               <p className="text-sm text-slate-500 mt-1">Balances are never edited directly outside audited adjustments (see Users tab), which also write ledger entries.</p>
             </Card>
           </div>
@@ -510,10 +535,10 @@ export default function Admin() {
                     <span className="font-bold">{usdt(l.processingFee)}</span>
                     <Badge tone={l.feeStatus === 'paid' ? 'green' : l.feeStatus === 'submitted' ? 'violet' : 'amber'}>{l.feeStatus === 'paid' ? '✓ Paid' : l.feeStatus === 'submitted' ? 'Submitted — check & confirm' : 'Unpaid'}</Badge>
                     {l.feeStatus === 'submitted' && <span className="text-xs text-slate-500">via {l.feeMethod} · Ref: <b className="font-mono">{l.feeTxRef}</b></span>}
-                    {l.feeStatus === 'submitted' && <Btn className="!py-1.5 !text-xs !bg-emerald-500" onClick={() => { confirmLoanFee(l.id); toast({ kind: 'success', title: 'Fee marked as paid' }) }}>Confirm fee paid</Btn>}
+                    {l.feeStatus === 'submitted' && <Btn className="!py-1.5 !text-xs !bg-emerald-500" onClick={() => void confirmToast(confirmLoanFee(l.id) as unknown, { kind: 'success', title: 'Fee marked as paid' })}>Confirm fee paid</Btn>}
                   </> : <>
                     <div className="w-[150px]"><Input type="number" placeholder="Amount (USDT)" value={feeInputs[l.id] ?? ''} onChange={e => setFeeInputs(f => ({ ...f, [l.id]: e.target.value }))} /></div>
-                    <Btn variant="outline" className="!py-2 !text-xs" onClick={() => { const a = Number(feeInputs[l.id]); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter a fee amount' }); setLoanFee(l.id, Math.round(a * db.settings.bdtPerUsd)); toast({ kind: 'success', title: 'Processing fee set', body: 'It now shows in the Loan section with a Pay button.' }) }}>Set fee</Btn>
+                    <Btn variant="outline" className="!py-2 !text-xs" onClick={() => { const a = Number(feeInputs[l.id]); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter a fee amount' }); void confirmToast(setLoanFee(l.id, Math.round(a * db.settings.bdtPerUsd)) as unknown, { kind: 'success', title: 'Processing fee set', body: 'It now shows in the Loan section with a Pay button.' }) }}>Set fee</Btn>
                   </>}
                 </div>
               </Card>
@@ -527,12 +552,12 @@ export default function Admin() {
             <div className="grid grid-cols-3 gap-3">
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Commission rate</p><p className="text-xl font-extrabold mt-1">{db.settings.referralPct}%</p></Card>
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Total paid</p><p className="text-xl font-extrabold mt-1">{usdt(stats.refPaid)}</p></Card>
-              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Referred users</p><p className="text-xl font-extrabold mt-1">{db.users.filter(u => u.referredBy).length}</p></Card>
+              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Referred users</p><p className="text-xl font-extrabold mt-1">{db.users.reduce((sum, u) => sum + (u.referralTotal ?? u.referralCount ?? 0), 0) || db.users.filter(u => u.referredBy).length}</p></Card>
             </div>
             <Card className="p-5">
               <h3 className="font-extrabold mb-2">Suspicious referral check</h3>
               <p className="text-sm text-slate-500">Self-referrals are blocked at registration. Duplicate email/username signups are rejected. Accounts flagged: <b>{db.users.filter(u => u.status === 'suspended').length}</b> suspended.</p>
-              <div className="mt-3 space-y-1.5">{db.referralEarnings.map(r => <p key={r.id} className="text-sm">{nameOf(r.userId)} earned {usdt(r.amount)} from {r.fromUser} · {fmtDateTime(r.createdAt)}</p>)}</div>
+              <div className="mt-3 space-y-1.5">{byDateDesc(db.txs.filter(t => t.category === 'referral' && t.status === 'completed')).slice(0, 20).map(t => <p key={t.id} className="text-sm">{nameOf(t.userId)} earned {usdt(t.amount)} · {t.title} · {fmtDateTime(t.createdAt)}</p>)}</div>
             </Card>
           </div>
         )}
@@ -559,7 +584,7 @@ export default function Admin() {
                 <Card key={n.id} className="p-4 mb-2 flex items-center gap-3">
                   <div className="flex-1 min-w-0"><p className="font-bold truncate">{n.title}</p><p className="text-xs text-slate-400">{n.category} · {n.source} · {fmtDateTime(n.date)}{n.featured ? ' · ⭐ Featured' : ''}</p></div>
                   <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => setNewsForm({ ...n })}>Edit</Btn>
-                  <Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => { deleteNews(n.id); toast({ kind: 'info', title: 'News deleted' }) }}>Delete</Btn>
+                  <Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => void confirmToast(deleteNews(n.id) as unknown, { kind: 'info', title: 'News deleted' })}>Delete</Btn>
                 </Card>
               ))}
             </section>
@@ -582,7 +607,7 @@ export default function Admin() {
                     </div>
                     <div className="flex gap-1.5">
                       <button onClick={() => setBannerForm({ ...b })} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">Edit</button>
-                      <button onClick={() => { deleteBanner(b.id); toast({ kind: 'info', title: 'Banner deleted' }) }} className="flex-1 rounded-full bg-rose-500/80 px-3 py-1.5 text-xs font-bold">Delete</button>
+                      <button onClick={() => void confirmToast(deleteBanner(b.id) as unknown, { kind: 'info', title: 'Banner deleted' })} className="flex-1 rounded-full bg-rose-500/80 px-3 py-1.5 text-xs font-bold">Delete</button>
                     </div>
                   </div>
                 </div>
@@ -624,7 +649,7 @@ export default function Admin() {
                       <Input label="Fee discount %" type="number" value={f.feeDiscountPct} onChange={e => upd('feeDiscountPct', Number(e.target.value))} />
                     </div>
                     <Input label="Requirement" className="mt-3" value={f.requirement} onChange={e => upd('requirement', e.target.value)} />
-                    <Btn className="mt-3" onClick={() => { updateLevelDef(l.level, f); toast({ kind: 'success', title: 'Level ' + l.level + ' updated' }) }}>Save Level {l.level}</Btn>
+                    <Btn className="mt-3" onClick={() => void confirmToast(updateLevelDef(l.level, f) as unknown, { kind: 'success', title: 'Level ' + l.level + ' updated' })}>Save Level {l.level}</Btn>
                   </Card>
                 )
               })}
@@ -635,7 +660,7 @@ export default function Admin() {
                 <Card key={u.id} className="p-3.5 mb-2 flex items-center gap-3">
                   <Avatar name={u.name} size={36} photo={u.photo} />
                   <div className="flex-1 min-w-[120px]"><p className="font-bold text-sm">{u.name}</p><p className="text-xs text-slate-400">@{u.username} · KYC {u.kyc}</p></div>
-                  <select value={u.level} onChange={e => { setUserLevel(u.id, Number(e.target.value)); toast({ kind: 'success', title: u.name + ' → Level ' + e.target.value }) }} className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-bold">
+                  <select value={u.level} onChange={e => void confirmToast(setUserLevel(u.id, Number(e.target.value)) as unknown, { kind: 'success', title: u.name + ' → Level ' + e.target.value })} className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-bold">
                     {[1, 2, 3, 4].map(n => <option key={n} value={n}>Level {n}</option>)}
                   </select>
                 </Card>
@@ -904,7 +929,7 @@ export default function Admin() {
               </div>
               <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Maintenance mode
                 <input type="checkbox" checked={setForm.maintenance} onChange={e => setSetForm(s => ({ ...s, maintenance: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
-              <Btn className="w-full" onClick={() => { updateSettings(setForm); toast({ kind: 'success', title: 'Settings saved' }) }}>Save settings</Btn>
+              <Btn className="w-full" onClick={() => { const { payMethods: _pm, features: _feat, ...rest } = setForm; void confirmToast(updateSettings(rest) as unknown, { kind: 'success', title: 'Settings saved' }) }}>Save settings</Btn>
               <p className="text-xs text-slate-400">Payment methods supported: Bank Transfer and Crypto Deposit — the same in every region. Cryptocurrencies: 32 coins with live market data. Admin roles: Full (owner), Finance, Content, Support — enforced by the server on every request.</p>
             </Card>
           </div>
@@ -919,7 +944,7 @@ export default function Admin() {
                 <label key={k} className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">{label}
                   <input type="checkbox" checked={!!feat[k]} onChange={e => setFeat((f: any) => ({ ...f, [k]: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
               ))}
-              <Btn className="w-full" onClick={() => { if (feat) updateSettings({ features: feat }); toast({ kind: 'success', title: 'Feature switches saved' }) }}>Save feature switches</Btn>
+              <Btn className="w-full" onClick={() => { if (feat) void confirmToast(updateSettings({ features: feat }) as unknown, { kind: 'success', title: 'Feature switches saved' }) }}>Save feature switches</Btn>
             </Card>
           </div>
         )}
@@ -987,7 +1012,7 @@ export default function Admin() {
               {[['from-violet-600 via-purple-600 to-indigo-600', 'Violet'], ['from-emerald-500 via-teal-500 to-cyan-600', 'Emerald'], ['from-amber-500 via-orange-500 to-rose-500', 'Sunset'], ['from-sky-500 via-blue-600 to-indigo-700', 'Ocean'], ['from-fuchsia-500 via-pink-500 to-rose-500', 'Pink'], ['from-rose-500 via-red-500 to-orange-500', 'Fire'], ['from-slate-700 via-slate-800 to-slate-900', 'Midnight']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </Select>
             <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={!!bannerForm.active} onChange={e => setBannerForm((b: any) => ({ ...b, active: e.target.checked }))} className="w-4 h-4 accent-violet-600" /> Show on the Home screen</label>
-            <Btn className="w-full" onClick={() => { if (!bannerForm.title.trim()) return toast({ kind: 'error', title: 'Give the banner a title' }); saveBanner({ id: bannerForm.id, title: bannerForm.title.trim(), subtitle: bannerForm.subtitle.trim(), gradient: bannerForm.gradient, active: !!bannerForm.active }); setBannerForm(null); toast({ kind: 'success', title: 'Banner saved' }) }}>Save banner</Btn>
+            <Btn className="w-full" onClick={async () => { if (!bannerForm.title.trim()) return toast({ kind: 'error', title: 'Give the banner a title' }); const ok = await confirmToast(saveBanner({ id: bannerForm.id, title: bannerForm.title.trim(), subtitle: bannerForm.subtitle.trim(), gradient: bannerForm.gradient, active: !!bannerForm.active }) as unknown, { kind: 'success', title: 'Banner saved' }); if (ok) setBannerForm(null) }}>Save banner</Btn>
           </div>
         )}
       </Modal>
@@ -1005,7 +1030,7 @@ export default function Admin() {
             <Input label="Excerpt" value={newsForm.excerpt} onChange={e => setNewsForm((n: any) => ({ ...n, excerpt: e.target.value }))} />
             <Input label="Body (paragraphs split by blank line)" value={newsForm.body} onChange={e => setNewsForm((n: any) => ({ ...n, body: e.target.value }))} />
             <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={!!newsForm.featured} onChange={e => setNewsForm((n: any) => ({ ...n, featured: e.target.checked }))} className="w-4 h-4 accent-violet-600" /> Featured story</label>
-            <Btn className="w-full" onClick={() => { publishNews(newsForm); setNewsForm(null); toast({ kind: 'success', title: 'News saved' }) }}>Save news</Btn>
+            <Btn className="w-full" onClick={async () => { const ok = await confirmToast(publishNews(newsForm) as unknown, { kind: 'success', title: 'News saved' }); if (ok) setNewsForm(null) }}>Save news</Btn>
           </div>
         )}
       </Modal>
@@ -1124,6 +1149,14 @@ export function AdminUserPage() {
   const [mAdjDir, setMAdjDir] = useState<'add' | 'deduct'>('add'); const [mAdjTitle, setMAdjTitle] = useState('Charge'); const [mAdjNote, setMAdjNote] = useState('')
   const [mSym, setMSym] = useState('BTC'); const [mSide, setMSide] = useState<'buy' | 'sell'>('buy'); const [mTradeAmt, setMTradeAmt] = useState('')
   const [mClearArm, setMClearArm] = useState(false)
+  const [adjBusy, setAdjBusy] = useState(false); const [tradeBusy, setTradeBusy] = useState(false); const [loanLimitBusy, setLoanLimitBusy] = useState(false)
+  // Same success-after-confirm rule as the main Admin page.
+  const confirmToast = async (ret: unknown, success: { kind: 'success' | 'info'; title: string; body?: string }): Promise<boolean> => {
+    if (!ret || typeof (ret as any).then !== 'function') return true
+    const r = await ret
+    if (typeof r === 'string' && r) { toast({ kind: 'error', title: r }); return false }
+    toast(success); return true
+  }
   const [mNewPin, setMNewPin] = useState(''); const [mPinArm, setMPinArm] = useState(false); const [mPinBusy, setMPinBusy] = useState(false)
   const [delText, setDelText] = useState(''); const [delBusy, setDelBusy] = useState(false)
   const u = db.users.find(x => x.id === userId) ?? null
@@ -1285,7 +1318,7 @@ export function AdminUserPage() {
                   <Input label={'Amount (USDT) — ' + (mAdjDir === 'add' ? 'added to Available' : 'deducted from Available')} type="number" value={mAdjAmt} onChange={e => setMAdjAmt(e.target.value)} />
                   {Number(mAdjAmt) > 0 && <p className={`text-xs font-bold -mt-1 ${mAdjDir === 'add' ? 'text-emerald-600' : 'text-rose-500'}`}>{mAdjDir === 'add' ? '+' : '−'}≈ ৳{Math.round(Number(mAdjAmt) * db.settings.bdtPerUsd).toLocaleString('en-US')} {mAdjDir === 'add' ? 'will be added to' : 'will be deducted from'} the cash balance (available now: {usdt(sw?.available ?? 0)})</p>}
                   <Input label="Note (optional)" placeholder="e.g. Support ticket #123 — service charge" value={mAdjNote} onChange={e => setMAdjNote(e.target.value)} />
-                  <Btn variant={mAdjDir === 'add' ? 'success' : 'danger'} className="w-full" onClick={() => { const a = Number(mAdjAmt); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter an amount' }); if (!mAdjTitle.trim()) return toast({ kind: 'error', title: 'A title is required — it appears in the statement' }); if (mAdjDir === 'deduct' && Math.round(a * db.settings.bdtPerUsd) > (sw?.available ?? 0)) return toast({ kind: 'error', title: 'Deduction exceeds the available balance' }); adjustBalance(u.id, (mAdjDir === 'add' ? 1 : -1) * Math.round(a * db.settings.bdtPerUsd), mAdjTitle.trim(), mAdjNote.trim() || undefined); setMAdjAmt(''); setMAdjNote(''); toast({ kind: 'success', title: (mAdjDir === 'add' ? 'Added' : 'Deducted') + ' — recorded in the statement as “' + mAdjTitle.trim() + '”' }) }}>{mAdjDir === 'add' ? '＋ Add' : '− Deduct'} — statement title: {mAdjTitle.trim() || '…'}</Btn>
+                  <Btn variant={mAdjDir === 'add' ? 'success' : 'danger'} className="w-full" disabled={adjBusy} onClick={async () => { if (adjBusy) return; const a = Number(mAdjAmt); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter an amount' }); if (!mAdjTitle.trim()) return toast({ kind: 'error', title: 'A title is required — it appears in the statement' }); if (mAdjDir === 'deduct' && Math.round(a * db.settings.bdtPerUsd) > (sw?.available ?? 0)) return toast({ kind: 'error', title: 'Deduction exceeds the available balance' }); setAdjBusy(true); const ok = await confirmToast(adjustBalance(u.id, (mAdjDir === 'add' ? 1 : -1) * Math.round(a * db.settings.bdtPerUsd), mAdjTitle.trim(), mAdjNote.trim() || undefined) as unknown, { kind: 'success', title: (mAdjDir === 'add' ? 'Added' : 'Deducted') + ' — recorded in the statement as “' + mAdjTitle.trim() + '”' }).finally(() => setAdjBusy(false)); if (ok) { setMAdjAmt(''); setMAdjNote('') } }}>{adjBusy ? <Loader2 size={16} className="animate-spin" /> : (mAdjDir === 'add' ? '＋ Add' : '− Deduct') + ' — statement title: ' + (mAdjTitle.trim() || '…')}</Btn>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1.5">Writes a statement entry with this exact title + an audit log line, and notifies the customer. A deduction shows as a red − amount in the customer's statement.</p>
               </div>
@@ -1310,7 +1343,7 @@ export function AdminUserPage() {
                   </div>
                   {mSide === 'buy' && Number(mTradeAmt) > 0 && tradePrice > 0 && <p className="text-xs font-bold text-emerald-600 -mt-1">≈ receives {(Number(mTradeAmt) / tradePrice).toFixed(6)} {mSym}</p>}
                   {mSide === 'sell' && Number(mTradeAmt) > 0 && <p className="text-xs font-bold text-rose-500 -mt-1">≈ receives {fmtUSDT(Number(mTradeAmt) * tradePrice)} {mSym === 'USDT' ? '(to cash balance)' : '(to USDT holding)'}</p>}
-                  <Btn className="w-full" onClick={async () => { const a = Number(mTradeAmt); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter an amount' }); const err = mSide === 'buy' ? await adminBuyCrypto(u.id, mSym, a, tradePrice) : await adminSellCrypto(u.id, mSym, a, tradePrice); if (err) return toast({ kind: 'error', title: err }); setMTradeAmt(''); toast({ kind: 'success', title: (mSide === 'buy' ? 'Bought ' : 'Sold ') + mSym + ' for ' + u.name }) }}>{mSide === 'buy' ? 'Buy' : 'Sell'} {mSym} for customer</Btn>
+                  <Btn className="w-full" disabled={tradeBusy} onClick={async () => { if (tradeBusy) return; const a = Number(mTradeAmt); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter an amount' }); setTradeBusy(true); const err = await (mSide === 'buy' ? adminBuyCrypto(u.id, mSym, a, tradePrice) : adminSellCrypto(u.id, mSym, a, tradePrice)).finally(() => setTradeBusy(false)); if (err) return toast({ kind: 'error', title: err }); setMTradeAmt(''); toast({ kind: 'success', title: (mSide === 'buy' ? 'Bought ' : 'Sold ') + mSym + ' for ' + u.name }) }}>{tradeBusy ? <Loader2 size={16} className="animate-spin" /> : (mSide === 'buy' ? 'Buy ' : 'Sell ') + mSym + ' for customer'}</Btn>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1.5">Uses the customer's own balances (USDT holding first, cash covers the rest — same as their own trades). Audited + the customer is notified.</p>
               </div>
@@ -1360,7 +1393,7 @@ export function AdminUserPage() {
                 <p className="font-extrabold text-sm">Account controls</p>
                 <div>
                   <p className="text-xs font-bold text-slate-400 mb-1.5">ACCOUNT LEVEL</p>
-                  <select value={u.level} onChange={e => { setUserLevel(u.id, Number(e.target.value)); toast({ kind: 'success', title: u.name + ' → Level ' + e.target.value }) }} className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm font-bold">
+                  <select value={u.level} onChange={e => void confirmToast(setUserLevel(u.id, Number(e.target.value)) as unknown, { kind: 'success', title: u.name + ' → Level ' + e.target.value })} className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm font-bold">
                     {[1, 2, 3, 4].map(n => <option key={n} value={n}>Level {n}</option>)}
                   </select>
                   {pendingReq && (
@@ -1407,9 +1440,9 @@ export function AdminUserPage() {
                 <p className="text-xs text-slate-400 mb-2">Level {u.level} default: <b>{usdt(lvlDef?.loanLimit ?? 0)}</b> · Current: <b>{u.loanLimitOverride ? usdt(u.loanLimitOverride) + ' (custom)' : 'level default'}</b></p>
                 <div className="flex gap-2 items-end">
                   <div className="flex-1"><Input label="Personal loan limit (USDT)" type="number" value={mLoanLimit} onChange={e => setMLoanLimit(e.target.value)} /></div>
-                  <Btn className="!py-3" onClick={() => { const a = Number(mLoanLimit); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter a loan limit' }); setUserLoanLimit(u.id, Math.round(a * db.settings.bdtPerUsd)); toast({ kind: 'success', title: 'Loan limit updated' }) }}>Save</Btn>
+                  <Btn className="!py-3" disabled={loanLimitBusy} onClick={async () => { if (loanLimitBusy) return; const a = Number(mLoanLimit); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter a loan limit' }); setLoanLimitBusy(true); const err = await (setUserLoanLimit(u.id, Math.round(a * db.settings.bdtPerUsd)) as unknown as Promise<string | null>).finally(() => setLoanLimitBusy(false)); if (err) return toast({ kind: 'error', title: err }); toast({ kind: 'success', title: 'Loan limit updated' }) }}>{loanLimitBusy ? <Loader2 size={16} className="animate-spin" /> : 'Save'}</Btn>
                 </div>
-                {u.loanLimitOverride ? <Btn variant="ghost" className="!py-1.5 !text-xs mt-1" onClick={() => { setUserLoanLimit(u.id, null); setMLoanLimit(''); toast({ kind: 'success', title: 'Loan limit reset to level default' }) }}>Reset to level default</Btn> : null}
+                {u.loanLimitOverride ? <Btn variant="ghost" className="!py-1.5 !text-xs mt-1" disabled={loanLimitBusy} onClick={async () => { if (loanLimitBusy) return; setLoanLimitBusy(true); const err = await (setUserLoanLimit(u.id, null) as unknown as Promise<string | null>).finally(() => setLoanLimitBusy(false)); if (err) return toast({ kind: 'error', title: err }); setMLoanLimit(''); toast({ kind: 'success', title: 'Loan limit reset to level default' }) }}>Reset to level default</Btn> : null}
               </div>
             </>)}
             {section === 'pin' && (<>

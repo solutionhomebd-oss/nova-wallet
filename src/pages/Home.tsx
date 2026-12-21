@@ -44,8 +44,12 @@ export default function Home() {
   if (!user || !w) return null
   const total = w.available + w.locked + usdtBdt + cryptoBdt
   const myTxs = [...db.txs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).filter(t => t.userId === user.id).slice(0, 5)
-  const myRefs = db.users.filter(u => u.referredBy === user.id)
-  const refEarned = db.referralEarnings.filter(r => r.userId === user.id).reduce((s, r) => s + r.amount, 0)
+  // Server-authoritative referral counters (profile.referralCount /
+  // referralEarningsBdt) — the local directory has no referredBy links and
+  // db.referralEarnings is never populated, so computing from those always
+  // showed a fake 0. Fall back to this user's completed referral txs.
+  const myRefCount = user.referralTotal ?? user.referralCount ?? (db.myReferrals ?? []).length
+  const refEarned = user.referralEarningsBdt ?? db.txs.filter(x => x.userId === user.id && x.category === 'referral' && x.status === 'completed').reduce((s, x) => s + x.amount, 0)
   const ACTIONS = ACTIONS_RAW.map(a => ({ ...a, label: t(a.labelKey) }))
 
   return (
@@ -129,7 +133,7 @@ export default function Home() {
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('referral_earnings')}</h3><Link to="/referral" className="text-violet-600"><ChevronRight /></Link></div>
           <p className="text-3xl font-extrabold text-violet-600">{fmtMoney(refEarned)}</p>
-          <p className="text-sm text-slate-500 mt-1">{myRefs.length} {t('friends_joined')} · {db.settings.referralPct}% {t('commission_rate')}</p>
+          <p className="text-sm text-slate-500 mt-1">{myRefCount} {t('friends_joined')} · {db.settings.referralPct}% {t('commission_rate')}</p>
         </Card>
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('latest_news')}</h3><Link to="/news" className="text-violet-600"><ChevronRight /></Link></div>

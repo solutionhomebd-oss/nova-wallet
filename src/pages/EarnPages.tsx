@@ -4,7 +4,7 @@ import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
 import { PageHead } from './Services'
 import { fmtUSDT, fmtDateTime } from '../lib/utils'
-import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, SPINS_PER_DAY, WHEEL_PRIZES } from '../lib/earn'
+import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, QUIZ, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES } from '../lib/earn'
 
 const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
 const yesterdayStr = () => { const t = new Date(todayStr() + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 1); return t.toISOString().slice(0, 10) }
@@ -70,8 +70,11 @@ export function CheckinPage() {
   const continuing = info.lastCheckin === yesterdayStr()
   const filled = claimed ? ((info.streak - 1) % 7) + 1 : continuing ? info.streak % 7 : 0
   const nextReward = CHECKIN_REWARDS[filled % 7]
+  const [claiming, setClaiming] = useState(false)
   const claim = async () => {
-    const r = await claimCheckin()
+    if (claiming) return
+    setClaiming(true)
+    const r = await claimCheckin().finally(() => setClaiming(false))
     if (r.err) return toast({ kind: 'error', title: r.err })
     toast({ kind: 'success', title: 'Check-in reward ✓', body: '+' + usd(r.amount ?? 0) + ' · Day ' + r.streak + ' streak · Added to your balance — come back tomorrow for the next reward.' })
   }
@@ -94,7 +97,7 @@ export function CheckinPage() {
             </div>
           ))}
         </div>
-        <Btn className="w-full py-3.5" disabled={claimed} onClick={claim}>{claimed ? '✓ Claimed today — see you tomorrow' : 'Claim ' + usd(nextReward)}</Btn>
+        <Btn className="w-full py-3.5" disabled={claimed || claiming} onClick={claim}>{claimed ? '✓ Claimed today — see you tomorrow' : claiming ? 'Claiming…' : 'Claim ' + usd(nextReward)}</Btn>
         <p className="text-xs text-slate-400 text-center mt-3">Rewards go straight to your available balance. Missing a day restarts the streak.</p>
       </Card>
       <EarnHistory />
@@ -240,10 +243,13 @@ export function SpinPage() {
   const left = SPINS_PER_DAY - info.spins
   const [rot, setRot] = useState(0)
   const [spinning, setSpinning] = useState(false)
+  const [claiming, setClaiming] = useState(false)
   const [lastPrize, setLastPrize] = useState<number | null>(null)
   const gradient = 'conic-gradient(from 0deg, ' + WHEEL_PRIZES.map((_, i) => `${SEG_COLORS[i]} ${i * 45}deg ${(i + 1) * 45}deg`).join(', ') + ')'
   const spin = async () => {
-    const r = await spinReward()
+    if (claiming || spinning) return
+    setClaiming(true)
+    const r = await spinReward().finally(() => setClaiming(false))
     if (r.err) return toast({ kind: 'error', title: r.err })
     const seg = 45
     const targetMod = (360 - ((r.index ?? 0) * seg + seg / 2) + 360) % 360
@@ -275,7 +281,7 @@ export function SpinPage() {
         </div>
         {lastPrize !== null && <p className="font-extrabold mt-4">{lastPrize > 0 ? '🎉 You won ' + usd(lastPrize) : 'No prize — better luck next spin!'}</p>}
         <div className="w-full mt-4"><Pips total={SPINS_PER_DAY} used={info.spins} /><p className="text-[11px] font-bold text-slate-400 mt-1.5 text-center">Wheel prizes: {[...new Set(WHEEL_PRIZES)].sort((a, b) => a - b).map(x => (x / db.settings.bdtPerUsd).toFixed(2)).join(' · ')} USDT</p></div>
-        <Btn className="w-full py-3.5 mt-4" disabled={spinning || left <= 0} onClick={spin}>{spinning ? 'Spinning…' : left <= 0 ? 'No spins left today' : 'Spin now (free)'}</Btn>
+        <Btn className="w-full py-3.5 mt-4" disabled={spinning || claiming || left <= 0} onClick={spin}>{spinning ? 'Spinning…' : claiming ? 'Please wait…' : left <= 0 ? 'No spins left today' : 'Spin now (free)'}</Btn>
       </Card>
       <EarnHistory />
     </div>
@@ -301,8 +307,11 @@ export function TasksPage() {
       })
     }, 1000)
   }
+  const [claimingId, setClaimingId] = useState<string | null>(null)
   const claim = async (id: string) => {
-    const r = await completeEarnTask(id)
+    if (claimingId) return
+    setClaimingId(id)
+    const r = await completeEarnTask(id).finally(() => setClaimingId(null))
     if (r.err) return toast({ kind: 'error', title: r.err })
     toast({ kind: 'success', title: 'Task reward ✓', body: (EARN_TASKS.find(x => x.id === id)?.title ?? id) + ' · +' + usd(r.amount ?? 0) + ' · Added to your balance' })
   }
@@ -333,7 +342,7 @@ export function TasksPage() {
               {done ? <span className="font-extrabold text-emerald-600 text-sm shrink-0">✓ Done</span>
                 : counting ? <Btn className="!py-2 !text-xs shrink-0" disabled>Verifying… {phase[task.id]}s</Btn>
                 : gateReady === false && goLink ? <Btn className="!py-2 !text-xs shrink-0" onClick={() => navigate(goLink)}>Start</Btn>
-                : gateReady === true || ready ? <Btn className="!py-2 !text-xs shrink-0" onClick={() => claim(task.id)}>Claim {usd(task.reward)}</Btn>
+                : gateReady === true || ready ? <Btn className="!py-2 !text-xs shrink-0" disabled={claimingId === task.id} onClick={() => claim(task.id)}>{claimingId === task.id ? 'Claiming…' : 'Claim ' + usd(task.reward)}</Btn>
                 : <Btn className="!py-2 !text-xs shrink-0" onClick={() => start(task.id)}>Start</Btn>}
             </Card>
           )
@@ -344,3 +353,102 @@ export function TasksPage() {
   )
 }
 
+
+/* ---------------- Scratch Card ----------------
+   The prize is decided by the server (scratchDraw); the card only reveals
+   what the server returned. NOTE: no route/hub link exists for this page
+   yet — App.tsx needs /earn/scratch (and /earn/quiz below) wired up. */
+export function ScratchPage() {
+  const { earnInfo, scratchDraw, toast, db } = useApp()
+  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const info = earnInfo()
+  const left = SCRATCH_PER_DAY - info.scratches
+  const [claiming, setClaiming] = useState(false)
+  const [revealed, setRevealed] = useState<number | null>(null)
+  const draw = async () => {
+    if (claiming) return
+    setClaiming(true); setRevealed(null)
+    const r = await scratchDraw().finally(() => setClaiming(false))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    setRevealed(r.prize ?? 0)
+    if ((r.prize ?? 0) > 0) toast({ kind: 'success', title: '🎉 You won ' + usd(r.prize ?? 0), body: 'Added to your balance. ' + (r.left ?? 0) + ' scratch cards left today.' })
+    else toast({ kind: 'info', title: 'No prize this time', body: (r.left ?? 0) + ' scratch cards left today — try again!' })
+  }
+  return (
+    <div>
+      <BackLink />
+      <PageHead title="Scratch Card" sub={`Scratch a card and win free USDT. ${left} of ${SCRATCH_PER_DAY} left today.`} />
+      <EarnSummary />
+      <Card className="p-5 flex flex-col items-center">
+        <div className={`w-full max-w-xs aspect-[8/5] rounded-3xl flex flex-col items-center justify-center text-white shadow-xl bg-gradient-to-br ${revealed === null ? 'from-slate-400 to-slate-600' : revealed > 0 ? 'from-emerald-500 to-teal-600' : 'from-rose-500 to-pink-600'}`}>
+          <span className="text-4xl">{revealed === null ? '🎟️' : revealed > 0 ? '🎉' : '😢'}</span>
+          <p className="font-extrabold text-xl mt-2">{revealed === null ? 'Scratch & Win' : revealed > 0 ? usd(revealed) : 'No prize'}</p>
+          <p className="text-xs text-white/80 mt-1">{revealed === null ? 'Your prize is decided when you scratch' : 'Added to your balance if you won'}</p>
+        </div>
+        <div className="w-full mt-4"><Pips total={SCRATCH_PER_DAY} used={info.scratches} /></div>
+        <Btn className="w-full py-3.5 mt-4" disabled={claiming || left <= 0} onClick={draw}>{claiming ? 'Scratching…' : left <= 0 ? 'No scratch cards left today' : revealed === null ? 'Scratch now (free)' : 'Scratch another'}</Btn>
+      </Card>
+      <EarnHistory />
+    </div>
+  )
+}
+
+/* ---------------- Daily Quiz ----------------
+   Answers are collected locally and sent as an array; the SERVER scores
+   them and decides the reward — submitQuiz(answers) -> {err?, amount?,
+   correct?}. The client never computes the reward itself. */
+export function QuizPage() {
+  const { earnInfo, submitQuiz, toast, db } = useApp()
+  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const info = earnInfo()
+  const playedToday = info.quizDay === todayStr()
+  const [answers, setAnswers] = useState<(number | null)[]>(() => QUIZ.map(() => null))
+  const [claiming, setClaiming] = useState(false)
+  const [result, setResult] = useState<{ amount: number; correct: number } | null>(null)
+  const allAnswered = answers.every(a => a !== null)
+  const submit = async () => {
+    if (claiming || !allAnswered) return
+    setClaiming(true)
+    const r = await submitQuiz(answers as number[]).finally(() => setClaiming(false))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    setResult({ amount: r.amount ?? 0, correct: r.correct ?? 0 })
+    if ((r.amount ?? 0) > 0) toast({ kind: 'success', title: 'Quiz reward ✓', body: (r.correct ?? 0) + '/' + QUIZ.length + ' correct · +' + usd(r.amount ?? 0) + ' · Added to your balance' })
+    else toast({ kind: 'info', title: 'Quiz complete', body: (r.correct ?? 0) + '/' + QUIZ.length + ' correct — no reward this time. Come back tomorrow!' })
+  }
+  return (
+    <div>
+      <BackLink />
+      <PageHead title="Daily Quiz" sub={`Answer ${QUIZ.length} questions — earn ${usd(QUIZ_PER_CORRECT)} for every correct answer. One play per day.`} />
+      <EarnSummary />
+      {result ? (
+        <Card className="p-5 text-center">
+          <span className="text-4xl">{result.amount > 0 ? '🎉' : '📚'}</span>
+          <p className="font-extrabold text-xl mt-2">{result.correct}/{QUIZ.length} correct</p>
+          <p className="text-sm text-slate-500 mt-1">{result.amount > 0 ? 'You earned ' + usd(result.amount) + ' — added to your balance.' : 'No reward this time — come back tomorrow for a new chance.'}</p>
+        </Card>
+      ) : playedToday ? (
+        <Card className="p-5 text-center">
+          <span className="text-4xl">✓</span>
+          <p className="font-extrabold text-lg mt-2">Already played today</p>
+          <p className="text-sm text-slate-500 mt-1">The quiz resets tomorrow — come back then to earn again.</p>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {QUIZ.map((item, qi) => (
+            <Card key={qi} className="p-4">
+              <p className="font-extrabold text-sm">{qi + 1}. {item.q}</p>
+              <div className="grid gap-2 mt-3">
+                {item.options.map((opt, oi) => (
+                  <button key={oi} disabled={claiming} onClick={() => setAnswers(a => a.map((v, i) => i === qi ? oi : v))}
+                    className={`text-left rounded-2xl border-2 px-4 py-2.5 text-sm font-bold transition ${answers[qi] === oi ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>{opt}</button>
+                ))}
+              </div>
+            </Card>
+          ))}
+          <Btn className="w-full py-3.5" disabled={claiming || !allAnswered} onClick={submit}>{claiming ? 'Submitting…' : allAnswered ? 'Submit answers' : 'Answer all ' + QUIZ.length + ' questions'}</Btn>
+        </div>
+      )}
+      <EarnHistory />
+    </div>
+  )
+}

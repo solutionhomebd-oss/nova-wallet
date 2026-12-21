@@ -44,6 +44,8 @@ const AdsPage = lazyNamed(() => import('./pages/EarnPages'), 'AdsPage')
 const CheckinPage = lazyNamed(() => import('./pages/EarnPages'), 'CheckinPage')
 const SpinPage = lazyNamed(() => import('./pages/EarnPages'), 'SpinPage')
 const TasksPage = lazyNamed(() => import('./pages/EarnPages'), 'TasksPage')
+const QuizPage = lazyNamed(() => import('./pages/EarnPages'), 'QuizPage')
+const ScratchPage = lazyNamed(() => import('./pages/EarnPages'), 'ScratchPage')
 const NewsDetail = lazyNamed(() => import('./pages/TransactionsNews'), 'NewsDetail')
 const NewsList = lazyNamed(() => import('./pages/TransactionsNews'), 'NewsList')
 const Notifications = lazyNamed(() => import('./pages/TransactionsNews'), 'Notifications')
@@ -199,6 +201,8 @@ export default function App() {
             <Route path="/earn/ads" element={<AdsPage />} />
             <Route path="/earn/spin" element={<SpinPage />} />
             <Route path="/earn/tasks" element={<TasksPage />} />
+            <Route path="/earn/quiz" element={<QuizPage />} />
+            <Route path="/earn/scratch" element={<ScratchPage />} />
             <Route path="/swap" element={<SwapPage />} />
                         <Route path="/referral" element={<Referral />} />
             <Route path="/level" element={<LevelPage />} />

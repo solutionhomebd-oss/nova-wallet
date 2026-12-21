@@ -138,6 +138,12 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     return () => clearTimeout(h)
   }, [form.username])
   const doRegister = async (verifyGrant?: string) => {
+    // verifyGrant is present whenever email verification ran (the OTP
+    // step); it is only absent in demo mode (server reports emailed:false
+    // and does not require a grant). If the server does require one,
+    // register() now surfaces the bootstrap failure instead of entering
+    // a half-set-up account.
+    setErr('')
     if (form.password.length < 6) return setErr('Password must be at least 6 characters.')
     if (!/^\d{4}$/.test(form.pin)) return setErr('Transaction PIN must be exactly 4 digits.')
     const e = await register({ ...form, email: form.email.trim().toLowerCase(), username: form.username.trim().toLowerCase(), referralCode: form.referralCode.trim() || undefined, turnstileToken: tsToken || undefined, verifyGrant })

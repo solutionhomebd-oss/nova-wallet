@@ -99,6 +99,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
   const [gName, setGName] = useState(''); const [gPhone, setGPhone] = useState('')
   const [feePay, setFeePay] = useState<string | null>(null); const [feeMethod, setFeeMethod] = useState(''); const [feeRef, setFeeRef] = useState('')
   const [wstep, setWstep] = useState(0); const [ack, setAck] = useState(false); const [submittedApp, setSubmittedApp] = useState(false)
+  const [applyBusy, setApplyBusy] = useState(false); const [feeBusy, setFeeBusy] = useState(false)
   const navigate = useNavigate(); const go = (v: LoanView) => navigate(v === 'hub' ? '/loan' : '/loan/' + v); const [closeDone, setCloseDone] = useState(false); const [closeArm, setCloseArm] = useState(false); const [txPin, setTxPin] = useState(''); const [okModal, setOkModal] = useState<{ title: string; rows: [string, string][] } | null>(null); const [errMsg, setErrMsg] = useState('')
   if (!user) return null
   const s = db.settings
@@ -139,13 +140,18 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
     if (!gName.trim() || !gPhone.trim()) { toast({ kind: 'error', title: 'Enter guarantor name and mobile number' }); return false }
     return true
   }
-  const submit = () => {
+  const submit = async () => {
+    if (applyBusy) return
     if (user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Loans unlock at Level 2 — reach 82.64 USDT in deposits or refer 50 friends.' })
-    const pinErr = verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr)
+    const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr)
     if (!validateDocs()) return
     if (amtBDT < s.minLoan || amtBDT > s.maxLoan) return toast({ kind: 'error', title: `Loan amount must be between ${fmtMoney(s.minLoan)} and ${fmtMoney(s.maxLoan)}` })
     if (amtBDT > effLoanLimit) return toast({ kind: 'error', title: user.loanLimitOverride ? `Your personal loan limit is ${fmtMoney(effLoanLimit)}.` : `Your Level ${user.level} loan limit is ${fmtMoney(effLoanLimit)} — upgrade your level for a higher limit.` })
-    applyLoan(amtBDT, mo, { applicantName: appName.trim(), phone: code + ' ' + phoneNum.trim(), whatsapp: whatsapp.trim(), nid: nid.trim(), photo, guarantorName: gName.trim(), guarantorPhone: gPhone.trim(), idType, idPhoto })
+    // Await the server before claiming success — previously the success
+    // modal showed instantly, even when the server rejected the apply.
+    setApplyBusy(true)
+    const err = await (applyLoan(amtBDT, mo, { applicantName: appName.trim(), phone: code + ' ' + phoneNum.trim(), whatsapp: whatsapp.trim(), nid: nid.trim(), photo, guarantorName: gName.trim(), guarantorPhone: gPhone.trim(), idType, idPhoto }) as unknown as Promise<string | null | undefined>).finally(() => setApplyBusy(false))
+    if (typeof err === 'string' && err) return setErrMsg(err)
     setSubmittedApp(true); setTxPin(''); setOkModal({ title: 'Application submitted 🎉', rows: [['Amount', fmtMoney(amtBDT)], ['Duration', mo + ' months'], ['Monthly EMI', fmtMoney(calc.emi)], ['Status', 'Pending approval'], ['Note', 'Loans are never auto-approved — an admin reviews every application.']] })
   }
   // --- wizard derived state ---
@@ -184,7 +190,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                 </div>
               )}
               <div className="mt-4"><Input label="Your TrxID / sender number" value={feeRef} onChange={e => setFeeRef(e.target.value)} /></div>
-              <Btn className="w-full py-3.5 mt-4" onClick={() => { if (!feeRef.trim()) return toast({ kind: 'error', title: 'Enter the TrxID or sender number' }); submitLoanFee(loan.id, sel ? payMethodTitle(sel) : '', feeRef.trim()); setFeePay(null); setOkModal({ title: 'Processing fee submitted ✓', rows: [['Loan', loan.id], ['Fee', fmtMoney(loan.processingFee ?? 0)], ['Status', 'Pending verification'], ['Note', 'The admin will confirm your payment shortly.']] }) }}>Submit payment</Btn>
+              <Btn className="w-full py-3.5 mt-4" disabled={feeBusy} onClick={async () => { if (feeBusy) return; if (!feeRef.trim()) return toast({ kind: 'error', title: 'Enter the TrxID or sender number' }); setFeeBusy(true); const err = await (submitLoanFee(loan.id, sel ? payMethodTitle(sel) : '', feeRef.trim()) as unknown as Promise<string | null | undefined>).finally(() => setFeeBusy(false)); if (typeof err === 'string' && err) return toast({ kind: 'error', title: err }); setFeePay(null); setOkModal({ title: 'Processing fee submitted ✓', rows: [['Loan', loan.id], ['Fee', fmtMoney(loan.processingFee ?? 0)], ['Status', 'Pending verification'], ['Note', 'The admin will confirm your payment shortly.']] }) }}>{feeBusy ? 'Submitting…' : 'Submit payment'}</Btn>
             </div>
           )
         })()}
@@ -278,7 +284,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             <PinField pin={txPin} setPin={setTxPin} />
             <div className="flex gap-2">
               <div className="flex-1"><Input label="Repay amount" type="number" placeholder="e.g. 50" value={repayAmt[active.id] ?? ''} onChange={e => setRepayAmt(r => ({ ...r, [active.id]: e.target.value }))} /></div>
-              <Btn className="self-end !py-3" onClick={async () => { const pinErr = verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); const payAmt = Math.round(toBDT(Number(repayAmt[active.id]) || 0)); const err = await repayLoan(active, payAmt); if (err) setErrMsg(err); else { setOkModal({ title: 'Repayment successful ✓', rows: [['Loan', active.id], ['You paid', fmtMoney(payAmt)], ['Remaining after this', fmtMoney(Math.max(outstanding - payAmt, 0))], ['Status', outstanding - payAmt <= 0 ? 'Fully repaid 🎉' : 'Active']] }); setRepayAmt(r => ({ ...r, [active.id]: '' })); setTxPin('') } }}>Repay</Btn>
+              <Btn className="self-end !py-3" onClick={async () => { const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); const payAmt = Math.round(toBDT(Number(repayAmt[active.id]) || 0)); const err = await repayLoan(active, payAmt); if (err) setErrMsg(err); else { setOkModal({ title: 'Repayment successful ✓', rows: [['Loan', active.id], ['You paid', fmtMoney(payAmt)], ['Remaining after this', fmtMoney(Math.max(outstanding - payAmt, 0))], ['Status', outstanding - payAmt <= 0 ? 'Fully repaid 🎉' : 'Active']] }); setRepayAmt(r => ({ ...r, [active.id]: '' })); setTxPin('') } }}>Repay</Btn>
             </div>
             <button onClick={() => setRepayAmt(r => ({ ...r, [active.id]: String(Math.round(fromBDT(active.emi) * 100) / 100) }))} className="text-xs font-bold text-violet-600">Use EMI amount ({fmtMoney(active.emi)})</button>
           </Card>
@@ -310,7 +316,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">Closing pays the entire remaining balance from your wallet at once. The loan is marked repaid immediately — no more EMIs.</p>
             <PinField pin={txPin} setPin={setTxPin} />
-            <Btn variant="danger" className="w-full py-3.5" onClick={async () => { if (!closeArm) { setCloseArm(true); setTimeout(() => setCloseArm(false), 4000); return } const pinErr = verifyTxPin(txPin); if (pinErr) { setErrMsg(pinErr); setCloseArm(false); return } const err = await repayLoan(active, outstanding); if (err) { toast({ kind: 'error', title: err }); setCloseArm(false) } else { setCloseArm(false); setCloseDone(true); setTxPin(''); setOkModal({ title: 'Loan closed 🎉', rows: [['Loan', active.id], ['Paid off', fmtMoney(outstanding)], ['Status', 'Closed'], ['Next step', 'Request your NOC from the Loan hub']] }); toast({ kind: 'success', title: 'Loan closed', body: 'Your loan has been fully repaid.' }) } }}>{closeArm ? '⚠️ Tap again to confirm — pay ' + fmtMoney(outstanding) + ' and close' : 'Close loan — pay ' + fmtMoney(outstanding)}</Btn>
+            <Btn variant="danger" className="w-full py-3.5" onClick={async () => { if (!closeArm) { setCloseArm(true); setTimeout(() => setCloseArm(false), 4000); return } const pinErr = await verifyTxPin(txPin); if (pinErr) { setErrMsg(pinErr); setCloseArm(false); return } const err = await repayLoan(active, outstanding); if (err) { toast({ kind: 'error', title: err }); setCloseArm(false) } else { setCloseArm(false); setCloseDone(true); setTxPin(''); setOkModal({ title: 'Loan closed 🎉', rows: [['Loan', active.id], ['Paid off', fmtMoney(outstanding)], ['Status', 'Closed'], ['Next step', 'Request your NOC from the Loan hub']] }); toast({ kind: 'success', title: 'Loan closed', body: 'Your loan has been fully repaid.' }) } }}>{closeArm ? '⚠️ Tap again to confirm — pay ' + fmtMoney(outstanding) + ' and close' : 'Close loan — pay ' + fmtMoney(outstanding)}</Btn>
           </Card>
         ) : repaidLoans.length > 0 ? (
           <Card className="p-5 text-center"><CheckCircle2 size={44} className="mx-auto text-emerald-500" /><p className="font-extrabold mt-3">Already closed</p><p className="text-sm text-slate-500 mt-1">Your loan {repaidLoans[0].id} is fully repaid. Head to Request NOC for your certificate.</p></Card>
@@ -332,7 +338,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
               ) : (
                 <>
                 <PinField pin={txPin} setPin={setTxPin} />
-                <Btn className="w-full" onClick={() => { const pinErr = verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); setTxPin(''); setOkModal({ title: 'NOC requested ✓', rows: [['Loan', l.id], ['Status', 'Requested'], ['Delivery', 'Your certificate arrives in the Support chat']] }); addTicket('NOC request — ' + l.id, 'Hello, I have fully repaid my loan ' + l.id + ' (' + fmtMoney(l.amount) + ', total paid ' + fmtMoney(l.totalPayable) + '). Please issue my No Objection Certificate (NOC).'); toast({ kind: 'success', title: 'NOC requested', body: 'Our team will prepare your certificate and reply in Support.' }) }}>Request NOC for {l.id}</Btn>
+                <Btn className="w-full" onClick={async () => { const pinErr = await verifyTxPin(txPin); if (pinErr) return setErrMsg(pinErr); setTxPin(''); setOkModal({ title: 'NOC requested ✓', rows: [['Loan', l.id], ['Status', 'Requested'], ['Delivery', 'Your certificate arrives in the Support chat']] }); addTicket('NOC request — ' + l.id, 'Hello, I have fully repaid my loan ' + l.id + ' (' + fmtMoney(l.amount) + ', total paid ' + fmtMoney(l.totalPayable) + '). Please issue my No Objection Certificate (NOC).'); toast({ kind: 'success', title: 'NOC requested', body: 'Our team will prepare your certificate and reply in Support.' }) }}>Request NOC for {l.id}</Btn>
                 </>
               )}
             </Card>)})}
@@ -470,7 +476,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <span className="text-sm leading-relaxed">I confirm that all information and documents in this application are correct, and I agree to repay the loan in monthly instalments of <b>{fmtMoney(Math.round(calc.emi))}</b> as shown above.</span>
                 </label>
                 <PinField pin={txPin} setPin={setTxPin} />
-                <WizardNav onBack={() => setWstep(2)} nextLabel="Submit for Approval" nextDisabled={!ack || txPin.length !== 4} onNext={submit} />
+                <WizardNav onBack={() => setWstep(2)} nextLabel={applyBusy ? 'Submitting…' : 'Submit for Approval'} nextDisabled={!ack || txPin.length !== 4 || applyBusy} onNext={submit} />
               </div>
             )}
           </>

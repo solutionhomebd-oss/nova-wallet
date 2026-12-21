@@ -4,7 +4,7 @@ import { ArrowLeftRight, Award, BadgePercent, Coins, Globe, Nfc, Snowflake, Spar
 import LogoMark from '../components/LogoMark'
 import { useApp } from '../lib/store'
 import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
-import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY } from '../lib/earn'
+import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
 import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
 import { fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
@@ -153,6 +153,8 @@ export function EarnPage() {
     { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: usd(2) + '–' + usd(8) + ' per ad', badge: (ADS_PER_DAY - einfo.ads) + ' left today' },
     { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + usd(50), badge: (SPINS_PER_DAY - einfo.spins) + ' spins left' },
     { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: 'Simple tasks, real rewards', badge: (EARN_TASKS.length - einfo.tasksDone.length) + ' open' },
+    { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
+    { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + usd(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
   ]
   return (
     <div>
@@ -203,6 +205,7 @@ export function StakingPage() {
   const { user, db, walletOf, stake, unstake, toast, addTicket, replyTicket } = useApp()
   const [amount, setAmount] = useState(''); const [plan, setPlan] = useState(1)
   const [relReq, setRelReq] = useState<any>(null); const [relMsg, setRelMsg] = useState(''); const [okModal, setOkModal] = useState<{ title: string; rows: [string, string][] } | null>(null); const [errMsg, setErrMsg] = useState('')
+  const [stakeBusy, setStakeBusy] = useState(false); const [unstakingId, setUnstakingId] = useState<string | null>(null)
   if (!user) return null
   const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
   const w = walletOf(user.id)
@@ -229,8 +232,10 @@ export function StakingPage() {
   const totalStaked = myStakes.filter(s => s.status === 'active').reduce((a, s) => a + s.amount, 0)
   const totalEarned = myStakes.filter(s => s.status === 'active').reduce((a, s) => a + accrued(s), 0)
   const submit = async () => {
+    if (stakeBusy) return
     if (!amt || amt < 1) return toast({ kind: 'error', title: 'Minimum stake is $1.00' })
-    const err = await stake(amtBDT, PLANS[plan].apy, PLANS[plan].days)
+    setStakeBusy(true)
+    const err = await stake(amtBDT, PLANS[plan].apy, PLANS[plan].days).finally(() => setStakeBusy(false))
     if (err) return setErrMsg(err)
     setAmount(''); setOkModal({ title: 'Staked successfully ✓', rows: [['Amount', fmtUSDT(amt)], ['Plan', PLANS[plan].label + ' · ' + PLANS[plan].apy + '% APY'], ['Status', 'Active — earning daily']] })
   }
@@ -255,7 +260,7 @@ export function StakingPage() {
         <Input label="Amount (USDT)" type="number" placeholder="e.g. 100" value={amount} onChange={e => setAmount(e.target.value)} />
         {amt > 0 && <p className="text-xs text-slate-500">Projected yearly earning: <b className="text-emerald-600">{fmtUSDT(amt * PLANS[plan].apy / 100)}</b></p>}
         {PLANS[plan].days > 0 && <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">🔒 This is a fixed-term plan — it locks until {fmtDay(Date.now() + PLANS[plan].days * 86_400_000)}. Only the Flexible plan can be unstaked anytime; early release is possible via Support.</p>}
-        <Btn className="w-full py-3.5" onClick={submit}>Stake now</Btn>
+        <Btn className="w-full py-3.5" disabled={stakeBusy} onClick={submit}>{stakeBusy ? 'Staking…' : 'Stake now'}</Btn>
       </Card>
       <h3 className="font-extrabold mt-6 mb-3">My stakes</h3>
       {myStakes.length === 0 ? <Card><Empty title="No stakes yet" body="Pick a plan above to start earning." /></Card> : (
@@ -271,7 +276,7 @@ export function StakingPage() {
                       <span className="text-[11px] font-semibold text-slate-400">{Math.ceil((unlockAt(s) - Date.now()) / 86_400_000)} days left</span>
                       <Btn variant="outline" className="!py-2 !text-xs" onClick={() => openRelease(s)}>Request early release</Btn>
                     </div>
-                  : <Btn variant="outline" className="!py-2 !text-xs" onClick={async () => { const back = s.amount + accrued(s); const e = await unstake(s.id); if (e) setErrMsg(e); else setOkModal({ title: 'Unstaked ✓', rows: [['Returned to balance', usd(back)], ['Principal', usd(s.amount)], ['Interest earned', usd(accrued(s))], ['Status', 'Completed']] }) }}>Unstake</Btn>}
+                  : <Btn variant="outline" className="!py-2 !text-xs" disabled={unstakingId === s.id} onClick={async () => { if (unstakingId) return; setUnstakingId(s.id); const back = s.amount + accrued(s); const e = await unstake(s.id).finally(() => setUnstakingId(null)); if (e) setErrMsg(e); else setOkModal({ title: 'Unstaked ✓', rows: [['Returned to balance', usd(back)], ['Principal', usd(s.amount)], ['Interest earned', usd(accrued(s))], ['Status', 'Completed']] }) }}>{unstakingId === s.id ? 'Unstaking…' : 'Unstake'}</Btn>}
             </div>
           </Card>
         ))}</div>

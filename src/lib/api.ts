@@ -1,9 +1,9 @@
 // NovaWallet API client — talks to the Cloudflare Worker, which is the
 // source of truth for balances and transactions (D1). Every call carries
 // the current Firebase ID token; the Worker verifies it and derives the
-// user from it. Bootstrap/me stay best-effort, while money calls throw an
-// Error with the server's message so the UI can show exactly what the
-// server decided.
+// user from it. Money calls throw an Error with a human-readable message
+// (raw server codes are mapped below; the code stays on `error.code` for
+// the few places that branch on it, e.g. account_not_on_server).
 import { firebaseAuth } from './firebase'
 
 export const API_BASE = 'https://novawallet-api.solution-home-bd.workers.dev'
@@ -14,6 +14,60 @@ export async function authToken(): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+const ERROR_MESSAGES: Record<string, string> = {
+  scope_denied: 'Your admin role does not allow this action.',
+  admin_only: 'This action is for admins only.',
+  server_error: 'Something went wrong on the server. Please try again in a moment.',
+  duplicate_recent: 'This looks like a duplicate of a recent request. Please wait a moment and check before trying again.',
+  not_found: 'That item could not be found. It may have already been processed.',
+  unauthorized: 'Your session has expired. Please log in again.',
+  profile_not_bootstrapped: 'Your wallet setup is not finished yet. Please log out and log in again to complete it.',
+  wallet_not_found: 'Your wallet could not be found. Please log out and log in again, or contact support.',
+  account_not_on_server: 'This account was not found on the server.',
+  not_configured: 'This feature is not fully set up yet. Please contact support.',
+  kyc_required: 'KYC verification is required for this. Please complete KYC from your profile first.',
+  stage_expired: 'That verification step expired. Please start again.',
+  session_revoked: 'This device was signed out from another device. Please log in again.',
+  level_required: 'Your account level does not allow this yet. Upgrade your level to continue.',
+  incorrect_pin: 'Incorrect transaction PIN.',
+  pin_incorrect: 'Incorrect transaction PIN.',
+  wrong_pin: 'Incorrect transaction PIN.',
+  invalid_pin: 'Incorrect transaction PIN.',
+  pin_locked: 'Too many wrong PIN attempts. Your PIN is locked for a while — please try again later.',
+  insufficient_balance: 'Insufficient balance for this transaction.',
+  insufficient_funds: 'Insufficient balance for this transaction.',
+  account_frozen: 'Your wallet is frozen. Contact support.',
+  frozen: 'Your wallet is frozen. Contact support.',
+  account_suspended: 'This account is suspended. Contact support.',
+  suspended: 'This account is suspended. Contact support.',
+  username_taken: 'That username is already taken — please choose another.',
+  email_taken: 'An account with this email already exists.',
+  invalid_amount: 'Enter a valid amount.',
+  already_claimed: 'Already claimed — please come back later.',
+  rate_limited: 'Too many attempts. Please wait a few minutes and try again.',
+  too_many_requests: 'Too many attempts. Please wait a few minutes and try again.',
+  invalid_request: 'That request could not be processed. Please check the details and try again.',
+  bad_request: 'That request could not be processed. Please check the details and try again.',
+}
+
+// Prefer a human sentence from the server (detail/error containing a
+// space); otherwise map the raw code to a friendly message.
+function serverError(data: any, status: number): Error {
+  const detail = typeof data?.detail === 'string' ? data.detail : ''
+  const code = typeof data?.error === 'string' ? data.error : ''
+  let message: string
+  if (detail.includes(' ')) message = detail
+  else if (code.includes(' ')) message = code
+  else if (ERROR_MESSAGES[code]) message = ERROR_MESSAGES[code]
+  else if (ERROR_MESSAGES[detail]) message = ERROR_MESSAGES[detail]
+  else if (status >= 500) message = ERROR_MESSAGES.server_error
+  else message = 'Something went wrong. Please try again.'
+  const err = new Error(message) as Error & { code?: string; status?: number }
+  if (code) err.code = code
+  err.status = status
+  return err
 }
 
 async function call(path: string, init: RequestInit): Promise<any> {
@@ -38,36 +92,44 @@ async function call(path: string, init: RequestInit): Promise<any> {
       try { localStorage.removeItem('novawallet.session'); localStorage.removeItem('nova.sessionId') } catch { /* ignore */ }
       location.reload()
     }
-    throw new Error(data.error || ('Server error (' + res.status + ')'))
+    throw serverError(data, res.status)
   }
   return data
 }
 
 export async function publicPost(path: string, body: unknown): Promise<any> {
+  // Network failure still throws the raw TypeError — callers use it to
+  // detect "API unreachable" and fall back to demo mode.
   const res = await fetch(API_BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || ('Server error (' + res.status + ')'))
+  if (!res.ok) throw serverError(data, res.status)
   return data
 }
 
 export const apiGet = (path: string) => call(path, { method: 'GET' })
 export const apiPost = (path: string, body: unknown) => call(path, { method: 'POST', body: JSON.stringify(body) })
 
+// Bootstrap creates the server profile/wallet. It THROWS on failure (with
+// a human message) so registration/login can surface setup problems
+// instead of silently entering a broken account; callers that treat it as
+// best-effort catch it themselves.
 export async function apiBootstrap(
   token: string,
-  profile: { username: string; fullName: string; pinHash: string; phone?: string; referralCode?: string; sessionId?: string; deviceLabel?: string; turnstileToken?: string; verifyGrant?: string },
+  profile: { username: string; fullName: string; pinHash?: string; phone?: string; referralCode?: string; sessionId?: string; deviceLabel?: string; turnstileToken?: string; verifyGrant?: string },
 ): Promise<any> {
+  let res: Response
   try {
-    const res = await fetch(API_BASE + '/v1/bootstrap', {
+    res = await fetch(API_BASE + '/v1/bootstrap', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(profile),
     })
-    if (!res.ok) return null
-    return await res.json().catch(() => null)
   } catch {
-    return null
+    throw new Error('Network problem — check your connection and try again.')
   }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw serverError(data, res.status)
+  return data
 }
 
 export async function apiMe(token: string): Promise<any | null> {

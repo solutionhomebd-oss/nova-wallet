@@ -103,8 +103,8 @@ export function AdminMenuNav({ tabs, badges, active, onGo }: { tabs: readonly Me
  * The Worker enforces the same boundaries on the API itself. */
 export const SCOPE_TABS: Record<string, string[]> = {
   finance: ['overview', 'deposits', 'withdrawals', 'txs', 'users', 'loans', 'referrals', 'levels', 'reports', 'audit'],
-  content: ['overview', 'users', 'support', 'broadcast', 'news', 'banners', 'audit'],
-  support: ['overview', 'users', 'kyc', 'wishlist', 'support'],
+  content: ['users', 'support', 'broadcast', 'news', 'banners', 'audit'],
+  support: ['users', 'kyc', 'wishlist', 'support'],
 }
 
 /** The admin panel's own chrome — top bar + sidebar/drawer — for standalone

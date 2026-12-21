@@ -180,7 +180,13 @@ async function getSecurity(db) {
 // ---- Promotions -------------------------------------------------------------
 async function getPromo(db) {
   const p = await getSettingKey(db, "promo", {});
-  return { firstDepositBonusPct: p.firstDepositBonusPct == null ? 100 : Math.max(0, Number(p.firstDepositBonusPct) || 0) };
+  return {
+    firstDepositBonusPct: p.firstDepositBonusPct == null ? 100 : Math.max(0, Number(p.firstDepositBonusPct) || 0),
+    // Cap on the first-deposit bonus, in USDT equivalent (audit fix
+    // 2026-12-21). Default 100; admin can change via promo settings
+    // (firstDepositBonusCapUsdt), 0 means uncapped.
+    firstDepositBonusCapUsdt: p.firstDepositBonusCapUsdt == null ? 100 : Math.max(0, Number(p.firstDepositBonusCapUsdt) || 0),
+  };
 }
 async function stepUpGate(db, uid, amount) {
   const sec = await getSecurity(db);
@@ -277,6 +283,80 @@ async function recentDup(db, sql, binds) {
 }
 const dupTx = (db, uid, category, amount) => recentDup(db, "SELECT created_at FROM transactions WHERE user_id = ? AND category = ? AND ABS(amount) = ? AND status NOT IN ('cancelled', 'rejected') ORDER BY created_at DESC LIMIT 5", [uid, category, amount]);
 const round2 = (n) => Math.round(n * 100) / 100;
+const wholeTaka = (n) => typeof n === "number" && isFinite(n) && Number.isInteger(n) && n > 0;
+
+// ---- Server-side crypto prices (audit fix 2026-12-21) ----------------------
+// Trade/swap prices are NEVER taken from the client. The Worker fetches
+// CoinGecko prices itself (same coin list as the app market) with a short
+// in-memory cache; on fetch failure it serves a <10min-old cache or rejects
+// the trade with a clean error.
+const COIN_GECKO = {
+  BTC: "bitcoin", ETH: "ethereum", USDT: "tether", USDC: "usd-coin", BNB: "binancecoin",
+  SOL: "solana", XRP: "ripple", DOGE: "dogecoin", TRX: "tron", ADA: "cardano",
+  LINK: "chainlink", AVAX: "avalanche-2", DOT: "polkadot", LTC: "litecoin",
+  BCH: "bitcoin-cash", NEAR: "near", XLM: "stellar", UNI: "uniswap",
+  ETC: "ethereum-classic", ATOM: "cosmos", HBAR: "hedera-hashgraph", APT: "aptos",
+  SUI: "sui", ARB: "arbitrum", OP: "optimism", POL: "polygon-ecosystem-token",
+  INJ: "injective-protocol", FIL: "filecoin", ICP: "internet-computer",
+  TON: "the-open-network", PEPE: "pepe", SHIB: "shiba-inu",
+};
+let priceCache = { at: 0, prices: {} };
+async function serverPrices() {
+  if (Date.now() - priceCache.at < 60000 && Object.keys(priceCache.prices).length) return priceCache.prices;
+  try {
+    const ids = Object.values(COIN_GECKO).join(",");
+    const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=" + ids + "&vs_currencies=usd");
+    if (!res.ok) throw new Error("price http " + res.status);
+    const j = await res.json();
+    const prices = { USDT: 1 };
+    for (const [sym, gid] of Object.entries(COIN_GECKO)) {
+      const v = Number(j?.[gid]?.usd);
+      if (v > 0) prices[sym] = v;
+    }
+    if (Object.keys(prices).length < 5) throw new Error("price payload empty");
+    priceCache = { at: Date.now(), prices };
+    return prices;
+  } catch {
+    if (Date.now() - priceCache.at < 10 * 60000 && Object.keys(priceCache.prices).length) return priceCache.prices;
+    return null;
+  }
+}
+const PRICE_ERR = "Live price unavailable right now — please try again in a moment.";
+
+// Dhaka calendar day bounds (UTC ISO strings) for daily-limit accounting.
+function dhakaDayBounds(offsetDays = 0) {
+  const day = new Date(Date.now() + 6 * 3600e3 + offsetDays * 86400e3).toISOString().slice(0, 10);
+  const start = new Date(day + "T00:00:00+06:00").toISOString();
+  return { day, start, end: new Date(Date.parse(start) + 86400e3).toISOString() };
+}
+
+// Level definitions (settings override defaults) for limit enforcement.
+async function levelDef(db, level) {
+  const defs = await getSettingKey(db, "levels", null);
+  const list = Array.isArray(defs) && defs.length ? defs : LEVEL_DEFAULTS;
+  return list.find((x) => Number(x.level) === Number(level)) || LEVEL_DEFAULTS[0];
+}
+
+// Daily/monthly outflow limit (send + cash out + payment), per level def.
+async function outflowLimitError(db, uid, level, amount) {
+  const def = await levelDef(db, level);
+  const daily = Number(def?.dailyLimit) || 0;
+  const monthly = Number(def?.monthlyLimit) || 0;
+  if (!daily && !monthly) return null;
+  const cats = "category IN ('send', 'cash_out', 'direct_withdraw') AND status IN ('completed', 'pending')";
+  if (daily) {
+    const b = dhakaDayBounds();
+    const r = await db.prepare("SELECT COALESCE(SUM(ABS(amount)), 0) AS t FROM transactions WHERE user_id = ? AND " + cats + " AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first();
+    if (Number(r?.t || 0) + amount > daily) return "Daily limit reached: Level " + level + " can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ").";
+  }
+  if (monthly) {
+    const b = dhakaDayBounds();
+    const mStart = new Date(b.day.slice(0, 8) + "01T00:00:00+06:00").toISOString();
+    const r = await db.prepare("SELECT COALESCE(SUM(ABS(amount)), 0) AS t FROM transactions WHERE user_id = ? AND " + cats + " AND created_at >= ?").bind(uid, mStart).first();
+    if (Number(r?.t || 0) + amount > monthly) return "Monthly limit reached: Level " + level + " can send/cash out up to \u09F3" + monthly.toLocaleString("en-US") + " per month.";
+  }
+  return null;
+}
 
 function emiCalc(principal, annualRatePct, months) {
   const r = annualRatePct / 100 / 12;
@@ -403,7 +483,7 @@ async function loadState(db, uid, lite = false) {
   const mapTx = (t) => ({
     id: t.public_id, userId: t.user_id, category: t.category, title: t.title,
     amount: Number(t.amount), fee: Number(t.fee), currency: t.currency, status: t.status,
-    note: t.note && t.note.startsWith("earn:") ? undefined : (t.note || undefined), counterparty: t.counterparty ? (names.get(t.counterparty) || undefined) : undefined,
+    note: t.note && (t.note.startsWith("earn:") || t.note === "first_deposit_bonus" || t.note.startsWith("referral_bonus_")) ? undefined : (t.note || undefined), counterparty: t.counterparty ? (names.get(t.counterparty) || undefined) : undefined,
     method: t.method || undefined, ip: t.ip || undefined, createdAt: isoOf(t.created_at),
   });
   const txRows = await db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 200").bind(uid).all();
@@ -439,10 +519,11 @@ async function loadState(db, uid, lite = false) {
       id: me.id, email: me.email, username: me.username, name: me.full_name || "",
       phone: me.phone || "", ...(me.avatar_url ? { photo: me.avatar_url } : {}),
       role: me.role, status: me.status, level: Number(me.level), referralCode: me.referral_code, emailVerified: Number(me.email_verified) === 1,
-      pinHash: me.pin_hash || "", novaAddress: me.nova_address || "",
+      novaAddress: me.nova_address || "",
       ...(me.registration_country ? { registrationCountry: me.registration_country } : {}),
       ...(me.app_bonus_at ? { appBonusAt: isoOf(me.app_bonus_at) } : {}),
       ...(me.admin_scope ? { adminScope: me.admin_scope } : {}),
+      ...((await getSettingKey(db, "user_loan_limits", {}))[uid] != null ? { loanLimitOverride: Number((await getSettingKey(db, "user_loan_limits", {}))[uid]) } : {}),
       ...(refStats ? { referralCount: refStats.count, referralTotal: refStats.total, referralEarningsBdt: refStats.earned, hasDeposited: refStats.hasDeposited, depositTotalBdt: refStats.depositTotal } : {}),
       kyc: kycRow?.status ?? "unverified",
       cardWishlistJoined: !!wlRow,
@@ -497,7 +578,7 @@ async function loadState(db, uid, lite = false) {
   return state;
 }
 
-async function loadDirectory(db, includePhone = false) {
+async function loadDirectory(db, adminView = false) {
   const rows = await db.prepare(
     `SELECT u.id, u.email, u.username, u.phone, u.role, u.status, u.level, u.referral_code, u.nova_address, u.registration_country, u.admin_scope, u.created_at, u.pin_fail_count, u.pin_locked_until, p.full_name,
        (SELECT status FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_status,
@@ -507,20 +588,30 @@ async function loadDirectory(db, includePhone = false) {
        (SELECT auto_checks FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_auto_checks
        FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id ORDER BY u.created_at ASC`
   ).all();
-  return rows.results.map((u) => ({
+  // Non-admin directory is a public-ish roster only (audit fix): no email,
+  // phone, referral code, KYC document data, PIN lock state or admin scope
+  // of other users. Admins keep the full record for the panel.
+  const loanLimits = adminView ? await getSettingKey(db, "user_loan_limits", {}) : {};
+  return rows.results.map((u) => adminView ? ({
     id: u.id, email: u.email, username: u.username, name: u.full_name || "",
-    ...(includePhone ? { phone: u.phone || "" } : {}),
+    phone: u.phone || "",
     role: u.role, status: u.status, level: Number(u.level), referralCode: u.referral_code, novaAddress: u.nova_address || "",
     ...(u.registration_country ? { registrationCountry: u.registration_country } : {}),
     ...(u.admin_scope ? { adminScope: u.admin_scope } : {}),
+    ...(loanLimits[u.id] != null ? { loanLimitOverride: Number(loanLimits[u.id]) } : {}),
     pinFailCount: Number(u.pin_fail_count || 0), ...(u.pin_locked_until ? { pinLockedUntil: u.pin_locked_until } : {}),
     createdAt: isoOf(u.created_at),
     kyc: u.kyc_status || "unverified",
     ...(u.kyc_status ? { kycDocType: u.kyc_doc_type, kycDocNumber: u.kyc_doc_number, kycSubmittedAt: isoOf(u.kyc_created_at), ...(u.kyc_auto_checks ? { kycAutoChecks: parseAiJson(u.kyc_auto_checks) } : {}) } : {}),
+  }) : ({
+    id: u.id, username: u.username, name: u.full_name || "",
+    role: u.role, status: u.status, level: Number(u.level), novaAddress: u.nova_address || "",
+    createdAt: isoOf(u.created_at),
+    kyc: u.kyc_status || "unverified",
   }));
 }
 
-async function loadOverview(db, lite = false) {
+async function loadOverview(db, lite = false, auth = null) {
   const users = await loadDirectory(db, true);
   const wallets = {}, transactions = [], deposits = [], withdrawals = [], loans = [], stakes = [];
   for (const u of users) {
@@ -553,7 +644,7 @@ async function loadOverview(db, lite = false) {
   const emailRows = lite ? { results: [] } : await db.prepare("SELECT * FROM email_log ORDER BY id DESC LIMIT 50").all();
   return {
     users, wallets, transactions: lite ? transactions.slice(0, 200) : transactions, deposits, withdrawals, loans, stakes,
-    tickets: lite ? undefined : await loadTickets(db, null, "admin"),
+    tickets: lite ? undefined : await loadTickets(db, null, "admin", auth),
     levelRequests: await loadLevelRequests(db, null),
     content: lite ? undefined : await loadContent(db),
     errors: lite ? undefined : errRows.results.map((e) => ({ id: e.id, userId: e.user_id, message: e.message, url: e.url, createdAt: isoOf(e.created_at) })),
@@ -729,7 +820,7 @@ async function handleMe(request, env, auth) {
     user: {
       id: row.id, email: row.email, username: row.username, fullName: row.full_name,
       phone: row.phone, role: row.role, status: row.status, level: row.level,
-      referralCode: row.referral_code, pinHash: row.pin_hash, novaAddress: row.nova_address || "", registrationCountry: row.registration_country || "", emailVerified: Number(row.email_verified) === 1,
+      referralCode: row.referral_code, novaAddress: row.nova_address || "", registrationCountry: row.registration_country || "", emailVerified: Number(row.email_verified) === 1,
       walletId: wallet ? wallet.id : null,
     },
   });
@@ -832,7 +923,8 @@ async function statusGate(db, uid, opts = {}) {
 async function handleSend(request, env, auth, body) {
   const db = env.DB;
   const { toUserId, amount, note } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
+  if (amount < 10) return json(request, { error: "Minimum send amount is \u09F310." }, 400);
   if (!toUserId || toUserId === auth.uid) return json(request, { error: "You cannot send money to yourself." }, 400);
   if (await dupTx(db, auth.uid, "send", amount)) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
   const sender = await getUserRow(db, auth.uid);
@@ -842,9 +934,11 @@ async function handleSend(request, env, auth, body) {
   const recipient = await getUserRow(db, toUserId);
   if (!recipient) return json(request, { error: "Recipient not found." }, 404);
   if (Number(recipient.level) < 2) return json(request, { error: "This account can't receive money yet \u2014 the receiving account must be Level 2 or higher." }, 400);
+  const limitErr = await outflowLimitError(db, auth.uid, Number(sender.level), amount);
+  if (limitErr) return json(request, { error: limitErr }, 400);
   const settings = await getSettings(db);
   const disc = await feeDiscount(db, Number(sender.level));
-  const fee = round2(amount * (settings.sendPct * (1 - disc / 100)) / 100);
+  const fee = Math.max(1, round2(amount * (settings.sendPct * (1 - disc / 100)) / 100));
   const sw = await getWallet(db, auth.uid);
   const rw = await getWallet(db, toUserId);
   if (!sw || !rw) return json(request, { error: "Wallet not found." }, 404);
@@ -877,18 +971,24 @@ async function handleDeposit(request, env, auth, body) {
   if (await featureOff(db, "deposits")) return json(request, { error: "Deposits are temporarily unavailable. Please try again later." }, 403);
   const sgd = await statusGate(db, auth.uid, { moneyIn: true });
   if (sgd) return json(request, { error: sgd }, 400);
-  const { method, amount, trxId } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  const amount = body.amount;
+  // Method/TrxID are canonicalized server-side so the same payment cannot
+  // be resubmitted with different casing/spacing to dodge the UNIQUE guard.
+  const method = String(body.method || "").trim().replace(/\s+/g, " ").slice(0, 60);
+  const trxId = String(body.trxId || "").trim().toUpperCase().replace(/\s+/g, "").slice(0, 64);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   const depSettings = await getSettings(db);
+  if (amount < Math.round(10 * depSettings.bdtPerUsd)) return json(request, { error: "Minimum deposit is 10.00 USDT." }, 400);
   if (amount > 10000 * depSettings.bdtPerUsd) return json(request, { error: "Maximum deposit is 10,000 USDT per transaction." }, 400);
   if (!method || !trxId) return json(request, { error: "Method and transaction ID are required." }, 400);
+  const receipt = typeof body.receipt === "string" && body.receipt.startsWith("data:image/") && body.receipt.length <= 900000 ? body.receipt : null;
   if (await recentDup(db, "SELECT created_at FROM deposits WHERE user_id = ? AND amount = ? AND status IN ('pending', 'approved') ORDER BY created_at DESC LIMIT 5", [auth.uid, amount])) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
   const id = pubId("DEP");
   const t = txStmt(db, { userId: auth.uid, category: "add_money", title: "Add Money via " + method, amount, status: "pending", method, ip: clientIp(request) });
   try {
     await db.batch([
       db.prepare("INSERT INTO deposits (id, user_id, method, amount, provider_trx_id, receipt_url, status, method_id, kind, verification, created_at, ip) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)")
-        .bind(id, auth.uid, method, amount, trxId, body.receipt || null, body.methodId || null, body.kind || null, body.verification || null, nowISO(), clientIp(request)),
+        .bind(id, auth.uid, method, amount, trxId, receipt, body.methodId ? String(body.methodId).slice(0, 40) : null, ["binance", "crypto", "bank", "mfs"].includes(body.kind) ? body.kind : null, null, nowISO(), clientIp(request)),
       t.stmt,
     ]);
   } catch (e) {
@@ -903,7 +1003,8 @@ async function handleWithdraw(request, env, auth, body) {
   const db = env.DB;
   if (await featureOff(db, "withdrawals")) return json(request, { error: "Withdrawals are temporarily unavailable. Please try again later." }, 403);
   const { method, amount, destination, pin } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
+  if (amount < 50) return json(request, { error: "Minimum cash out amount is \u09F350." }, 400);
   const pinErr = await checkPin(db, auth.uid, pin);
   if (pinErr) return json(request, { error: pinErr }, 400);
   const suErr = await stepUpGate(db, auth.uid, amount);
@@ -914,10 +1015,13 @@ async function handleWithdraw(request, env, auth, body) {
   if (me.status === "frozen") return json(request, { error: "Your wallet is frozen. Contact support." }, 400);
   if (me.status === "suspended") return json(request, { error: "Your account is suspended. Contact support." }, 400);
   if (Number(me.level) < 2) return json(request, { error: "Cash out needs a Level 2 account. Reach 82.64 USDT in total deposits or refer 50 friends to unlock Level 2.", code: "level_required" }, 400);
+  const limitErr = await outflowLimitError(db, auth.uid, Number(me.level), amount);
+  if (limitErr) return json(request, { error: limitErr }, 400);
   const settings = await getSettings(db);
   const disc = await feeDiscount(db, Number(me.level));
-  const fee = Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100);
+  const fee = Math.max(1, Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100));
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const bals = await getBalances(db, wallet.id);
   if (amount > balOf(bals, "BDT")) return json(request, { error: "Insufficient available balance." }, 400);
   const id = pubId("WDR");
@@ -939,7 +1043,8 @@ async function handleDirectWithdraw(request, env, auth, body) {
   const db = env.DB;
   if (await featureOff(db, "withdrawals")) return json(request, { error: "Withdrawals are temporarily unavailable. Please try again later." }, 403);
   const { method, amount, destination } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
+  if (amount < 50) return json(request, { error: "Minimum payment amount is \u09F350." }, 400);
   const me = await getUserRow(db, auth.uid);
   if (!me) return json(request, { error: "Account not found." }, 404);
   if (Number(me.level) < 2) return json(request, { error: "Payment needs a Level 2 account. Reach 82.64 USDT in total deposits or refer 50 friends to unlock Level 2.", code: "level_required" }, 400);
@@ -948,10 +1053,13 @@ async function handleDirectWithdraw(request, env, auth, body) {
   const suErr = await stepUpGate(db, auth.uid, amount);
   if (suErr) return json(request, suErr, 403);
   if (await dupTx(db, auth.uid, "direct_withdraw", amount)) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
+  const limitErr = await outflowLimitError(db, auth.uid, Number(me.level), amount);
+  if (limitErr) return json(request, { error: limitErr }, 400);
   const settings = await getSettings(db);
   const disc = await feeDiscount(db, Number(me.level));
-  const fee = Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100);
+  const fee = Math.max(1, Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100));
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const bals = await getBalances(db, wallet.id);
   if (amount > balOf(bals, "BDT")) return json(request, { error: "Insufficient available balance." }, 400);
   const id = pubId("WDR");
@@ -972,9 +1080,20 @@ async function handleDirectWithdraw(request, env, auth, body) {
 async function handleTrade(request, env, auth, body, side) {
   const db = env.DB;
   if (auth.role !== "admin" && await featureOff(db, "trading")) return json(request, { error: "Trading is temporarily unavailable. Please try again later." }, 403);
-  const { symbol, priceUsd } = body;
-  if (!symbol || !(priceUsd > 0)) return json(request, { error: "Enter a valid amount." }, 400);
-  const target = body.forUserId && auth.role === "admin" ? body.forUserId : auth.uid;
+  const symbol = String(body.symbol || "").trim().toUpperCase();
+  if (!COIN_GECKO[symbol]) return json(request, { error: "This coin is not available for trading." }, 400);
+  // Price comes from the server's own market fetch, never from the client.
+  const prices = await serverPrices();
+  const priceUsd = symbol === "USDT" ? 1 : prices?.[symbol];
+  if (!(priceUsd > 0)) return json(request, { error: PRICE_ERR }, 503);
+  const forUser = body.forUserId && body.forUserId !== auth.uid ? String(body.forUserId) : null;
+  if (forUser && !scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const target = forUser || auth.uid;
+  if (forUser) {
+    const tu = await getUserRow(db, target);
+    if (!tu) return json(request, { error: "User not found." }, 404);
+    if (tu.status === "suspended" || tu.status === "frozen") return json(request, { error: "This account is " + tu.status + " — trading is blocked." }, 400);
+  }
   if (target === auth.uid) {
     // Duplicate guard, compared on the BDT value the trade will record.
     if (side === "buy" && !badAmount(body.amount)) {
@@ -999,7 +1118,10 @@ async function handleTrade(request, env, auth, body, side) {
   }
   if (r.error) return json(request, { error: r.error }, 400);
   try { await db.batch(r.stmts); } catch (e) { return json(request, { error: "Trade failed: " + String(e?.message || e) }, 500); }
-  if (target !== auth.uid) return json(request, { ok: true, overview: await loadOverview(db, true) });
+  if (target !== auth.uid) {
+    await auditLog(db, auth, "trade.for_user", target + " · " + side + " " + symbol + " @ " + priceUsd + " · " + (side === "buy" ? body.amount : body.coinAmount));
+    return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
+  }
   return json(request, { ok: true, state: await loadState(db, auth.uid) });
 }
 
@@ -1008,14 +1130,20 @@ async function handleSwap(request, env, auth, body) {
   if (await featureOff(db, "trading")) return json(request, { error: "Trading is temporarily unavailable. Please try again later." }, 403);
   const sgs = await statusGate(db, auth.uid);
   if (sgs) return json(request, { error: sgs }, 400);
-  const { fromSym, toSym, amountFrom, prices } = body;
+  const fromSym = String(body.fromSym || "").trim().toUpperCase();
+  const toSym = String(body.toSym || "").trim().toUpperCase();
+  const amountFrom = body.amountFrom;
   if (fromSym === toSym) return json(request, { error: "Choose two different assets." }, 400);
+  if ((fromSym !== "BDT" && !COIN_GECKO[fromSym]) || (toSym !== "BDT" && !COIN_GECKO[toSym])) return json(request, { error: "This pair is not available for swapping." }, 400);
   if (badAmount(amountFrom)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (fromSym === "BDT" && !wholeTaka(amountFrom)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   const settings = await getSettings(db);
   const rate = settings.bdtPerUsd;
+  const prices = await serverPrices();
   const priceOf = (sym) => sym === "BDT" ? 1 / rate : sym === "USDT" ? 1 : (prices?.[sym] ?? 0);
-  if (!priceOf(fromSym) || !priceOf(toSym)) return json(request, { error: "Live price unavailable for this pair." }, 400);
+  if (!priceOf(fromSym) || !priceOf(toSym)) return json(request, { error: PRICE_ERR }, 503);
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const bals = await getBalances(db, wallet.id);
   const avail = balOf(bals, "BDT");
   const heldFrom = balOf(bals, fromSym);
@@ -1046,12 +1174,20 @@ async function handleStake(request, env, auth, body) {
   const db = env.DB;
   const sgk = await statusGate(db, auth.uid);
   if (sgk) return json(request, { error: sgk }, 400);
-  const { amount, apy, termDays } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  const { amount } = body;
+  // Plans are fixed server-side (mirrors the app): APY/term from the
+  // client are never trusted.
+  const STAKE_PLANS = [{ days: 0, apy: 5 }, { days: 30, apy: 8 }, { days: 90, apy: 12 }, { days: 180, apy: 16 }];
+  const plan = STAKE_PLANS.find((x) => x.days === Number(body.termDays) && x.apy === Number(body.apy));
+  if (!plan) return json(request, { error: "Please choose one of the available staking plans." }, 400);
+  const apy = plan.apy, termDays = plan.days;
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   if (await recentDup(db, "SELECT start_at AS created_at FROM stakes WHERE user_id = ? AND amount = ? ORDER BY start_at DESC LIMIT 5", [auth.uid, amount])) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
   const settings = await getSettings(db);
   const rate = settings.bdtPerUsd;
+  if (amount < Math.round(rate)) return json(request, { error: "Minimum stake is 1.00 USDT." }, 400);
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const bals = await getBalances(db, wallet.id);
   const heldUsdt = balOf(bals, "USDT");
   const usdtPart = Math.min(heldUsdt, amount / rate);
@@ -1080,24 +1216,43 @@ async function unstakeCore(db, uid, stakeId, ignoreTerm, request) {
   }
   const days = Math.max(0, (Date.now() - startMs) / 86_400_000);
   const amount = Number(st.amount);
-  const interest = Math.round(amount * Number(st.apy) / 100 * days / 365);
+  // APY is clamped to the plan range as a belt-and-braces guard for any
+  // legacy rows created before server-side plans.
+  const apy = Math.min(Math.max(Number(st.apy) || 0, 0), 16);
+  const interest = Math.round(amount * apy / 100 * days / 365);
   const wallet = await getWallet(db, uid);
+  if (!wallet) return { error: "Wallet not found." };
   const t = txStmt(db, { userId: uid, category: "earn", title: "Earn unstaked + interest", amount: amount + interest, note: "Interest earned: " + interest + " BDT over " + days.toFixed(2) + " days", ip: clientIp(request) });
   const stmts = [
     adjStmt(db, wallet.id, "BDT", amount + interest, -amount),
-    db.prepare("UPDATE stakes SET status = 'closed' WHERE id = ?").bind(stakeId),
     t.stmt,
   ];
-  return { stmts };
+  return { stmts, amount, interest };
+}
+
+// Atomic unstake: the stake row is claimed with a guarded UPDATE first, so
+// parallel unstake calls can never both credit. If the credit batch fails,
+// the stake is reopened.
+async function execUnstake(db, uid, stakeId, ignoreTerm, request) {
+  const r = await unstakeCore(db, uid, stakeId, ignoreTerm, request);
+  if (r.error) return r;
+  const claim = await db.prepare("UPDATE stakes SET status = 'closed' WHERE id = ? AND user_id = ? AND status = 'active'").bind(stakeId, uid).run();
+  if (!claim?.meta?.changes) return { error: "Stake not found." };
+  try {
+    await db.batch(r.stmts);
+  } catch (e) {
+    await db.prepare("UPDATE stakes SET status = 'active' WHERE id = ?").bind(stakeId).run().catch(() => {});
+    return { error: "Unstake failed: " + String(e?.message || e) };
+  }
+  return { ok: true, amount: r.amount, interest: r.interest };
 }
 
 async function handleUnstake(request, env, auth, body) {
   const db = env.DB;
   const sgu = await statusGate(db, auth.uid);
   if (sgu) return json(request, { error: sgu }, 400);
-  const r = await unstakeCore(db, auth.uid, body.stakeId, false, request);
+  const r = await execUnstake(db, auth.uid, body.stakeId, false, request);
   if (r.error) return json(request, { error: r.error }, 400);
-  try { await db.batch(r.stmts); } catch (e) { return json(request, { error: "Unstake failed: " + String(e?.message || e) }, 500); }
   return json(request, { ok: true, state: await loadState(db, auth.uid) });
 }
 
@@ -1109,9 +1264,18 @@ async function handleLoanApply(request, env, auth, body) {
   const lvlRow = await db.prepare("SELECT level FROM users WHERE id = ?").bind(auth.uid).first();
   if (!lvlRow || Number(lvlRow.level) < 2) return json(request, { error: "Loans need a Level 2 account. Reach 82.64 USDT in total deposits or refer 50 friends to unlock Level 2.", code: "level_required" }, 400);
   const { amount, months, info } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   const settings = await getSettings(db);
   if (amount < settings.minLoan || amount > settings.maxLoan) return json(request, { error: "Loan amount must be between ৳" + settings.minLoan.toLocaleString() + " and ৳" + settings.maxLoan.toLocaleString() + "." }, 400);
+  // Per-level loan limit (admin override wins), enforced server-side.
+  const def = await levelDef(db, Number(lvlRow.level));
+  const overrides = await getSettingKey(db, "user_loan_limits", {});
+  const limit = overrides[auth.uid] != null ? Number(overrides[auth.uid]) : Number(def?.loanLimit ?? settings.loanLimit);
+  if (!(limit > 0)) return json(request, { error: "Loans are not available for your account level yet.", code: "level_required" }, 400);
+  const open = await db.prepare("SELECT status, principal FROM loans WHERE user_id = ? AND status IN ('pending', 'active')").bind(auth.uid).all();
+  if (open.results.some((l) => l.status === "pending")) return json(request, { error: "You already have a loan application under review. Please wait for its decision first." }, 400);
+  const outstanding = open.results.reduce((sum, l) => sum + Number(l.principal || 0), 0);
+  if (outstanding + amount > limit) return json(request, { error: "Your loan limit is BDT " + limit.toLocaleString("en-US") + (outstanding ? " and BDT " + outstanding.toLocaleString("en-US") + " is already in use" : "") + ". Please apply for a smaller amount." }, 400);
   if (!(months >= 1 && months <= 36)) return json(request, { error: "Choose a term between 1 and 36 months." }, 400);
   if (await recentDup(db, "SELECT created_at FROM loans WHERE user_id = ? AND principal = ? AND status != 'rejected' ORDER BY created_at DESC LIMIT 5", [auth.uid, amount])) return json(request, { error: DUP_ERR, code: "duplicate_recent" }, 400);
   const { emi, total } = emiCalc(amount, settings.loanRatePct, months);
@@ -1130,25 +1294,29 @@ async function handleLoanApply(request, env, auth, body) {
 async function handleLoanRepay(request, env, auth, body) {
   const db = env.DB;
   const { loanId, amount } = body;
-  if (badAmount(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   const loan = await db.prepare("SELECT * FROM loans WHERE id = ? AND user_id = ?").bind(loanId, auth.uid).first();
   if (!loan || loan.status !== "active") return json(request, { error: "Active loan not found." }, 404);
   const remaining = Number(loan.total_payable) - Number(loan.paid);
   if (amount > remaining) return json(request, { error: "Amount exceeds outstanding balance of ৳" + remaining.toLocaleString() + "." }, 400);
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const bals = await getBalances(db, wallet.id);
   if (amount > balOf(bals, "BDT")) return json(request, { error: "Insufficient balance." }, 400);
-  const newPaid = Number(loan.paid) + amount;
-  const done = newPaid >= Number(loan.total_payable);
+  // Atomic paid increment: parallel repayments cannot overpay or lose an
+  // update; the debit batch rolls the increment back if it fails.
+  const claim = await db.prepare("UPDATE loans SET paid = paid + ?, status = CASE WHEN paid + ? >= total_payable THEN 'repaid' ELSE status END WHERE id = ? AND user_id = ? AND status = 'active' AND paid + ? <= total_payable")
+    .bind(amount, amount, loanId, auth.uid, amount).run();
+  if (!claim?.meta?.changes) return json(request, { error: "This loan was just updated — please refresh and try again." }, 409);
   const t = txStmt(db, { userId: auth.uid, category: "loan_repayment", title: "Loan repayment", amount, ip: clientIp(request) });
   try {
     await db.batch([
       adjStmt(db, wallet.id, "BDT", -amount),
-      db.prepare("UPDATE loans SET paid = ?, status = ? WHERE id = ?").bind(newPaid, done ? "repaid" : "active", loanId),
       db.prepare("INSERT INTO loan_repayments (id, loan_id, amount) VALUES (?, ?, ?)").bind(crypto.randomUUID(), loanId, amount),
       t.stmt,
     ]);
   } catch (e) {
+    await db.prepare("UPDATE loans SET paid = paid - ?, status = 'active' WHERE id = ?").bind(amount, loanId).run().catch(() => {});
     return json(request, { error: "Repayment failed: " + String(e?.message || e) }, 500);
   }
   return json(request, { ok: true, state: await loadState(db, auth.uid) });
@@ -1160,9 +1328,11 @@ async function handleLoanFee(request, env, auth, body) {
   const loan = await db.prepare("SELECT * FROM loans WHERE id = ?").bind(loanId).first();
   if (!loan) return json(request, { error: "Loan not found." }, 404);
   if (action === "set") {
-    if (auth.role !== "admin") return json(request, { error: "Admin only." }, 403);
+    if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+    if (!wholeTaka(body.amount)) return json(request, { error: "Enter a valid fee amount in whole taka." }, 400);
     await db.prepare("UPDATE loans SET processing_fee = ?, fee_status = 'unpaid' WHERE id = ?").bind(body.amount, loanId).run();
-    return json(request, { ok: true, overview: await loadOverview(db, true) });
+    await auditLog(db, auth, "loan.fee_set", loanId + " · fee " + body.amount);
+    return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
   }
   if (action === "submit") {
     if (loan.user_id !== auth.uid) return json(request, { error: "Not your loan." }, 403);
@@ -1170,9 +1340,10 @@ async function handleLoanFee(request, env, auth, body) {
     return json(request, { ok: true, state: await loadState(db, auth.uid) });
   }
   if (action === "confirm") {
-    if (auth.role !== "admin") return json(request, { error: "Admin only." }, 403);
+    if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
     await db.prepare("UPDATE loans SET fee_status = 'paid' WHERE id = ?").bind(loanId).run();
-    return json(request, { ok: true, overview: await loadOverview(db, true) });
+    await auditLog(db, auth, "loan.fee_confirm", loanId);
+    return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
   }
   return json(request, { error: "Unknown fee action." }, 400);
 }
@@ -1193,6 +1364,7 @@ async function handleAppBonus(request, env, auth) {
   const settings = await getSettings(db);
   const amount = Math.round(2 * (Number(settings.bdtPerUsd) || 121));
   const wallet = await getWallet(db, auth.uid);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
   const t = txStmt(db, { userId: auth.uid, category: "earn", title: "App install bonus", amount, note: "app_bonus", ip: clientIp(request) });
   try {
     await db.batch([adjStmt(db, wallet.id, "BDT", amount), t.stmt]);
@@ -1205,55 +1377,121 @@ async function handleAppBonus(request, env, auth) {
   return json(request, { ok: true, credited: true, amount, state: await loadState(db, auth.uid) });
 }
 
+// Earn rewards are decided ENTIRELY server-side (audit fix 2026-12-21):
+// the client only says which activity it did. Amounts mirror the app's
+// earn config (src/lib/earn.ts). Every claim — including zero-prize
+// spin/scratch/quiz attempts — writes an earn transaction so the daily
+// caps are enforceable; the insert itself is guarded by the cap count so
+// parallel claims cannot exceed it.
+const EARN_TASKS_SERVER = {
+  first_deposit: { reward: 25, title: "Task reward: Make your first deposit" },
+  install_app: { reward: 15, title: "Task reward: Install the NovaWallet app" },
+  yt: { reward: 15, title: "Task reward: Subscribe on YouTube" },
+  tg: { reward: 10, title: "Task reward: Join Telegram community" },
+  fb: { reward: 10, title: "Task reward: Follow on Facebook" },
+  tutorial: { reward: 20, title: "Task reward: Watch the app tutorial" },
+  share: { reward: 12, title: "Task reward: Share NovaWallet" },
+  rate: { reward: 25, title: "Task reward: Rate us 5 stars" },
+};
+const CHECKIN_REWARDS_SERVER = [10, 15, 20, 25, 30, 40, 50];
+const WHEEL_PRIZES_SERVER = [5, 20, 2, 50, 10, 0, 15, 5];
+const SCRATCH_PRIZES_SERVER = [0, 5, 10, 5, 25, 5, 50, 10];
+const QUIZ_ANSWERS_SERVER = [0, 2, 1, 2, 1];
+const QUIZ_PER_CORRECT_SERVER = 4;
+
 async function handleEarnClaim(request, env, auth, body) {
   const db = env.DB;
   const sge = await statusGate(db, auth.uid, { moneyIn: true });
   if (sge) return json(request, { error: sge }, 400);
-  const { kind, amount, title } = body;
+  const kind = String(body.kind || "");
   const cap = EARN_CAPS[kind];
   if (!cap) return json(request, { error: "Unknown reward kind." }, 400);
-  if (kind === "task" && body.taskId) {
-    const VERIFIED_TASKS = { first_deposit: { reward: 25, title: "Task reward: Make your first deposit" }, install_app: { reward: 15, title: "Task reward: Install the NovaWallet app" } };
-    const vt = VERIFIED_TASKS[body.taskId];
-    if (vt) {
-      if (Number(amount) !== vt.reward || String(title || "") !== vt.title) return json(request, { error: "Invalid task claim." }, 400);
-      const dupT = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?").bind(auth.uid, vt.title).first();
-      if (Number(dupT?.c ?? 0) > 0) return json(request, { error: "Task already completed." }, 400);
-      if (body.taskId === "first_deposit") {
-        const dep = await db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(auth.uid).first();
-        if (!dep) return json(request, { error: "Make your first deposit first \u2014 this task unlocks once a deposit is approved." }, 400);
-      } else {
-        const uu = await db.prepare("SELECT app_bonus_at AS ab FROM users WHERE id = ?").bind(auth.uid).first();
-        if (!uu?.ab) return json(request, { error: "Install the app and claim your $2 bonus first." }, 400);
-      }
+  const b = dhakaDayBounds();
+  let amount = 0, title = "Earn reward";
+  const extra = {};
+  if (kind === "checkin") {
+    // Streak from claim history: consecutive Dhaka days ending yesterday.
+    const rows = await db.prepare("SELECT created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:checkin' ORDER BY created_at DESC LIMIT 14").bind(auth.uid).all();
+    const days = new Set(rows.results.map((r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10)));
+    if (days.has(b.day)) return json(request, { error: "Already claimed today — come back tomorrow." }, 400);
+    let streak = 1;
+    for (let i = 1; i <= 13; i++) {
+      if (days.has(dhakaDayBounds(-i).day)) streak++;
+      else break;
     }
-  }
-  if (badAmount(amount) || amount > cap.max) return json(request, { error: "Invalid reward amount." }, 400);
-  const dhakaDay = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
-  const dayStart = new Date(dhakaDay + "T00:00:00+06:00").toISOString();
-  const dayEnd = new Date(Date.parse(dayStart) + 86400e3).toISOString();
-  const cnt = await db.prepare(
-    "SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND note = ? AND created_at >= ? AND created_at < ?"
-  ).bind(auth.uid, "earn:" + kind, dayStart, dayEnd).first();
-  if (Number(cnt?.c ?? 0) >= cap.perDay) return json(request, { error: "Daily limit reached for this reward." }, 400);
-  if (kind === "ad") {
+    amount = CHECKIN_REWARDS_SERVER[(streak - 1) % CHECKIN_REWARDS_SERVER.length];
+    title = "Daily check-in reward (day " + streak + ")";
+    extra.streak = streak;
+  } else if (kind === "ad") {
     // One watch takes 10s, so two ad claims can never legitimately land
     // seconds apart — this stops a stuck/double-firing claim button (or an
     // old cached build) from draining several rewards for a single watch.
     const lastAd = await db.prepare("SELECT MAX(created_at) AS last FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:ad'").bind(auth.uid).first();
-    if (lastAd?.last && Date.now() - Date.parse(lastAd.last) < 8000) return json(request, { error: "Please watch the ad fully before claiming again." }, 400);
+    if (lastAd?.last && Date.now() - Date.parse(isoOf(lastAd.last)) < 8000) return json(request, { error: "Please watch the ad fully before claiming again." }, 400);
+    amount = 2 + Math.floor(Math.random() * 7);
+    title = "Watched ad reward";
+  } else if (kind === "spin") {
+    const index = Math.floor(Math.random() * WHEEL_PRIZES_SERVER.length);
+    amount = WHEEL_PRIZES_SERVER[index];
+    title = "Spin Wheel reward";
+    extra.index = index; extra.prize = amount;
+  } else if (kind === "scratch") {
+    amount = SCRATCH_PRIZES_SERVER[Math.floor(Math.random() * SCRATCH_PRIZES_SERVER.length)];
+    title = "Scratch card reward";
+    extra.prize = amount;
+  } else if (kind === "quiz") {
+    const answers = Array.isArray(body.answers) ? body.answers : null;
+    if (!answers || answers.length !== QUIZ_ANSWERS_SERVER.length) return json(request, { error: "Please answer all quiz questions." }, 400);
+    const correct = QUIZ_ANSWERS_SERVER.reduce((n, a, i) => n + (Number(answers[i]) === a ? 1 : 0), 0);
+    amount = correct * QUIZ_PER_CORRECT_SERVER;
+    title = "Daily quiz reward (" + correct + "/" + QUIZ_ANSWERS_SERVER.length + " correct)";
+    extra.correct = correct;
+  } else if (kind === "task") {
+    const task = EARN_TASKS_SERVER[String(body.taskId || "")];
+    if (!task) return json(request, { error: "Unknown task." }, 400);
+    const dupT = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?").bind(auth.uid, task.title).first();
+    if (Number(dupT?.c ?? 0) > 0) return json(request, { error: "Task already completed." }, 400);
+    if (body.taskId === "first_deposit") {
+      const dep = await db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(auth.uid).first();
+      if (!dep) return json(request, { error: "Make your first deposit first — this task unlocks once a deposit is approved." }, 400);
+    } else if (body.taskId === "install_app") {
+      const uu = await db.prepare("SELECT app_bonus_at AS ab FROM users WHERE id = ?").bind(auth.uid).first();
+      if (!uu?.ab) return json(request, { error: "Install the app and claim your $2 bonus first." }, 400);
+    }
+    amount = task.reward;
+    title = task.title;
   }
+  if (amount > cap.max) amount = cap.max;
   const wallet = await getWallet(db, auth.uid);
-  const safeTitle = String(title || "Earn reward").slice(0, 80);
-  const t = txStmt(db, { userId: auth.uid, category: "earn", title: safeTitle, amount, note: "earn:" + kind, ip: clientIp(request) });
-  try {
-    await db.batch([adjStmt(db, wallet.id, "BDT", amount), t.stmt]);
-  } catch (e) {
-    return json(request, { error: "Claim failed: " + String(e?.message || e) }, 500);
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
+  // Guarded claim insert: the row is written only if today's count for this
+  // kind is still under the cap — the check and the write are one atomic
+  // statement, so parallel claims cannot both slip through.
+  const pub = pubId("TXN");
+  const txId = crypto.randomUUID();
+  const ins = await db.prepare(
+    `INSERT INTO transactions (id, public_id, user_id, category, title, amount, fee, currency, status, note, counterparty, method, created_at, ip)
+     SELECT ?, ?, ?, 'earn', ?, ?, 0, 'BDT', 'completed', ?, NULL, NULL, ?, ?
+     WHERE (SELECT COUNT(*) FROM transactions WHERE user_id = ? AND category = 'earn' AND note = ? AND created_at >= ? AND created_at < ?) < ?
+       AND (? = '' OR NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?))`
+  ).bind(txId, pub, auth.uid, title, amount, "earn:" + kind, nowISO(), clientIp(request) || null,
+    auth.uid, "earn:" + kind, b.start, b.end, cap.perDay,
+    kind === "task" ? title : "", auth.uid, title).run();
+  if (!ins?.meta?.changes) return json(request, { error: kind === "task" ? "Task already completed." : "Daily limit reached for this reward." }, 400);
+  if (amount > 0) {
+    try {
+      await db.prepare(
+        `INSERT INTO wallet_balances (wallet_id, currency, available, locked) VALUES (?, 'BDT', ?, 0)
+         ON CONFLICT(wallet_id, currency) DO UPDATE SET available = available + ?`
+      ).bind(wallet.id, amount, amount).run();
+    } catch (e) {
+      await db.prepare("DELETE FROM transactions WHERE id = ?").bind(txId).run().catch(() => {});
+      return json(request, { error: "Claim failed: " + String(e?.message || e) }, 500);
+    }
   }
   // Lite state on purpose: the full state (content, tickets, notifications)
   // made the reward toast arrive seconds late on mobile connections.
-  return json(request, { ok: true, state: await loadState(db, auth.uid, true) });
+  return json(request, { ok: true, amount, ...extra, state: await loadState(db, auth.uid, true) });
 }
 
 // ---- Phase 3: content, tickets, levels, notifications, RBAC --------------------
@@ -1308,7 +1546,7 @@ async function loadContent(db) {
   };
 }
 
-async function loadTickets(db, uid, stampSide) {
+async function loadTickets(db, uid, stampSide, auth = null) {
   // WhatsApp-style delivery receipts: serving the thread list to one side
   // stamps that side's fetched_at (only when a newer message exists, so
   // the 10s hydration does not write every time). The other side then sees
@@ -1320,9 +1558,12 @@ async function loadTickets(db, uid, stampSide) {
       await db.prepare("UPDATE support_tickets SET admin_fetched_at = CURRENT_TIMESTAMP WHERE admin_fetched_at IS NULL OR admin_fetched_at < COALESCE(updated_at, created_at)").run();
     }
   } catch { /* fetched columns are best-effort */ }
-  const rows = uid
+  let rows = uid
     ? await db.prepare("SELECT * FROM support_tickets WHERE user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC").bind(uid).all()
     : await db.prepare("SELECT * FROM support_tickets ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 100").all();
+  if (!uid && auth && auth.scope !== "full") {
+    rows = { results: rows.results.filter((t) => ticketRouteAllowed(auth, t.route || routeForSubject(t.subject))) };
+  }
   const out = [];
   for (const t of rows.results) {
     const msgs = await db.prepare("SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC").bind(t.id).all();
@@ -1405,6 +1646,22 @@ async function auditLog(db, auth, action, detail) {
 function scopeAllowed(auth, scopes) {
   return auth.role === "admin" && (auth.scope === "full" || scopes.includes(auth.scope));
 }
+// The full admin overview (every user's money, KYC meta, IPs, logs) is
+// finance/full only (audit fix). Other scopes get no overview payload —
+// the client applies overview slices only when present.
+async function overviewFor(db, auth, lite = false) {
+  if (!scopeAllowed(auth, ["finance"])) return undefined;
+  return loadOverview(db, lite, auth);
+}
+// Ticket route scoping: finance tickets -> finance admins, support/general
+// -> support admins, security -> full admin only.
+function ticketRouteAllowed(auth, route) {
+  if (auth.role !== "admin") return false;
+  if (auth.scope === "full") return true;
+  if (route === "finance") return auth.scope === "finance";
+  if (route === "support" || route === "general" || !route) return auth.scope === "support";
+  return false;
+}
 
 // ---- Phase 3 handlers -----------------------------------------------------------
 
@@ -1460,9 +1717,9 @@ async function handleTicketRead(request, env, auth, body) {
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
   const asAdmin = auth.role === "admin" && body.asAdmin === true;
   if (asAdmin) {
-    if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
+    if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
     await db.prepare("UPDATE support_tickets SET admin_read_at = CURRENT_TIMESTAMP WHERE id = ?").bind(tk.id).run();
-    return json(request, { ok: true, overview: await loadOverview(db) });
+    return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
   }
   if (tk.user_id !== auth.uid) return json(request, { error: "Not your ticket." }, 403);
   await db.prepare("UPDATE support_tickets SET user_read_at = CURRENT_TIMESTAMP WHERE id = ?").bind(tk.id).run();
@@ -1495,7 +1752,7 @@ async function handlePushSubscribe(request, env, auth, body) {
   const p256dh = String(body.keys?.p256dh || "");
   const authKey = String(body.keys?.auth || "");
   if (!endpoint.startsWith("https://") || !p256dh || !authKey) return json(request, { error: "Invalid subscription." }, 400);
-  await db.prepare("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth")
+  await db.prepare("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth WHERE push_subscriptions.user_id = excluded.user_id")
     .bind(pubId("PSB"), auth.uid, endpoint.slice(0, 500), p256dh, authKey).run();
   return json(request, { ok: true });
 }
@@ -1597,7 +1854,7 @@ async function handleTicketReply(request, env, auth, body) {
   // the same person replies as the customer.
   const asAdmin = auth.role === "admin" && (tk.user_id !== auth.uid || body.asAdmin === true);
   if (!asAdmin && tk.user_id !== auth.uid) return json(request, { error: "Not your ticket." }, 403);
-  if (asAdmin && !scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
+  if (asAdmin && !ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   // Rating capture: on a resolved chat that asked for a rating, a 👍/👎
   // reply from the user is stored as the rating instead of an error.
   if (tk.status === "resolved") {
@@ -1620,7 +1877,11 @@ async function handleTicketReply(request, env, auth, body) {
   // Idempotent send: the client generates the message id and reuses it on
   // retries / double-fires, so the same message can never be stored twice.
   const cid = String(body.clientId || "");
-  const msgId = /^MSG-[A-Za-z0-9-]{4,40}$/.test(cid) ? cid : pubId("MSG");
+  let msgId = /^MSG-[A-Za-z0-9-]{4,40}$/.test(cid) ? cid : pubId("MSG");
+  if (msgId === cid) {
+    const clash = await db.prepare("SELECT ticket_id FROM ticket_messages WHERE id = ?").bind(cid).first();
+    if (clash && clash.ticket_id !== ticketId) msgId = pubId("MSG");
+  }
   const ins = await db.prepare("INSERT OR IGNORE INTO ticket_messages (id, ticket_id, sender, text) VALUES (?, ?, ?, ?)")
     .bind(msgId, ticketId, asAdmin ? "admin" : "user", text).run();
   const isDup = !ins.meta || ins.meta.changes === 0;
@@ -1669,7 +1930,7 @@ async function handleTicketReply(request, env, auth, body) {
   // Light payload: a chat reply returns just the ticket list, not the
   // whole state/overview — the heavy response made the send button spin
   // long after the message itself had already landed.
-  if (asAdmin) return json(request, { ok: true, tickets: await loadTickets(db, null) });
+  if (asAdmin) return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
   return json(request, { ok: true, tickets: await loadTickets(db, auth.uid) });
 }
 
@@ -1726,7 +1987,7 @@ async function handleAdminCannedSave(request, env, auth, body) {
     list.push({ id: pubId("CR"), title, text });
   }
   await setSettingKey(db, "canned_replies", list);
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, cannedReplies: list });
 }
 
 async function handleAdminCannedDelete(request, env, auth, body) {
@@ -1734,15 +1995,15 @@ async function handleAdminCannedDelete(request, env, auth, body) {
   if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const list = ((await getSettingKey(db, "canned_replies", null)) || DEFAULT_CANNED.slice()).filter((x) => x.id !== String(body.id || ""));
   await setSettingKey(db, "canned_replies", list);
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, cannedReplies: list });
 }
 
 async function handleTicketVerifyStart(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const ticketId = String(body.ticketId || "");
   const tk = await db.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
+  if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   if (tk.status === "resolved") return json(request, { error: "This chat is resolved and closed." }, 400);
   const code = String(100000 + Math.floor(Math.random() * 900000));
   await db.prepare("UPDATE support_tickets SET verify_code_hash = ?, verify_expires = ?, verify_attempts = 0, verify_status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
@@ -1751,31 +2012,32 @@ async function handleTicketVerifyStart(request, env, auth, body) {
     .bind(pubId("MSG"), ticketId, "🔐 For verify it's you: a 6-digit code was sent to the account email address. Please send that code here in this chat.").run();
   await sendUserEmail(env, db, tk.user_id, "security", "Support verification code — NovaWallet", "Verify it's you", ["Our support team asked to verify your identity during a support chat.", "Send this code in the chat — it expires in 10 minutes. Never share it anywhere else."], code);
   await auditLog(db, auth, "ticket.verify_start", ticketId + " · user " + tk.user_id);
-  return json(request, { ok: true, tickets: await loadTickets(db, null) });
+  return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
 }
 
 async function handleTicketVerifySet(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const ticketId = String(body.ticketId || "");
   const tk = await db.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
+  if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   const verified = !!body.verified;
   await db.prepare("UPDATE support_tickets SET verify_status = ?, verify_code_hash = NULL, verify_expires = NULL, verify_attempts = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
     .bind(verified ? "verified" : null, ticketId).run();
   await auditLog(db, auth, verified ? "ticket.verify_manual" : "ticket.unverify_manual", ticketId + " · user " + tk.user_id);
-  return json(request, { ok: true, tickets: await loadTickets(db, null) });
+  return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
 }
 
 async function handleTicketSendPin(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const ticketId = String(body.ticketId || "");
   const tk = await db.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
+  if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   if (tk.status === "resolved") return json(request, { error: "This chat is resolved and closed." }, 400);
   const u = await getUserRow(db, tk.user_id);
   if (!u || !u.pin_hash) return json(request, { error: "This account has no PIN on record." }, 400);
+  if (u.role === "admin") return json(request, { error: "PINs of admin accounts cannot be sent in chat." }, 403);
   // The PIN is 4 digits and the stored legacy hash is a fast FNV hash, so
   // the current PIN is recovered by trying the whole 0000-9999 space.
   let pin = null;
@@ -1784,26 +2046,28 @@ async function handleTicketSendPin(request, env, auth, body) {
     if (hashSecret(cand) === u.pin_hash) { pin = cand; break; }
   }
   if (!pin) return json(request, { error: "Could not recover this account's PIN." }, 400);
+  // Only a marker is stored — the plaintext PIN is never persisted. The
+  // one-time reveal recomputes it from the stored hash at view time.
   await db.prepare("INSERT INTO ticket_messages (id, ticket_id, sender, text) VALUES (?, ?, 'system', ?)")
-    .bind(pubId("MSG"), ticketId, "PINSECURE::" + pin).run();
+    .bind(pubId("MSG"), ticketId, "PINSECURE::v2").run();
   await db.prepare("UPDATE support_tickets SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(ticketId).run();
   await auditLog(db, auth, "ticket.send_pin", ticketId + " · user " + tk.user_id);
   await notifyServer(db, tk.user_id, "support", "Support sent your PIN", "The support team sent your transaction PIN in your support chat.", "/support");
-  return json(request, { ok: true, tickets: await loadTickets(db, null) });
+  return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
 }
 
 async function handleTicketDelete(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const ticketId = String(body.ticketId || "");
   const tk = await db.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
+  if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   await db.batch([
     db.prepare("DELETE FROM ticket_messages WHERE ticket_id = ?").bind(ticketId),
     db.prepare("DELETE FROM support_tickets WHERE id = ?").bind(ticketId),
   ]);
   await auditLog(db, auth, "ticket.delete", ticketId + " · " + tk.subject + " · user " + tk.user_id);
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
 }
 
 async function handleCardWishlistJoin(request, env, auth, body) {
@@ -1837,13 +2101,23 @@ async function handleTicketPinReveal(request, env, auth, body) {
   if (!msg || msg.sender !== "system" || typeof msg.text !== "string" || !msg.text.startsWith("PINSECURE::")) return json(request, { error: "PIN message not found." }, 404);
   // Atomic one-time claim: only the first reveal marks the row, and only
   // that caller receives the PIN. Every later attempt gets nothing.
-  const upd = await db.prepare("UPDATE ticket_messages SET revealed_at = CURRENT_TIMESTAMP WHERE id = ? AND revealed_at IS NULL").bind(messageId).run();
+  const upd = await db.prepare("UPDATE ticket_messages SET revealed_at = CURRENT_TIMESTAMP, text = 'PINSECURE::v2' WHERE id = ? AND revealed_at IS NULL").bind(messageId).run();
   if (!upd.meta || Number(upd.meta.changes || 0) === 0) return json(request, { error: "This PIN was already viewed \u2014 it can't be shown again." }, 409);
-  return json(request, { ok: true, pin: msg.text.slice("PINSECURE::".length) });
+  // Legacy rows stored the PIN itself; new rows store only the marker and
+  // the PIN is recomputed from the account's hash here, once.
+  let pin = msg.text.slice("PINSECURE::".length);
+  if (pin === "v2" || !/^\d{4}$/.test(pin)) {
+    const u = await getUserRow(db, tk.user_id);
+    pin = null;
+    if (u?.pin_hash) for (let i = 0; i <= 9999; i++) { const cand = String(i).padStart(4, "0"); if (hashSecret(cand) === u.pin_hash) { pin = cand; break; } }
+    if (!pin) return json(request, { error: "Could not recover this account's PIN." }, 400);
+  }
+  return json(request, { ok: true, pin });
 }
 
 async function handleAdminUserExtras(request, env, auth, targetUid) {
   const db = env.DB;
+  if (!scopeAllowed(auth, ["support", "finance"])) return json(request, { error: "scope_denied" }, 403);
   const u = await db.prepare("SELECT admin_notes, admin_tags FROM users WHERE id = ?").bind(targetUid).first();
   if (!u) return json(request, { error: "user_not_found" }, 404);
   const ses = await db.prepare("SELECT * FROM user_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 15").bind(targetUid).all();
@@ -1869,6 +2143,7 @@ async function handleAdminUserExtras(request, env, auth, targetUid) {
 
 async function handleAdminUserNotes(request, env, auth, body) {
   const db = env.DB;
+  if (!scopeAllowed(auth, ["support", "finance"])) return json(request, { error: "scope_denied" }, 403);
   const targetUid = String(body.userId || "");
   const notes = String(body.notes || "").slice(0, 2000);
   const tags = Array.isArray(body.tags) ? body.tags.map(x => String(x).slice(0, 24)).filter(Boolean).slice(0, 8).join(",") : "";
@@ -1950,6 +2225,7 @@ async function handleAdminDeleteUser(request, env, auth, body) {
 }
 async function handleAdminUserMessage(request, env, auth, body) {
   const db = env.DB;
+  if (!scopeAllowed(auth, ["support", "finance"])) return json(request, { error: "scope_denied" }, 403);
   const targetUid = String(body.userId || "");
   const title = String(body.title || "").trim().slice(0, 120);
   const text = String(body.body || "").trim().slice(0, 1000);
@@ -1964,9 +2240,14 @@ async function handleAdminUserMessage(request, env, auth, body) {
 
 async function handleAdminSessionRevoke(request, env, auth, body) {
   const db = env.DB;
+  if (!scopeAllowed(auth, ["support", "finance"])) return json(request, { error: "scope_denied" }, 403);
   const sid = String(body.sessionId || "");
   const row = await db.prepare("SELECT user_id FROM user_sessions WHERE id = ?").bind(sid).first();
   if (!row) return json(request, { error: "session_not_found" }, 404);
+  if (row.user_id !== auth.uid) {
+    const target = await getUserRow(db, row.user_id);
+    if (target?.role === "admin" && auth.scope !== "full") return json(request, { error: "Only the full admin can revoke another admin's session." }, 403);
+  }
   await db.prepare("UPDATE user_sessions SET revoked = 1 WHERE id = ?").bind(sid).run();
   await auditLog(db, auth, "user.session_revoke", row.user_id + " " + sid);
   return json(request, { ok: true });
@@ -1974,14 +2255,14 @@ async function handleAdminSessionRevoke(request, env, auth, body) {
 
 async function handleTicketResolve(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const ticketId = String(body.ticketId || "");
   const tk = await db.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
   if (!tk) return json(request, { error: "Ticket not found." }, 404);
+  if (!ticketRouteAllowed(auth, tk.route || routeForSubject(tk.subject))) return json(request, { error: "scope_denied" }, 403);
   await db.prepare("UPDATE support_tickets SET status = 'resolved', rating_asked = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(ticketId).run();
   await db.prepare("INSERT INTO ticket_messages (id, ticket_id, sender, text) VALUES (?, ?, 'system', '⭐ This chat was resolved. How was your support experience? Send 👍 or 👎 to rate it.')").bind(pubId("MSG"), ticketId).run();
   await notifyServer(db, tk.user_id, "support", "Support chat resolved", "Your support chat \"" + tk.subject + "\" was marked resolved and closed.", "/support");
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, tickets: await loadTickets(db, null, null, auth) });
 }
 
 async function handleLevelRequest(request, env, auth, body) {
@@ -2029,7 +2310,7 @@ async function handleAdminSetStatus(request, env, auth, body) {
     status === "frozen" ? "Your wallet has been frozen by an admin. You cannot send, withdraw or trade until it is unfrozen. Contact support if this is unexpected."
       : status === "suspended" ? "Your account has been suspended by an admin. All transactions are blocked. Contact support for help."
       : "Your account is active again. All features are available.", null);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminSetLevel(request, env, auth, body) {
@@ -2045,7 +2326,7 @@ async function handleAdminSetLevel(request, env, auth, body) {
   await auditLog(db, auth, "level.set", target + " → Level " + level);
   await notifyServer(db, target, "security", "Account level changed", "An admin set your account to Level " + level + ".", null);
   await sendUserEmail(env, db, target, "account", level > prevLevel ? "Your NovaWallet level was upgraded — you are now Level " + level + " 🎉" : "Your NovaWallet level was updated to Level " + level, level > prevLevel ? "Level upgraded" : "Level updated", ["Your account level was changed from Level " + prevLevel + " to Level " + level + " by our team.", level > prevLevel ? "Your new limits and benefits are active right away." : "If you have questions about this change, reply to this email or open a support chat."], "Level " + level);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminLevelDef(request, env, auth, body) {
@@ -2063,7 +2344,7 @@ async function handleAdminLevelDef(request, env, auth, body) {
     await db.prepare("UPDATE account_levels SET fee_discount_pct = ? WHERE level = ?").bind(def.feeDiscountPct, level).run();
   }
   await auditLog(db, auth, "level.update", "Level " + level + " definition updated");
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminLevelDecide(request, env, auth, body) {
@@ -2079,7 +2360,7 @@ async function handleAdminLevelDecide(request, env, auth, body) {
   await notifyServer(db, row.user_id, "security", ok ? "🎉 Level upgraded" : "Upgrade request rejected",
     ok ? "Your account is now Level " + row.to_level + ". Higher limits are active." : "Your upgrade request was not approved. Check the level requirements and try again.", null);
   await sendUserEmail(env, db, row.user_id, "account", ok ? "Your NovaWallet level was upgraded — you are now Level " + row.to_level + " 🎉" : "Your NovaWallet level upgrade request was not approved", ok ? "Level upgraded" : "Upgrade request update", [ok ? "Great news — your upgrade request was approved and your account is now Level " + row.to_level + ". Your higher limits and benefits are active right away." : "Your request to upgrade to Level " + row.to_level + " was not approved this time. Please check the level requirements in the app and try again when you meet them."], ok ? "Level " + row.to_level : undefined);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminNewsSave(request, env, auth, body) {
@@ -2099,7 +2380,7 @@ async function handleAdminNewsSave(request, env, auth, body) {
       .bind(pubId("NEWS"), ...fields.slice(0, 6), fields[6], auth.uid, fields[7]).run();
   }
   await auditLog(db, auth, "news.publish", title);
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminNewsDelete(request, env, auth, body) {
@@ -2107,14 +2388,14 @@ async function handleAdminNewsDelete(request, env, auth, body) {
   if (!scopeAllowed(auth, ["content"])) return json(request, { error: "scope_denied" }, 403);
   await db.prepare("DELETE FROM news WHERE id = ?").bind(String(body.id || "")).run();
   await auditLog(db, auth, "news.delete", String(body.id || ""));
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminBannerToggle(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["content"])) return json(request, { error: "scope_denied" }, 403);
   await db.prepare("UPDATE banners SET is_active = 1 - is_active WHERE id = ?").bind(String(body.id || "")).run();
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminBannerSave(request, env, auth, body) {
@@ -2134,7 +2415,7 @@ async function handleAdminBannerSave(request, env, auth, body) {
     await db.prepare("INSERT INTO banners (id, title, subtitle, gradient, is_active, sort_order) VALUES (?, ?, ?, ?, ?, ?)").bind(id, title, subtitle, gradient, active, Number(mx?.m || 0) + 1).run();
     await auditLog(db, auth, "banner.create", id + " · " + title);
   }
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminBannerDelete(request, env, auth, body) {
@@ -2142,7 +2423,7 @@ async function handleAdminBannerDelete(request, env, auth, body) {
   if (!scopeAllowed(auth, ["content"])) return json(request, { error: "scope_denied" }, 403);
   await db.prepare("DELETE FROM banners WHERE id = ?").bind(String(body.id || "")).run();
   await auditLog(db, auth, "banner.delete", String(body.id || ""));
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminBannerMove(request, env, auth, body) {
@@ -2152,14 +2433,14 @@ async function handleAdminBannerMove(request, env, auth, body) {
   const list = rows.results;
   const i = list.findIndex((b) => b.id === String(body.id || ""));
   const j = body.dir === "up" ? i - 1 : i + 1;
-  if (i < 0 || j < 0 || j >= list.length) return json(request, { ok: true, overview: await loadOverview(db) });
+  if (i < 0 || j < 0 || j >= list.length) return json(request, { ok: true, overview: await overviewFor(db, auth) });
   const a = list[i], b = list[j];
   await db.batch([
     db.prepare("UPDATE banners SET sort_order = ? WHERE id = ?").bind(b.sort_order, a.id),
     db.prepare("UPDATE banners SET sort_order = ? WHERE id = ?").bind(a.sort_order, b.id),
   ]);
   await auditLog(db, auth, "banner.move", a.id + (body.dir === "up" ? " moved up" : " moved down"));
-  return json(request, { ok: true, overview: await loadOverview(db) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminSettings(request, env, auth, body) {
@@ -2180,10 +2461,16 @@ async function handleAdminSettings(request, env, auth, body) {
   if (s.platformName != null) await setSettingKey(db, "platform", { name: String(s.platformName).slice(0, 40) });
   if (s.features != null) await setSettingKey(db, "features", { ...FEATURE_DEFAULTS, ...s.features });
   if (s.stepUpThresholdBdt != null) await setSettingKey(db, "security", { stepUpThresholdBdt: Math.max(0, Number(s.stepUpThresholdBdt) || 0) });
-  if (s.firstDepositBonusPct != null) await setSettingKey(db, "promo", { firstDepositBonusPct: Math.max(0, Math.min(200, Number(s.firstDepositBonusPct) || 0)) });
+  if (s.firstDepositBonusPct != null || s.firstDepositBonusCapUsdt != null) {
+    const curPromo = await getSettingKey(db, "promo", {});
+    await setSettingKey(db, "promo", {
+      firstDepositBonusPct: s.firstDepositBonusPct != null ? Math.max(0, Math.min(200, Number(s.firstDepositBonusPct) || 0)) : (curPromo.firstDepositBonusPct ?? 100),
+      firstDepositBonusCapUsdt: s.firstDepositBonusCapUsdt != null ? Math.max(0, Number(s.firstDepositBonusCapUsdt) || 0) : (curPromo.firstDepositBonusCapUsdt ?? 100),
+    });
+  }
   if (Array.isArray(s.payMethods)) await setSettingKey(db, "paymethods", s.payMethods);
   await auditLog(db, auth, "settings.update", Object.keys(s).join(","));
-  return json(request, { ok: true, overview: await loadOverview(db), state: await loadState(db, auth.uid) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth), state: await loadState(db, auth.uid) });
 }
 
 async function handleAdminBroadcast(request, env, auth, body) {
@@ -2197,7 +2484,7 @@ async function handleAdminBroadcast(request, env, auth, body) {
     .bind(pubId("NTF"), u.id, title, text));
   if (stmts.length) await db.batch(stmts);
   await auditLog(db, auth, "broadcast", title + " → " + users.results.length + " users");
-  return json(request, { ok: true, sent: users.results.length, overview: await loadOverview(db) });
+  return json(request, { ok: true, sent: users.results.length, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminSetScope(request, env, auth, body) {
@@ -2210,7 +2497,7 @@ async function handleAdminSetScope(request, env, auth, body) {
   if (!row || row.role !== "admin") return json(request, { error: "Target is not an admin." }, 400);
   await db.prepare("UPDATE users SET admin_scope = ? WHERE id = ?").bind(scope === "full" ? null : scope, target).run();
   await auditLog(db, auth, "admin.scope", target + " → " + scope);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminSetRole(request, env, auth, body) {
@@ -2224,7 +2511,7 @@ async function handleAdminSetRole(request, env, auth, body) {
   await db.prepare("UPDATE users SET role = ?, admin_scope = ? WHERE id = ?")
     .bind(role, role === "admin" ? (row.admin_scope || "support") : null, target).run();
   await auditLog(db, auth, "admin.role", target + " → " + role);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminBackup(request, env, auth) {
@@ -2576,15 +2863,27 @@ async function maybeReferralBonus(env, db, auth, userId) {
     const referrerBonus = Math.round(10 * settings.bdtPerUsd);
     const wallet = await getWallet(db, userId);
     if (!wallet) return;
+    // Guarded inserts make the bonus once-only even under parallel KYC
+    // decisions; credits are applied only for rows that actually landed.
     const stmts = [];
     const bt = txStmt(db, { userId, category: "referral", title: "Referral welcome bonus ($5)", amount: refereeBonus, note: "referral_bonus_referee" });
+    const insReferee = await db.prepare(
+      `INSERT INTO transactions (id, public_id, user_id, category, title, amount, fee, currency, status, note, counterparty, method, created_at, ip)
+       SELECT ?, ?, ?, 'referral', ?, ?, 0, 'BDT', 'completed', 'referral_bonus_referee', NULL, NULL, ?, NULL
+       WHERE NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND note = 'referral_bonus_referee')`
+    ).bind(bt.id, bt.pub, userId, "Referral welcome bonus ($5)", refereeBonus, nowISO(), userId).run();
+    if (!insReferee?.meta?.changes) return;
     stmts.push(adjStmt(db, wallet.id, "BDT", refereeBonus));
-    stmts.push(bt.stmt);
     const refWallet = await getWallet(db, u.referred_by);
     if (refWallet) {
-      const rt = txStmt(db, { userId: u.referred_by, category: "referral", title: "Referral bonus ($10)", amount: referrerBonus, note: "referral_bonus_referrer" });
-      stmts.push(adjStmt(db, refWallet.id, "BDT", referrerBonus));
-      stmts.push(rt.stmt);
+      const refNote = "referral_bonus_referrer:" + userId;
+      const rt = txStmt(db, { userId: u.referred_by, category: "referral", title: "Referral bonus ($10)", amount: referrerBonus, note: refNote });
+      const insReferrer = await db.prepare(
+        `INSERT INTO transactions (id, public_id, user_id, category, title, amount, fee, currency, status, note, counterparty, method, created_at, ip)
+         SELECT ?, ?, ?, 'referral', ?, ?, 0, 'BDT', 'completed', ?, NULL, NULL, ?, NULL
+         WHERE NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND note = ?)`
+      ).bind(rt.id, rt.pub, u.referred_by, "Referral bonus ($10)", referrerBonus, refNote, nowISO(), u.referred_by, refNote).run();
+      if (insReferrer?.meta?.changes) stmts.push(adjStmt(db, refWallet.id, "BDT", referrerBonus));
     }
     await db.batch(stmts);
     await auditLog(db, auth, "referral.bonus", userId + " · referee +" + refereeBonus + " · referrer " + u.referred_by + " +" + referrerBonus);
@@ -2599,6 +2898,7 @@ async function handleAdminKycDecide(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
   const target = String(body.userId || "");
+  if (target === auth.uid && auth.scope !== "full") return json(request, { error: "You cannot decide your own KYC — another admin must review it." }, 403);
   const row = await db.prepare("SELECT id FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(target).first();
   if (!row) {
     // Manual verification: verify a user who never submitted documents.
@@ -2615,7 +2915,7 @@ async function handleAdminKycDecide(request, env, auth, body) {
     await notifyServer(db, target, "security", "✅ Verified by NovaWallet", "Your identity was verified by the NovaWallet team. All limits and features are unlocked.", null);
   await sendUserEmail(env, db, target, "account", "Your NovaWallet identity is verified", "Identity verified", ["Your identity was verified by the NovaWallet team. All limits and features are now unlocked."]);
     await maybeReferralBonus(env, db, auth, target);
-    return json(request, { ok: true, overview: await loadOverview(db, true) });
+    return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
   }
   if (body.ok) {
     const sub = await db.prepare("SELECT doc_type, doc_number FROM kyc_submissions WHERE id = ?").bind(row.id).first();
@@ -2629,7 +2929,7 @@ async function handleAdminKycDecide(request, env, auth, body) {
   await notifyServer(db, target, "security", body.ok ? "✅ KYC verified" : "KYC not approved", body.ok ? "Your identity is verified. All limits and features are unlocked." : "Your KYC submission was not approved. Please check your documents and submit again.", null);
   await sendUserEmail(env, db, target, "account", body.ok ? "Your NovaWallet identity is verified" : "KYC not approved — action needed", body.ok ? "Identity verified" : "KYC not approved", [body.ok ? "Your identity verification is complete. All limits and features are now unlocked." : "Your KYC submission was not approved. Please check your documents and submit again from the app."]);
   if (body.ok) await maybeReferralBonus(env, db, auth, target);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 // ---- Admin endpoints ----------------------------------------------------------
@@ -2639,60 +2939,84 @@ async function handleDecideDeposit(request, env, auth, body) {
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
   const dep = await db.prepare("SELECT * FROM deposits WHERE id = ?").bind(body.id).first();
   if (!dep || dep.status !== "pending") return json(request, { error: "Deposit not pending." }, 400);
+  if (dep.user_id === auth.uid && auth.scope !== "full") return json(request, { error: "You cannot decide your own deposit — another admin must review it." }, 403);
   const ok = !!body.ok;
-  let bonusGranted = 0;
   const wallet = await getWallet(db, dep.user_id);
-  const stmts = [
-    db.prepare("UPDATE deposits SET status = ?, reviewed_by = ? WHERE id = ?").bind(ok ? "approved" : "rejected", auth.uid, dep.id),
-    db.prepare("UPDATE transactions SET status = ? WHERE user_id = ? AND category = 'add_money' AND status = 'pending' AND amount = ?")
-      .bind(ok ? "completed" : "rejected", dep.user_id, dep.amount),
-  ];
-  if (ok) {
-    stmts.push(adjStmt(db, wallet.id, "BDT", Number(dep.amount)));
-    // First-deposit bonus: the user's first APPROVED deposit is matched by
-    // the promo percentage (default 100% — deposit 100, receive 200 total).
-    // Counted before this batch flips the status, so only the genuinely
-    // first approved deposit earns it.
-    const promo = await getPromo(db);
-    if (promo.firstDepositBonusPct > 0) {
-      const prior = await db.prepare("SELECT COUNT(*) AS c FROM deposits WHERE user_id = ? AND status = 'approved'").bind(dep.user_id).first();
-      if (!prior || Number(prior.c) === 0) {
-        const bonus = Math.round(Number(dep.amount) * promo.firstDepositBonusPct / 100);
-        if (bonus > 0) {
-          const bt = txStmt(db, { userId: dep.user_id, category: "earn", title: "First deposit bonus (" + promo.firstDepositBonusPct + "% match)", amount: bonus, note: "Bonus on your first approved deposit.", ip: dep.ip || undefined });
-          stmts.push(adjStmt(db, wallet.id, "BDT", bonus));
-          stmts.push(bt.stmt);
-          bonusGranted = bonus;
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
+  // Atomic claim: only one decision (even in parallel) flips pending ->
+  // approved/rejected; the loser stops before any money moves. On batch
+  // failure the deposit returns to pending.
+  const claim = await db.prepare("UPDATE deposits SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'pending'")
+    .bind(ok ? "approved" : "rejected", auth.uid, dep.id).run();
+  if (!claim?.meta?.changes) return json(request, { error: "Deposit not pending." }, 400);
+  let bonusGranted = 0;
+  try {
+    // Flip exactly ONE matching pending tx (the oldest), never every
+    // same-amount pending deposit the user has.
+    const stmts = [
+      db.prepare("UPDATE transactions SET status = ? WHERE rowid = (SELECT rowid FROM transactions WHERE user_id = ? AND category = 'add_money' AND status = 'pending' AND amount = ? ORDER BY created_at ASC, rowid ASC LIMIT 1)")
+        .bind(ok ? "completed" : "rejected", dep.user_id, dep.amount),
+    ];
+    if (ok) {
+      stmts.push(adjStmt(db, wallet.id, "BDT", Number(dep.amount)));
+      // First-deposit bonus: matched percentage of the first APPROVED
+      // deposit, capped (promo.firstDepositBonusCapUsdt, default 100 USDT
+      // equivalent). The bonus tx insert is guarded by "no prior bonus"
+      // inside the statement, and the credit is applied only if the
+      // guarded insert landed — parallel first approvals cannot both pay.
+      const promo = await getPromo(db);
+      if (promo.firstDepositBonusPct > 0) {
+        const prior = await db.prepare("SELECT COUNT(*) AS c FROM deposits WHERE user_id = ? AND status = 'approved' AND id != ?").bind(dep.user_id, dep.id).first();
+        if (!prior || Number(prior.c) === 0) {
+          const settings0 = await getSettings(db);
+          let bonus = Math.round(Number(dep.amount) * promo.firstDepositBonusPct / 100);
+          if (promo.firstDepositBonusCapUsdt > 0) bonus = Math.min(bonus, Math.round(promo.firstDepositBonusCapUsdt * settings0.bdtPerUsd));
+          if (bonus > 0) {
+            const bt = txStmt(db, { userId: dep.user_id, category: "earn", title: "First deposit bonus (" + promo.firstDepositBonusPct + "% match)", amount: bonus, note: "first_deposit_bonus", ip: dep.ip || undefined });
+            const ins = await db.prepare(
+              `INSERT INTO transactions (id, public_id, user_id, category, title, amount, fee, currency, status, note, counterparty, method, created_at, ip)
+               SELECT ?, ?, ?, 'earn', ?, ?, 0, 'BDT', 'completed', 'first_deposit_bonus', NULL, NULL, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND note = 'first_deposit_bonus')`
+            ).bind(bt.id, bt.pub, dep.user_id, "First deposit bonus (" + promo.firstDepositBonusPct + "% match)", bonus, nowISO(), dep.ip || null, dep.user_id).run();
+            if (ins?.meta?.changes) {
+              stmts.push(adjStmt(db, wallet.id, "BDT", bonus));
+              bonusGranted = bonus;
+            }
+          }
+        }
+      }
+      // Referral commission on approved deposits (10% of the referral
+      // percentage of the deposit amount, rounded).
+      const depUser = await getUserRow(db, dep.user_id);
+      if (depUser?.referred_by) {
+        const settings = await getSettings(db);
+        const commission = Math.round(Number(dep.amount) * settings.referralPct / 100 * 0.1);
+        const refWallet = await getWallet(db, depUser.referred_by);
+        if (commission > 0 && refWallet) {
+          const rt = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral commission", amount: commission });
+          stmts.push(adjStmt(db, refWallet.id, "BDT", commission));
+          stmts.push(rt.stmt);
+          const refRow = await db.prepare("SELECT id FROM referrals WHERE referred_id = ?").bind(dep.user_id).first();
+          if (refRow) {
+            stmts.push(db.prepare("INSERT INTO referral_commissions (id, referral_id, amount, source_transaction) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), refRow.id, commission, rt.pub));
+          }
         }
       }
     }
-    // Referral commission on approved deposits (mirrors the app: 10% of the
-    // referral percentage of the deposit amount, rounded).
-    const depUser = await getUserRow(db, dep.user_id);
-    if (depUser?.referred_by) {
-      const settings = await getSettings(db);
-      const commission = Math.round(Number(dep.amount) * settings.referralPct / 100 * 0.1);
-      const refWallet = await getWallet(db, depUser.referred_by);
-      if (commission > 0 && refWallet) {
-        const rt = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral commission", amount: commission });
-        stmts.push(adjStmt(db, refWallet.id, "BDT", commission));
-        stmts.push(rt.stmt);
-        const refRow = await db.prepare("SELECT id FROM referrals WHERE referred_id = ?").bind(dep.user_id).first();
-        if (refRow) {
-          stmts.push(db.prepare("INSERT INTO referral_commissions (id, referral_id, amount, source_transaction) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), refRow.id, commission, rt.pub));
-        }
-      }
-    }
+    await db.batch(stmts);
+  } catch (e) {
+    await db.prepare("UPDATE deposits SET status = 'pending', reviewed_by = NULL WHERE id = ?").bind(dep.id).run().catch(() => {});
+    if (bonusGranted > 0) await db.prepare("DELETE FROM transactions WHERE user_id = ? AND note = 'first_deposit_bonus'").bind(dep.user_id).run().catch(() => {});
+    return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500);
   }
-  try { await db.batch(stmts); } catch (e) { return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500); }
+  await auditLog(db, auth, ok ? "deposit.approve" : "deposit.reject", dep.id + " · user " + dep.user_id + " · " + dep.amount + (bonusGranted > 0 ? " · bonus +" + bonusGranted : ""));
   if (ok) {
     const tot = await db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM deposits WHERE user_id = ? AND status = 'approved'").bind(dep.user_id).first();
     if (Number(tot?.t || 0) >= 10000) await maybeAutoLevel2(db, env, dep.user_id, "deposit");
   }
-  if (bonusGranted > 0) await auditLog(db, auth, "deposit.bonus", dep.id + " · first deposit · bonus +" + bonusGranted);
-  await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + dep.amount + " was approved and credited." + (bonusGranted > 0 ? " 🎁 First-deposit bonus: +" + bonusGranted + " credited — you received double!" : "") : "Your deposit of " + dep.amount + " was rejected. Please check the details and try again.", null);
+  await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + dep.amount + " was approved and credited." + (bonusGranted > 0 ? " \u{1F381} First-deposit bonus: +" + bonusGranted + " credited!" : "") : "Your deposit of " + dep.amount + " was rejected. Please check the details and try again.", null);
   await sendUserEmail(env, db, dep.user_id, "tx", ok ? "Deposit approved — " + fmtTk(dep.amount) + " credited" : "Deposit not approved", ok ? "Deposit approved" : "Deposit not approved", [ok ? "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " has been approved and credited to your wallet." + (bonusGranted > 0 ? " You also received a first-deposit bonus of " + fmtTk(bonusGranted) + "." : "") : "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " was not approved, so nothing was credited. Please check the details and try again, or contact support."], ok ? fmtTk(Number(dep.amount) + bonusGranted) + " credited" : undefined);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleDecideWithdraw(request, env, auth, body) {
@@ -2700,17 +3024,27 @@ async function handleDecideWithdraw(request, env, auth, body) {
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
   const wd = await db.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(body.id).first();
   if (!wd || wd.status !== "pending") return json(request, { error: "Withdrawal not pending." }, 400);
+  if (wd.user_id === auth.uid && auth.scope !== "full") return json(request, { error: "You cannot decide your own cash out — another admin must review it." }, 403);
   const ok = !!body.ok;
   const wallet = await getWallet(db, wd.user_id);
-  const stmts = [
-    adjStmt(db, wallet.id, "BDT", ok ? 0 : Number(wd.amount), -Number(wd.amount)),
-    db.prepare("UPDATE withdrawals SET status = ?, reviewed_by = ? WHERE id = ?").bind(ok ? "completed" : "rejected", auth.uid, wd.id),
-    db.prepare("UPDATE transactions SET status = ? WHERE user_id = ? AND category = 'cash_out' AND status = 'pending' AND amount = ?").bind(ok ? "completed" : "rejected", wd.user_id, wd.amount),
-  ];
-  try { await db.batch(stmts); } catch (e) { return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500); }
+  if (!wallet) return json(request, { error: "Wallet not found." }, 404);
+  const claim = await db.prepare("UPDATE withdrawals SET status = ?, reviewed_by = ? WHERE id = ? AND status = 'pending'")
+    .bind(ok ? "completed" : "rejected", auth.uid, wd.id).run();
+  if (!claim?.meta?.changes) return json(request, { error: "Withdrawal not pending." }, 400);
+  try {
+    await db.batch([
+      adjStmt(db, wallet.id, "BDT", ok ? 0 : Number(wd.amount), -Number(wd.amount)),
+      db.prepare("UPDATE transactions SET status = ? WHERE rowid = (SELECT rowid FROM transactions WHERE user_id = ? AND category = 'cash_out' AND status = 'pending' AND amount = ? ORDER BY created_at ASC, rowid ASC LIMIT 1)")
+        .bind(ok ? "completed" : "rejected", wd.user_id, wd.amount),
+    ]);
+  } catch (e) {
+    await db.prepare("UPDATE withdrawals SET status = 'pending', reviewed_by = NULL WHERE id = ?").bind(wd.id).run().catch(() => {});
+    return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500);
+  }
+  await auditLog(db, auth, ok ? "withdraw.approve" : "withdraw.reject", wd.id + " · user " + wd.user_id + " · " + wd.amount);
   await notifyServer(db, wd.user_id, "withdraw", ok ? "Cash out completed" : "Cash out rejected", ok ? "Your cash out of " + wd.amount + " has been sent." : "Your cash out of " + wd.amount + " was rejected and the amount returned to your balance.", null);
   await sendUserEmail(env, db, wd.user_id, "tx", ok ? "Cash out completed — " + fmtTk(wd.amount) : "Cash out not approved", ok ? "Cash out completed" : "Cash out not approved", [ok ? "Your cash out of " + fmtTk(wd.amount) + " to " + wd.destination + " has been completed." : "Your cash out of " + fmtTk(wd.amount) + " was not approved. The full amount has been returned to your wallet balance."]);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleDecideLoan(request, env, auth, body) {
@@ -2718,25 +3052,33 @@ async function handleDecideLoan(request, env, auth, body) {
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
   const loan = await db.prepare("SELECT * FROM loans WHERE id = ?").bind(body.id).first();
   if (!loan || loan.status !== "pending") return json(request, { error: "Loan not pending." }, 400);
+  if (loan.user_id === auth.uid && auth.scope !== "full") return json(request, { error: "You cannot decide your own loan — another admin must review it." }, 403);
   const ok = !!body.ok;
-  const stmts = [db.prepare("UPDATE loans SET status = ? WHERE id = ?").bind(ok ? "active" : "rejected", loan.id)];
-  if (ok) {
-    const wallet = await getWallet(db, loan.user_id);
-    const t = txStmt(db, { userId: loan.user_id, category: "loan_disbursement", title: "Loan disbursed", amount: Number(loan.principal), ip: loan.ip || undefined });
-    stmts.push(adjStmt(db, wallet.id, "BDT", Number(loan.principal)));
-    stmts.push(t.stmt);
+  const claim = await db.prepare("UPDATE loans SET status = ? WHERE id = ? AND status = 'pending'")
+    .bind(ok ? "active" : "rejected", loan.id).run();
+  if (!claim?.meta?.changes) return json(request, { error: "Loan not pending." }, 400);
+  try {
+    if (ok) {
+      const wallet = await getWallet(db, loan.user_id);
+      if (!wallet) throw new Error("Wallet not found.");
+      const t = txStmt(db, { userId: loan.user_id, category: "loan_disbursement", title: "Loan disbursed", amount: Number(loan.principal), ip: loan.ip || undefined });
+      await db.batch([adjStmt(db, wallet.id, "BDT", Number(loan.principal)), t.stmt]);
+    }
+  } catch (e) {
+    await db.prepare("UPDATE loans SET status = 'pending' WHERE id = ?").bind(loan.id).run().catch(() => {});
+    return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500);
   }
-  try { await db.batch(stmts); } catch (e) { return json(request, { error: "Decision failed: " + String(e?.message || e) }, 500); }
+  await auditLog(db, auth, ok ? "loan.approve" : "loan.reject", loan.id + " · user " + loan.user_id + " · " + loan.principal);
   await notifyServer(db, loan.user_id, "loan", ok ? "Loan approved" : "Loan rejected", ok ? "Your loan of " + loan.principal + " was approved and credited to your wallet." : "Your loan application of " + loan.principal + " was not approved.", null);
   await sendUserEmail(env, db, loan.user_id, "tx", ok ? "Loan approved — " + fmtTk(loan.principal) + " disbursed" : "Loan application not approved", ok ? "Loan approved" : "Loan application update", [ok ? "Your loan of " + fmtTk(loan.principal) + " has been approved and credited to your wallet. Your monthly payment is " + fmtTk(loan.emi) + " over " + loan.months + " months." : "Your loan application of " + fmtTk(loan.principal) + " was not approved this time. You can apply again from the app."]);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminAdjust(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
   const { userId, amount, title, note } = body;
-  if (!userId || !amount || !isFinite(amount)) return json(request, { error: "Enter a valid amount." }, 400);
+  if (!userId || !amount || !Number.isInteger(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   if (!title) return json(request, { error: "A title is required." }, 400);
   const wallet = await getWallet(db, userId);
   if (!wallet) return json(request, { error: "Wallet not found." }, 404);
@@ -2748,7 +3090,8 @@ async function handleAdminAdjust(request, env, auth, body) {
   } catch (e) {
     return json(request, { error: "Adjustment failed: " + String(e?.message || e) }, 500);
   }
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  await auditLog(db, auth, "balance.adjust", userId + " · " + (amount > 0 ? "+" : "") + amount + " · " + String(title).slice(0, 80));
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 // ---- Transaction hold / unhold / cancel (admin ecosystem) -------------------
@@ -2807,7 +3150,7 @@ async function handleAdminTxHold(request, env, auth, body) {
   await auditLog(db, auth, "tx.hold", tx.public_id + " · " + tx.title + " · " + amt + " " + tx.currency + (pair ? " · funds held at recipient · pair " + pair.public_id : ""));
   await notifyServer(db, target.user_id, "tx", "\u{1F512} Transaction held", "Your transaction \"" + target.title + "\" (" + target.public_id + ") has been placed on hold. The amount is locked and cannot be spent until it is released.", "/transactions?tx=" + target.public_id);
   if (pair && tx.user_id !== target.user_id) await notifyServer(db, tx.user_id, "tx", "\u{1F512} Transfer held", "The transfer \"" + tx.title + "\" (" + tx.public_id + ") has been placed on hold — the amount is locked in the recipient's account until it is released.", "/transactions?tx=" + tx.public_id);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminTxUnhold(request, env, auth, body) {
@@ -2835,7 +3178,7 @@ async function handleAdminTxUnhold(request, env, auth, body) {
   await auditLog(db, auth, "tx.unhold", tx.public_id + " · " + tx.title + " · " + amt + " " + tx.currency + (pair ? " · pair " + pair.public_id : ""));
   await notifyServer(db, fundsTx.user_id, "tx", "\u{1F513} Hold released", "The hold on your transaction \"" + fundsTx.title + "\" (" + fundsTx.public_id + ") has been released. The amount is available again.", "/transactions?tx=" + fundsTx.public_id);
   if (pair && tx.user_id !== fundsTx.user_id) await notifyServer(db, tx.user_id, "tx", "\u{1F513} Hold released", "The hold on the transfer \"" + tx.title + "\" (" + tx.public_id + ") has been released.", "/transactions?tx=" + tx.public_id);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminTxCancel(request, env, auth, body) {
@@ -2903,16 +3246,16 @@ async function handleAdminTxCancel(request, env, auth, body) {
   await auditLog(db, auth, "tx.cancel", tx.public_id + " · " + tx.title + " · " + amt + " " + tx.currency + (pair ? " · pair " + pair.public_id : ""));
   await notifyServer(db, tx.user_id, "tx", "\u21A9\uFE0F Transaction cancelled", "Your transaction \"" + tx.title + "\" (" + tx.public_id + ") was cancelled by the NovaWallet team and its amount has been reversed.", "/transactions?tx=" + tx.public_id);
   if (pair) await notifyServer(db, pair.user_id, "tx", "\u21A9\uFE0F Transaction cancelled", "A transaction involving you (" + pair.public_id + ") was cancelled by the NovaWallet team and its amount has been reversed.", "/transactions?tx=" + pair.public_id);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminReleaseStake(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
-  const r = await unstakeCore(db, body.userId, body.stakeId, true, request);
+  const r = await execUnstake(db, body.userId, body.stakeId, true, request);
   if (r.error) return json(request, { error: r.error }, 400);
-  try { await db.batch(r.stmts); } catch (e) { return json(request, { error: "Release failed: " + String(e?.message || e) }, 500); }
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  await auditLog(db, auth, "stake.release", body.userId + " · " + body.stakeId + " · principal " + r.amount + " + interest " + r.interest);
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminClearLocked(request, env, auth, body) {
@@ -2929,7 +3272,7 @@ async function handleAdminClearLocked(request, env, auth, body) {
   let interestTotal = 0, principalTotal = 0;
   for (const s of stk.results) {
     const days = Math.max(0, (Date.now() - new Date(s.start_at).getTime()) / 86_400_000);
-    interestTotal += Math.round(Number(s.amount) * Number(s.apy) / 100 * days / 365);
+    interestTotal += Math.round(Number(s.amount) * Math.min(Math.max(Number(s.apy) || 0, 0), 16) / 100 * days / 365);
     principalTotal += Number(s.amount);
     stmts.push(db.prepare("UPDATE stakes SET status = 'closed' WHERE id = ?").bind(s.id));
   }
@@ -2958,7 +3301,8 @@ async function handleAdminClearLocked(request, env, auth, body) {
     stmts.push(adjStmt(db, wallet.id, "BDT", locked + interestTotal, -locked));
   }
   try { await db.batch(stmts); } catch (e) { return json(request, { error: "Clear locked failed: " + String(e?.message || e) }, 500); }
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  await auditLog(db, auth, "wallet.clear_locked", uid + " · locked " + locked + " + interest " + interestTotal);
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 // ---- Router -------------------------------------------------------------------
@@ -3335,13 +3679,65 @@ async function handleAdminResetPin(request, env, auth, body) {
   if (!/^\d{4}$/.test(pin)) return json(request, { error: "PIN must be exactly 4 digits." }, 400);
   const user = await getUserRow(db, target);
   if (!user) return json(request, { error: "User not found." }, 404);
+  if (target === auth.uid) return json(request, { error: "Use Profile to change your own PIN." }, 400);
+  if (user.role === "admin" && auth.scope !== "full") return json(request, { error: "Only the full admin can reset another admin's PIN." }, 403);
   const fnv = hashSecret(pin);
   await db.prepare("UPDATE users SET pin_hash = ?, pin_hash_v2 = ?, pin_fail_count = 0, pin_locked_until = NULL WHERE id = ?")
     .bind(fnv, await pbkdf2Hash(fnv), target).run();
   await auditLog(db, auth, "user.pin_reset", (user.username || target) + " — transaction PIN reset by admin");
   await notifyServer(db, target, "security", "Transaction PIN reset", "An admin has reset your transaction PIN. Use the new PIN you received from our support team for your next transaction. If you did not request this, contact support immediately.", null);
   await sendUserEmail(env, db, target, "security", "Your NovaWallet transaction PIN was reset", "Transaction PIN reset", ["Your transaction PIN was reset by the NovaWallet team — for example, because you asked support for help after forgetting it.", "Use the new PIN you received from our support team for your next transaction.", "If you did not request this, contact support immediately at support@novawallet.pp.ua."]);
-  return json(request, { ok: true, overview: await loadOverview(db, true) });
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
+}
+
+// Server-side PIN verification for in-app PIN gates (the PIN hash is no
+// longer sent to the client). Lockout lives in checkPin.
+async function handlePinVerify(request, env, auth, body) {
+  const err = await checkPin(env.DB, auth.uid, body.pin);
+  if (err) return json(request, { error: err }, 400);
+  return json(request, { ok: true });
+}
+
+// Exact-match recipient lookup (username / email / Nova address) so the
+// directory no longer needs to expose every user's email.
+async function handleLookup(request, env, auth) {
+  const db = env.DB;
+  const q = (new URL(request.url).searchParams.get("q") || "").trim().toLowerCase();
+  if (!q || q.length > 80) return json(request, { ok: true, user: null });
+  const row = await db.prepare(
+    `SELECT u.id, u.username, u.level, u.status, u.nova_address, p.full_name, p.avatar_url,
+       (SELECT status FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_status
+     FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id
+     WHERE lower(u.username) = ? OR lower(u.email) = ? OR lower(u.nova_address) = ? LIMIT 1`
+  ).bind(q, q, q).first();
+  if (!row || row.id === auth.uid) return json(request, { ok: true, user: null });
+  return json(request, { ok: true, user: {
+    id: row.id, username: row.username, name: row.full_name || "",
+    ...(row.avatar_url ? { photo: row.avatar_url } : {}),
+    level: Number(row.level), status: row.status, kyc: row.kyc_status || "unverified",
+    novaAddress: row.nova_address || "",
+  } });
+}
+
+// Admin personal loan limit: persisted in platform_settings
+// (user_loan_limits map) and enforced in handleLoanApply.
+async function handleAdminUserLoanLimit(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const target = String(body.userId || "");
+  const u = await getUserRow(db, target);
+  if (!u) return json(request, { error: "User not found." }, 404);
+  const limits = await getSettingKey(db, "user_loan_limits", {});
+  if (body.limit == null) {
+    delete limits[target];
+  } else {
+    const limit = Math.round(Number(body.limit));
+    if (!isFinite(limit) || limit < 0) return json(request, { error: "Enter a valid loan limit." }, 400);
+    limits[target] = limit;
+  }
+  await setSettingKey(db, "user_loan_limits", limits);
+  await auditLog(db, auth, "user.loan_limit", target + " · " + (body.limit == null ? "cleared" : body.limit));
+  return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
 async function handleAdminTestEmail(request, env, auth) {
@@ -3405,8 +3801,9 @@ async function handlePasswordResetByPin(request, env, body) {
   const pin = String(body.pin || "");
   const newPassword = String(body.newPassword || "");
   if (newPassword.length < 6) return json(request, { error: "Password must be at least 6 characters." }, 400);
-  const user = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+  const user = await db.prepare("SELECT id, role FROM users WHERE email = ?").bind(email).first();
   if (!user) return json(request, { error: "account_not_on_server" }, 404);
+  if (user.role === "admin") return json(request, { error: "Admin accounts must reset their password with the email code." }, 403);
   const pinErr = await checkPin(db, user.id, pin);
   if (pinErr) return json(request, { error: pinErr }, 400);
   if (!env.FIREBASE_SA) return json(request, { error: "not_configured" }, 503);
@@ -3574,6 +3971,8 @@ export default {
     // carry neither), so admin checks read it fresh per request.
     const meRow = await getUserRow(env.DB, auth.uid);
     if (meRow) { auth.role = meRow.role; auth.status = meRow.status; auth.scope = meRow.admin_scope || (meRow.role === "admin" ? "full" : null); }
+    // A suspended/frozen admin keeps no admin powers until reactivated.
+    if (auth.role === "admin" && (auth.status === "suspended" || auth.status === "frozen")) { auth.role = "user"; auth.scope = null; }
     try { await supportSweep(env.DB, env); } catch { /* the sweep must never break a request */ }
 
     const bodyOf = async () => { try { return await request.json(); } catch { return {}; } };
@@ -3595,8 +3994,11 @@ export default {
         return json(request, { ok: true, users: await loadDirectory(env.DB, auth.role === "admin") });
       }
       if (path === "/v1/admin/overview" && request.method === "GET") {
-        if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403);
-        return json(request, { ok: true, overview: await loadOverview(env.DB) });
+        if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+        return json(request, { ok: true, overview: await loadOverview(env.DB, false, auth) });
+      }
+      if (path === "/v1/lookup" && request.method === "GET") {
+        return await handleLookup(request, env, auth);
       }
       if (path === "/v1/admin/canned" && request.method === "GET") {
         if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
@@ -3608,7 +4010,7 @@ export default {
         return await handleAdminUserExtras(request, env, auth, q);
       }
       if (path.startsWith("/v1/admin/kyc/") && request.method === "GET") {
-        if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403);
+        if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminKycGet(request, env, auth, decodeURIComponent(path.slice("/v1/admin/kyc/".length)));
       }
       if (path === "/v1/admin/backup" && request.method === "GET") {
@@ -3640,6 +4042,7 @@ export default {
           case "/v1/notifications/read": return await handleNotificationsRead(request, env, auth, body);
           case "/v1/tickets/read": return await handleTicketRead(request, env, auth, body);
           case "/v1/stepup": return await handleStepUp(request, env, auth, body);
+          case "/v1/pin/verify": return await handlePinVerify(request, env, auth, body);
           case "/v1/push/subscribe": return await handlePushSubscribe(request, env, auth, body);
           case "/v1/push/unsubscribe": return await handlePushUnsubscribe(request, env, auth, body);
           case "/v1/sessions/revoke": return await handleSessionRevoke(request, env, auth, body);
@@ -3671,6 +4074,7 @@ export default {
           switch (path) {
             case "/v1/admin/test-email": return await handleAdminTestEmail(request, env, auth);
             case "/v1/admin/reset-pin": return await handleAdminResetPin(request, env, auth, body);
+            case "/v1/admin/user-loan-limit": return await handleAdminUserLoanLimit(request, env, auth, body);
             case "/v1/admin/decide-deposit": return await handleDecideDeposit(request, env, auth, body);
             case "/v1/admin/decide-withdraw": return await handleDecideWithdraw(request, env, auth, body);
             case "/v1/admin/decide-loan": return await handleDecideLoan(request, env, auth, body);

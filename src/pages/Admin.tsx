@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2, Eye } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost, errCode } from '../lib/api'
@@ -13,6 +13,27 @@ const CRYPTO_COINS = ['USDT', 'USDC', 'DAI', 'BUSD', 'BTC', 'ETH', 'BNB', 'TRX',
 import type { AutoChecks, PayMethod } from '../lib/types'
 
 import { TABS, SCOPE_TABS, AdminMenuNav } from '../components/AdminShell'
+
+/** Per-user feature blocks (server keys in extras.featureBlocks /
+    overview blockedFeatures) with their admin-facing labels. */
+const FEATURE_BLOCKS = [
+  { key: 'cashout', label: 'Cash Out' },
+  { key: 'loan', label: 'Loan' },
+  { key: 'send', label: 'Send Money' },
+  { key: 'payment', label: 'Payment' },
+  { key: 'deposit', label: 'Deposit' },
+  { key: 'trade', label: 'Trade & Swap' },
+  { key: 'earn', label: 'Earn' },
+] as const
+type FeatureBlockKey = typeof FEATURE_BLOCKS[number]['key']
+const featureBlockLabel = (key: string) => FEATURE_BLOCKS.find(f => f.key === key)?.label ?? key
+const emptyFeatureBlocks = (): Record<FeatureBlockKey, boolean> =>
+  Object.fromEntries(FEATURE_BLOCKS.map(f => [f.key, false])) as Record<FeatureBlockKey, boolean>
+const normalizeFeatureBlocks = (raw: any): Record<FeatureBlockKey, boolean> => {
+  const out = emptyFeatureBlocks()
+  for (const f of FEATURE_BLOCKS) out[f.key] = !!raw?.[f.key]
+  return out
+}
 
 
 /** AI auto-check verdicts (flag-only): the server reads the document and
@@ -78,6 +99,7 @@ export default function Admin() {
   const [feat, setFeat] = useState<any>(null)
   useEffect(() => { if (tab === 'features') { const f = { deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }; setFeat(f); setFeatSeed(JSON.stringify(f)) } }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- re-seed from server settings each time the tab opens
   const [bcTitle, setBcTitle] = useState(''); const [bcBody, setBcBody] = useState(''); const [bcBusy, setBcBusy] = useState(false)
+  const [bcEmail, setBcEmail] = useState(false); const [bcArm, setBcArm] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false); const [searchQ, setSearchQ] = useState('')
   const [apiHealth, setApiHealth] = useState<any>(null)
   useEffect(() => { if (tab !== 'health') return; setApiHealth(null); apiGet('/health').then(r => setApiHealth(r)).catch(() => setApiHealth({ ok: false })) }, [tab])
@@ -96,7 +118,8 @@ export default function Admin() {
     if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' })
     const keys = Object.keys(rows[0])
     const csv = [keys.join(','), ...rows.map(r => keys.map(k => '"' + String(r[k] ?? '').replace(/"/g, '""') + '"').join(','))].join('\n')
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = name; a.click(); URL.revokeObjectURL(a.href)
+    // UTF-8 BOM so Excel renders non-ASCII names (e.g. Bengali) correctly.
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click(); URL.revokeObjectURL(a.href)
   }
   // Success-after-confirm: store actions that return a promise are awaited
   // and only toast success when they resolve without an error string.
@@ -117,6 +140,7 @@ export default function Admin() {
   }
   const [notifOpen, setNotifOpen] = useState(false)
   const [userQ, setUserQ] = useState('')
+  const [userTagFilter, setUserTagFilter] = useState<string | null>(null)
   const [txQ, setTxQ] = useState(''); const [selTxId, setSelTxId] = useState<string | null>(null); const [txCancelArm, setTxCancelArm] = useState(false)
   const copyTxId = async (id: string) => { try { await navigator.clipboard.writeText(id); toast({ kind: 'success', title: 'Transaction ID copied', body: id }) } catch { toast({ kind: 'error', title: 'Copy failed', body: id }) } }
   const txq = txQ.trim().toLowerCase()
@@ -428,22 +452,43 @@ export default function Admin() {
           </div>
         )}
 
-        {tab === 'users' && (
+        {tab === 'users' && (() => {
+          const allTags = [...new Set(db.users.flatMap(u => u.adminTags ?? []))].sort((a, b) => a.localeCompare(b))
+          const shownUsers = db.users.filter(u => (u.name + u.email + u.username + u.id).toLowerCase().includes(userQ.toLowerCase()) && (!userTagFilter || (u.adminTags ?? []).includes(userTagFilter)))
+          return (
           <div className="anim-fade-up">
             <input value={userQ} onChange={e => setUserQ(e.target.value)} placeholder="Search users by name, email, username, ID…" className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-4 py-3 mb-4 outline-none focus:ring-2 focus:ring-violet-500" />
+            {allTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-4">
+                <button onClick={() => setUserTagFilter(null)} className={'px-3 py-1.5 rounded-full text-xs font-extrabold transition ' + (!userTagFilter ? 'bg-violet-600 text-white shadow' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500')}>All</button>
+                {allTags.map(tg => (
+                  <button key={tg} onClick={() => setUserTagFilter(userTagFilter === tg ? null : tg)} className={'px-3 py-1.5 rounded-full text-xs font-extrabold transition ' + (userTagFilter === tg ? 'bg-violet-600 text-white shadow' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500')}>{tg} ({db.users.filter(u => (u.adminTags ?? []).includes(tg)).length})</button>
+                ))}
+              </div>
+            )}
             <div className="space-y-2">
-              {db.users.filter(u => (u.name + u.email + u.username + u.id).toLowerCase().includes(userQ.toLowerCase())).map(u => (
+              {shownUsers.length === 0 ? <Card><Empty title="No users match" body={userTagFilter ? 'No user carries the “' + userTagFilter + '” tag with this search.' : 'Try a different search.'} /></Card> : shownUsers.map(u => (
                   <Card key={u.id} className="p-4">
                     <div className="flex items-center gap-3 cursor-pointer" onClick={() => openUser(u)} title="Open user details">
                       <Avatar name={u.name} photo={u.photo} />
-                      <div className="flex-1 min-w-0"><p className="font-bold truncate">{u.name}</p><p className="text-xs text-slate-400 truncate">{u.email}</p></div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold truncate">{u.name}</p>
+                        <p className="text-xs text-slate-400 truncate">{u.email}</p>
+                        {((u.adminTags?.length ?? 0) > 0 || (u.blockedFeatures?.length ?? 0) > 0) && (
+                          <div className="flex flex-wrap gap-1.5 mt-1.5">
+                            {(u.adminTags ?? []).map(tg => <span key={tg} className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300 text-[11px] font-extrabold">{tg}</span>)}
+                            {(u.blockedFeatures?.length ?? 0) > 0 && <Badge tone="red">Blocked: {(u.blockedFeatures ?? []).map(featureBlockLabel).join(', ')}</Badge>}
+                          </div>
+                        )}
+                      </div>
                       <Badge tone={u.kyc === 'verified' ? 'green' : 'amber'}>{u.kyc === 'verified' ? '✅ Verified' : 'Unverified'}</Badge>
                     </div>
                   </Card>
               ))}
             </div>
           </div>
-        )}
+          )
+        })()}
 
         {tab === 'kyc' && (() => {
           const pending = db.users.filter(u => u.kyc === 'pending')
@@ -592,9 +637,11 @@ export default function Admin() {
               <h3 className="font-extrabold flex items-center gap-2"><Send size={17} className="text-violet-500" /> Broadcast to all users</h3>
               <p className="text-xs text-slate-400 mt-1 mb-4">Sends a notification to every account ({db.users.length} users). It appears in their notification list on every device — use it for maintenance notices and announcements.</p>
               <div className="space-y-3">
-                <Input label="Title" placeholder="Scheduled maintenance tonight" value={bcTitle} onChange={e => setBcTitle(e.target.value)} />
-                <Input label="Message" placeholder="The app will be unavailable from 2:00–2:30 AM. Your funds are safe." value={bcBody} onChange={e => setBcBody(e.target.value)} />
-                <Btn className="w-full" disabled={bcBusy} onClick={async () => { if (!bcTitle.trim() || !bcBody.trim()) return toast({ kind: 'error', title: 'Write a title and a message' }); setBcBusy(true); const e = await broadcast(bcTitle.trim(), bcBody.trim()); setBcBusy(false); if (e) return toast({ kind: 'error', title: e }); setBcTitle(''); setBcBody(''); toast({ kind: 'success', title: 'Broadcast sent', body: 'Every user will see it in their notifications.' }) }}>{bcBusy ? 'Sending…' : 'Send broadcast'}</Btn>
+                <Input label="Title" placeholder="Scheduled maintenance tonight" value={bcTitle} onChange={e => { setBcTitle(e.target.value); setBcArm(false) }} />
+                <Input label="Message" placeholder="The app will be unavailable from 2:00–2:30 AM. Your funds are safe." value={bcBody} onChange={e => { setBcBody(e.target.value); setBcArm(false) }} />
+                <label className="flex items-center gap-2 text-sm font-semibold cursor-pointer"><input type="checkbox" checked={bcEmail} onChange={e => { setBcEmail(e.target.checked); setBcArm(false) }} className="accent-violet-600 w-4 h-4" /> Also send by email</label>
+                <p className="text-xs text-slate-400">Recipients: <b className="text-slate-600 dark:text-slate-200">{db.users.length} users</b>{bcEmail ? ' — each also gets an email at their account address.' : ' — in-app notification only.'}</p>
+                <Btn className="w-full" variant={bcArm ? 'danger' : 'primary'} disabled={bcBusy} onClick={async () => { if (!bcTitle.trim() || !bcBody.trim()) return toast({ kind: 'error', title: 'Write a title and a message' }); if (!bcArm) { setBcArm(true); setTimeout(() => setBcArm(false), 4000); return } setBcBusy(true); const r = await broadcast(bcTitle.trim(), bcBody.trim(), bcEmail); setBcBusy(false); setBcArm(false); if (typeof r === 'string') return toast({ kind: 'error', title: r }); setBcTitle(''); setBcBody(''); setBcEmail(false); toast({ kind: 'success', title: 'Broadcast sent', body: r.sent !== undefined ? 'Delivered to ' + r.sent + ' user' + (r.sent === 1 ? '' : 's') + (r.emailed !== undefined ? ' · ' + r.emailed + ' emailed' : '') + '.' : 'Every user will see it in their notifications.' }) }}>{bcBusy ? 'Sending…' : bcArm ? '⚠️ Tap again to confirm — send to ' + db.users.length + ' users' + (bcEmail ? ' + email' : '') + '?' : 'Send broadcast'}</Btn>
               </div>
             </Card>
           </div>
@@ -1140,6 +1187,7 @@ const USER_SECTION_GROUPS = [
   { label: 'More', items: [
     { id: 'referrals', label: 'Referrals', icon: Gift },
     { id: 'activity', label: 'Activity log', icon: History },
+    { id: 'viewas', label: 'View as user', icon: Eye },
   ] },
   { label: 'Control', items: [
     { id: 'control', label: 'Delete user', icon: Trash2 },
@@ -1164,11 +1212,27 @@ export function AdminUserPage() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [extras, setExtras] = useState<any>(null)
   const [notesText, setNotesText] = useState(''); const [tagsSel, setTagsSel] = useState<string[]>([]); const [notesBusy, setNotesBusy] = useState(false)
+  const [customTag, setCustomTag] = useState('')
+  // Feature blocks + per-user limits (finance/full only), seeded from extras.
+  const [featBlocks, setFeatBlocks] = useState<Record<FeatureBlockKey, boolean>>(emptyFeatureBlocks)
+  const [blockBusy, setBlockBusy] = useState<string | null>(null)
+  const [limOutflow, setLimOutflow] = useState(''); const [limDeposit, setLimDeposit] = useState(''); const [limBusy, setLimBusy] = useState(false)
+  const [revokeArm, setRevokeArm] = useState(false); const [revokeBusy, setRevokeBusy] = useState(false)
+  // Read-only "view as user" snapshot, fetched when the section opens.
+  const [viewData, setViewData] = useState<any>(null); const [viewLoading, setViewLoading] = useState(false); const [viewError, setViewError] = useState('')
   const [msgTitle, setMsgTitle] = useState(''); const [msgBody, setMsgBody] = useState(''); const [msgEmail, setMsgEmail] = useState(false); const [msgBusy, setMsgBusy] = useState(false)
   const suidOf = (rec: any) => rec?.fbUid ?? rec?.id ?? userId
-  const loadExtras = () => { const rec = dbRefUsers(); apiGet('/v1/admin/user-extras?userId=' + suidOf(rec)).then(r => { if (r?.extras) { setExtras(r.extras); setNotesText(r.extras.notes ?? ''); setTagsSel(r.extras.tags ?? []) } }).catch(() => {}) }
+  const loadExtras = (seedForms = false) => { const rec = dbRefUsers(); apiGet('/v1/admin/user-extras?userId=' + suidOf(rec)).then(r => { if (r?.extras) { setExtras(r.extras); if (seedForms) { setNotesText(r.extras.notes ?? ''); setTagsSel(r.extras.tags ?? []); setFeatBlocks(normalizeFeatureBlocks(r.extras.featureBlocks)); setLimOutflow(r.extras.userLimits?.dailyOutflowUsdt != null ? String(r.extras.userLimits.dailyOutflowUsdt) : ''); setLimDeposit(r.extras.userLimits?.depositMaxUsdt != null ? String(r.extras.userLimits.depositMaxUsdt) : '') } } }).catch(() => {}) }
   const dbRefUsers = () => db.users.find(x => x.id === userId)
-  useEffect(() => { loadExtras() }, [userId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setExtras(null); setViewData(null); setViewError(''); setRevokeArm(false); loadExtras(true) }, [userId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const loadViewAs = () => {
+    setViewLoading(true); setViewError('')
+    apiGet('/v1/admin/user-view?userId=' + suidOf(dbRefUsers()))
+      .then(r => { if (r?.view) setViewData(r.view); else setViewError('The server returned no view for this user.') })
+      .catch((e: any) => setViewError(e.message || 'Could not load the user view.'))
+      .finally(() => setViewLoading(false))
+  }
+  useEffect(() => { if (section === 'viewas') loadViewAs() }, [section, userId]) // eslint-disable-line react-hooks/exhaustive-deps
   const [mAdjAmt, setMAdjAmt] = useState(''); const [mLoanLimit, setMLoanLimit] = useState('')
   const [mAdjDir, setMAdjDir] = useState<'add' | 'deduct'>('add'); const [mAdjTitle, setMAdjTitle] = useState('Charge'); const [mAdjNote, setMAdjNote] = useState('')
   const [mSym, setMSym] = useState('BTC'); const [mSide, setMSide] = useState<'buy' | 'sell'>('buy'); const [mTradeAmt, setMTradeAmt] = useState('')
@@ -1190,6 +1254,46 @@ export function AdminUserPage() {
   // Support/content admins have no money data (no overview payload) —
   // hide money sections/balances instead of showing fake zeros.
   const canSeeMoney = myScope === 'full' || myScope === 'finance'
+  // Feature-block toggle: saves immediately; reverts on server failure.
+  const toggleFeatureBlock = async (key: FeatureBlockKey, label: string) => {
+    if (!u || blockBusy) return
+    const prev = featBlocks
+    const next = { ...featBlocks, [key]: !featBlocks[key] }
+    setFeatBlocks(next); setBlockBusy(key)
+    try {
+      const r = await apiPost('/v1/admin/user-feature-blocks', { userId: suidOf(u), blocks: next })
+      if (r?.blocks) setFeatBlocks(normalizeFeatureBlocks(r.blocks))
+      toast({ kind: 'success', title: label + (next[key] ? ' blocked for ' : ' unblocked for ') + u.name })
+    } catch (e: any) {
+      setFeatBlocks(prev)
+      toast({ kind: 'error', title: e.message || 'Could not save the feature block' })
+    } finally { setBlockBusy(null) }
+  }
+  const saveUserLimits = async (reset = false) => {
+    if (!u || limBusy) return
+    const parse = (s: string) => s.trim() === '' ? null : Number(s)
+    const dailyOutflowUsdt = reset ? null : parse(limOutflow)
+    const depositMaxUsdt = reset ? null : parse(limDeposit)
+    if ([dailyOutflowUsdt, depositMaxUsdt].some(v => v !== null && (!Number.isFinite(v) || v <= 0))) return toast({ kind: 'error', title: 'Enter a limit above 0 USDT, or leave it empty for the default' })
+    setLimBusy(true)
+    try {
+      const r = await apiPost('/v1/admin/user-limits', { userId: suidOf(u), dailyOutflowUsdt, depositMaxUsdt })
+      const limits = r?.limits ?? { dailyOutflowUsdt, depositMaxUsdt }
+      setExtras((x: any) => x ? { ...x, userLimits: limits } : x)
+      setLimOutflow(limits.dailyOutflowUsdt != null ? String(limits.dailyOutflowUsdt) : '')
+      setLimDeposit(limits.depositMaxUsdt != null ? String(limits.depositMaxUsdt) : '')
+      toast({ kind: 'success', title: reset ? 'Limits reset to defaults' : 'Per-user limits saved' })
+    } catch (e: any) { toast({ kind: 'error', title: e.message || 'Could not save the limits' }) }
+    finally { setLimBusy(false) }
+  }
+  const addCustomTag = () => {
+    const tg = customTag.trim()
+    if (!tg) return
+    if (tg.length > 30) return toast({ kind: 'error', title: 'Tags can be at most 30 characters' })
+    if (tagsSel.some(x => x.toLowerCase() === tg.toLowerCase())) { setCustomTag(''); return toast({ kind: 'info', title: 'That tag is already on this user' }) }
+    if (tagsSel.length >= 8) return toast({ kind: 'error', title: 'At most 8 tags per user' })
+    setTagsSel(prev => [...prev, tg]); setCustomTag('')
+  }
   if (!user) return null
   if (!u) return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -1474,6 +1578,45 @@ export function AdminUserPage() {
                 </div>
                 {u.loanLimitOverride ? <Btn variant="ghost" className="!py-1.5 !text-xs mt-1" disabled={loanLimitBusy} onClick={async () => { if (loanLimitBusy) return; setLoanLimitBusy(true); const err = await (setUserLoanLimit(u.id, null) as unknown as Promise<string | null>).finally(() => setLoanLimitBusy(false)); if (err) return toast({ kind: 'error', title: err }); setMLoanLimit(''); toast({ kind: 'success', title: 'Loan limit reset to level default' }) }}>Reset to level default</Btn> : null}
               </div>
+              {/* Feature blocks + per-user limits — money controls, so
+                  finance/full only (the server enforces the same). */}
+              {canSeeMoney && (
+                <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4">
+                  <p className="font-extrabold text-sm mb-1">Feature blocks</p>
+                  <p className="text-xs text-slate-400 mb-3">Block individual services for this user only. Each switch saves immediately.</p>
+                  {!extras ? <p className="text-sm text-slate-400">Loading…</p> : (
+                    <div className="space-y-2">
+                      {FEATURE_BLOCKS.map(f => (
+                        <label key={f.key} className={'flex items-center justify-between gap-3 rounded-2xl p-3.5 font-semibold text-sm ' + (featBlocks[f.key] ? 'bg-rose-50 dark:bg-rose-500/10' : 'bg-slate-50 dark:bg-slate-800/70')}>
+                          <span>{f.label} <span className={'block text-[11px] font-bold ' + (featBlocks[f.key] ? 'text-rose-500' : 'text-slate-400')}>{featBlocks[f.key] ? '🚫 Blocked for this user' : 'Allowed'}</span></span>
+                          <span className="flex items-center gap-2">
+                            {blockBusy === f.key && <Loader2 size={15} className="animate-spin text-slate-400" />}
+                            <input type="checkbox" checked={featBlocks[f.key]} disabled={!!blockBusy} onChange={() => void toggleFeatureBlock(f.key, f.label)} className="w-5 h-5 accent-rose-600 disabled:opacity-40" aria-label={'Block ' + f.label} />
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {canSeeMoney && (
+                <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4">
+                  <p className="font-extrabold text-sm mb-2">Per-user limits</p>
+                  <p className="text-xs text-slate-400 mb-3">
+                    Daily outflow now: <b className="text-slate-600 dark:text-slate-200">{extras?.userLimits?.dailyOutflowUsdt != null ? fmtUSDT(extras.userLimits.dailyOutflowUsdt) + ' (custom)' : usdt(lvlDef?.dailyLimit ?? 0) + ' (Level ' + u.level + ' default)'}</b>
+                    {' · '}Deposit max now: <b className="text-slate-600 dark:text-slate-200">{extras?.userLimits?.depositMaxUsdt != null ? fmtUSDT(extras.userLimits.depositMaxUsdt) + ' (custom)' : fmtUSDT(10000) + ' (default)'}</b>
+                  </p>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <Input label="Daily outflow limit (USDT)" type="number" placeholder={'Level default: ' + usdt(lvlDef?.dailyLimit ?? 0)} value={limOutflow} onChange={e => setLimOutflow(e.target.value)} />
+                    <Input label="Deposit max (USDT)" type="number" placeholder={'Default: ' + fmtUSDT(10000)} value={limDeposit} onChange={e => setLimDeposit(e.target.value)} />
+                  </div>
+                  <div className="flex gap-2 mt-3">
+                    <Btn className="flex-1" disabled={limBusy || !extras} onClick={() => void saveUserLimits(false)}>{limBusy ? <Loader2 size={16} className="animate-spin" /> : 'Save limits'}</Btn>
+                    <Btn variant="ghost" className="flex-1" disabled={limBusy || !extras} onClick={() => void saveUserLimits(true)}>Reset to defaults</Btn>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-2">Leave a field empty to use its default. Reset clears both custom limits.</p>
+                </div>
+              )}
             </>)}
             {section === 'pin' && (<>
 {/* Transaction PIN recovery */}
@@ -1565,9 +1708,12 @@ export function AdminUserPage() {
                   <div key={x.id} className="flex items-center gap-3 rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                     <Smartphone size={18} className="text-slate-400 shrink-0" />
                     <span className="flex-1 min-w-0 text-sm"><b className="block truncate">{x.device || 'Unknown device'}</b><span className="text-xs text-slate-400 block truncate">{x.ip || 'IP not recorded'} · signed in {fmtDateTime(x.createdAt)}{x.lastSeenAt ? ' · last seen ' + fmtDateTime(x.lastSeenAt) : ''}</span></span>
-                    {x.revoked ? <Badge tone="red">revoked</Badge> : <Btn variant="danger" className="!py-1.5 !text-xs" onClick={async () => { try { await apiPost('/v1/admin/sessions/revoke', { sessionId: x.id }) } catch { /* reload anyway */ } loadExtras(); toast({ kind: 'success', title: 'Session revoked' }) }}>Revoke</Btn>}
+                    {x.revoked ? <Badge tone="red">revoked</Badge> : <Btn variant="danger" className="!py-1.5 !text-xs" onClick={async () => { try { await apiPost('/v1/admin/sessions/revoke', { sessionId: x.id }); loadExtras(); toast({ kind: 'success', title: 'Session revoked' }) } catch (e: any) { toast({ kind: 'error', title: e.message || 'Could not revoke the session' }) } }}>Revoke</Btn>}
                   </div>
                 ))}
+                {canSeeMoney && (() => { const activeCount = extras ? extras.sessions.filter((x: any) => !x.revoked).length : 0; return (
+                  <Btn variant="danger" className="w-full" disabled={!extras || activeCount === 0 || revokeBusy} onClick={async () => { if (!revokeArm) { setRevokeArm(true); setTimeout(() => setRevokeArm(false), 4000); return } setRevokeBusy(true); try { const r = await apiPost('/v1/admin/sessions/revoke-all', { userId: suidOf(u) }); const n = typeof r?.revoked === 'number' ? r.revoked : activeCount; toast({ kind: 'success', title: 'Force logout done', body: n + ' session' + (n === 1 ? '' : 's') + ' revoked — ' + u.name + ' is signed out on every device.' }); loadExtras() } catch (e: any) { toast({ kind: 'error', title: e.message || 'Force logout failed' }) } finally { setRevokeBusy(false); setRevokeArm(false) } }}>{revokeBusy ? <Loader2 size={16} className="animate-spin" /> : revokeArm ? '⚠️ Tap again to confirm — sign out ' + activeCount + ' session' + (activeCount === 1 ? '' : 's') + '?' : 'Force logout all devices' + (extras ? ' (' + activeCount + ' active)' : '')}</Btn>
+                ) })()}
                 <p className="text-[11px] text-slate-400">Revoking a session signs that device out on its next request.</p>
               </div>
             )}
@@ -1579,6 +1725,7 @@ export function AdminUserPage() {
                 ['Transaction PIN', pinLocked ? 'Locked — too many wrong attempts' : (u.pinFailCount ?? 0) > 0 ? (u.pinFailCount + ' failed attempt' + ((u.pinFailCount ?? 0) === 1 ? '' : 's')) : 'No failed attempts', pinLocked || (u.pinFailCount ?? 0) >= 3],
                 ['Sessions', extras ? extras.sessions.filter((x: any) => !x.revoked).length + ' active · ' + distinctIps + ' different IP' + (distinctIps === 1 ? '' : 's') : 'Loading…', false],
                 ['Accounts sharing an IP', extras ? (extras.sameIpUsers.length ? extras.sameIpUsers.map((x: any) => (x.name || '@' + x.username)).join(', ') : 'None') : 'Loading…', !!extras && extras.sameIpUsers.length > 0],
+                ['Accounts sharing a device', extras ? ((extras.sameDeviceUsers ?? []).length ? (extras.sameDeviceUsers ?? []).map((x: any) => (x.name || '@' + x.username) + (x.device ? ' (' + x.device + ')' : '')).join(', ') : 'None') : 'Loading…', !!extras && (extras.sameDeviceUsers ?? []).length > 0],
                 ['Verification codes sent (7 days)', extras ? String(extras.otpCount7d) : 'Loading…', !!extras && extras.otpCount7d > 10],
                 ['Transactions on hold', String(heldTxs.length), heldTxs.length > 0],
                 ['Open support chats', String(openTickets), false],
@@ -1619,10 +1766,22 @@ export function AdminUserPage() {
             {section === 'notes' && (
               <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                 <p className="font-extrabold text-sm flex items-center gap-2"><Tag size={15} className="text-violet-500" /> Admin notes & tags <span className="text-slate-400 font-semibold">— only admins see these</span></p>
+                {tagsSel.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tagsSel.map(tg => (
+                      <span key={tg} className="inline-flex items-center gap-1 pl-3 pr-1.5 py-1 rounded-full bg-violet-600 text-white text-xs font-extrabold">{tg}<button onClick={() => setTagsSel(prev => prev.filter(x => x !== tg))} aria-label={'Remove tag ' + tg} className="p-0.5 rounded-full hover:bg-white/25 transition"><X size={12} /></button></span>
+                    ))}
+                    <span className="text-[11px] text-slate-400 font-bold self-center">{tagsSel.length}/8 tags</span>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {['VIP', 'Watch', 'Fraud risk', 'Priority support', 'New user'].map(tg => (
-                    <button key={tg} onClick={() => setTagsSel(prev => prev.includes(tg) ? prev.filter(x => x !== tg) : [...prev, tg])} className={'px-3 py-1.5 rounded-full text-xs font-extrabold transition ' + (tagsSel.includes(tg) ? 'bg-violet-600 text-white shadow' : 'bg-slate-100 dark:bg-slate-800 text-slate-500')}>{tg}</button>
+                    <button key={tg} onClick={() => { if (tagsSel.includes(tg)) setTagsSel(prev => prev.filter(x => x !== tg)); else if (tagsSel.length >= 8) toast({ kind: 'error', title: 'At most 8 tags per user' }); else setTagsSel(prev => [...prev, tg]) }} className={'px-3 py-1.5 rounded-full text-xs font-extrabold transition ' + (tagsSel.includes(tg) ? 'bg-violet-600 text-white shadow' : 'bg-slate-100 dark:bg-slate-800 text-slate-500')}>{tg}</button>
                   ))}
+                </div>
+                <div className="flex gap-2 items-end">
+                  <div className="flex-1"><Input label="Custom tag" placeholder="e.g. Chargeback 2026" maxLength={30} value={customTag} onChange={e => setCustomTag(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustomTag() } }} /></div>
+                  <Btn variant="outline" className="!py-3" disabled={!customTag.trim()} onClick={addCustomTag}>Add</Btn>
                 </div>
                 <textarea value={notesText} onChange={e => setNotesText(e.target.value)} rows={5} placeholder="Private notes about this customer…" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm font-semibold outline-none focus:ring-2 focus:ring-violet-500" />
                 <Btn className="w-full" disabled={notesBusy || !extras} onClick={async () => { setNotesBusy(true); try { await apiPost('/v1/admin/user-notes', { userId: suidOf(u), notes: notesText, tags: tagsSel }); toast({ kind: 'success', title: 'Notes saved' }) } catch (e: any) { toast({ kind: 'error', title: e.message || 'Saving failed' }) } setNotesBusy(false) }}>{notesBusy ? <Loader2 size={16} className="animate-spin" /> : 'Save notes & tags'}</Btn>
@@ -1634,11 +1793,17 @@ export function AdminUserPage() {
                   <div className="flex justify-between gap-3"><span className="text-slate-500">Referral code</span><b>{u.referralCode}</b></div>
                   <div className="flex justify-between gap-3"><span className="text-slate-500">Referred by</span>{extras?.referredBy ? <button className="font-bold text-violet-600" onClick={() => navigate('/admin/users/' + extras.referredBy.id)}>{extras.referredBy.name || '@' + extras.referredBy.username}</button> : <b>—</b>}</div>
                   <div className="flex justify-between gap-3"><span className="text-slate-500">People referred</span><b>{extras ? extras.referrals.length : '…'}</b></div>
+                  <div className="flex justify-between gap-3"><span className="text-slate-500">Referral commission</span><b>{extras ? usdt(extras.referralCommissionBdt ?? 0) : '…'}</b></div>
+                  <div className="flex justify-between gap-3"><span className="text-slate-500">Referral bonuses</span><b>{extras ? usdt(extras.referralBonusBdt ?? 0) : '…'}</b></div>
                   <div className="flex justify-between gap-3"><span className="text-slate-500">Total referral earnings</span><b>{extras ? usdt(extras.referralEarningsBdt) : '…'}</b></div>
                 </div>
                 {extras?.referrals.map((r: any) => (
                   <button key={r.id} onClick={() => navigate('/admin/users/' + r.id)} className="w-full flex items-center gap-3 rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-left hover:border-violet-300 transition">
                     <span className="flex-1 min-w-0"><span className="block font-bold text-sm truncate">{r.name || '@' + r.username}</span><span className="block text-xs text-slate-400 mt-0.5">@{r.username} · joined {fmtDateTime(r.createdAt)}</span></span>
+                    <span className="flex shrink-0 gap-1.5">
+                      <Badge tone="violet">Level {r.level ?? '—'}</Badge>
+                      <Badge tone={r.kyc === 'verified' ? 'green' : r.kyc === 'pending' ? 'amber' : 'slate'}>{r.kyc === 'verified' ? '✅ KYC' : r.kyc === 'pending' ? '⏳ KYC' : 'No KYC'}</Badge>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1651,6 +1816,89 @@ export function AdminUserPage() {
                     {a.detail ? <p className="text-xs text-slate-400 mt-1 break-words">{a.detail}</p> : null}
                   </div>
                 ))}
+              </div>
+            )}
+            {section === 'viewas' && (
+              <div className="space-y-4">
+                <div className="rounded-3xl border border-violet-200/70 dark:border-violet-500/25 bg-violet-50/70 dark:bg-violet-500/10 p-4">
+                  <p className="font-extrabold text-sm flex items-center gap-2"><Eye size={16} className="text-violet-500" /> Viewing as {u.name} (read-only)</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">This is what the customer's account looks like right now. Nothing here can be changed — use the other sections for actions.</p>
+                </div>
+                {viewLoading && !viewData ? (
+                  <div className="flex items-center gap-2.5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" /> Loading {u.name}'s account view…</div>
+                ) : viewError && !viewData ? (
+                  <div className="rounded-3xl border border-rose-200/70 dark:border-rose-500/25 bg-rose-50/60 dark:bg-rose-500/5 p-4">
+                    <p className="font-bold text-sm text-rose-600">Could not load the user view</p>
+                    <p className="text-xs text-slate-500 mt-1">{viewError}</p>
+                    <Btn variant="outline" className="!py-2 !text-xs mt-3" onClick={loadViewAs}>Try again</Btn>
+                  </div>
+                ) : viewData && (() => {
+                  const v = viewData
+                  const vHoldings = Object.entries(v.wallet?.holdings ?? {}).filter(([, a]: any) => Number(a) > 0)
+                  return (<>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400 flex items-center gap-1.5"><Wallet size={13} /> Available balance</p>
+                        <p className="font-extrabold text-lg mt-1">{usdt(v.wallet?.availableBdt ?? 0)}</p>
+                      </div>
+                      <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400 flex items-center gap-1.5"><Lock size={13} /> Locked balance</p>
+                        <p className="font-extrabold text-lg mt-1">{usdt(v.wallet?.lockedBdt ?? 0)}</p>
+                      </div>
+                    </div>
+                    <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-sm space-y-2">
+                      <div className="flex justify-between gap-3"><span className="text-slate-500">Account</span><b className="text-right truncate">{v.user?.name} · @{v.user?.username}</b></div>
+                      <div className="flex justify-between gap-3"><span className="text-slate-500">Email</span><b className="truncate">{v.user?.email}</b></div>
+                      <div className="flex justify-between gap-3"><span className="text-slate-500">Level</span><b>Level {v.user?.level ?? '—'}</b></div>
+                      <div className="flex justify-between gap-3 items-center"><span className="text-slate-500">KYC status</span><Badge tone={v.user?.kyc === 'verified' ? 'green' : v.user?.kyc === 'pending' ? 'amber' : 'slate'}>{v.user?.kyc === 'verified' ? '✅ Verified' : v.user?.kyc === 'pending' ? '⏳ Pending' : 'Unverified'}</Badge></div>
+                      <div className="flex justify-between gap-3 items-center"><span className="text-slate-500">Account status</span><Badge tone={v.user?.status === 'active' ? 'green' : 'red'}>{v.user?.status ?? '—'}</Badge></div>
+                      <div className="flex justify-between gap-3"><span className="text-slate-500">Referral code</span><b>{v.user?.referralCode ?? '—'}</b></div>
+                      <div className="flex justify-between gap-3"><span className="text-slate-500">Joined</span><b>{v.user?.createdAt ? fmtDateTime(v.user.createdAt) : '—'}</b></div>
+                    </div>
+                    <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <p className="font-extrabold text-sm mb-2">Crypto holdings</p>
+                      {vHoldings.length === 0 ? <p className="text-sm text-slate-400">No crypto held.</p> : (
+                        <div className="space-y-1.5">{vHoldings.map(([sym, a]: any) => (
+                          <div key={sym} className="flex justify-between gap-3 text-sm"><span className="font-bold">{sym}</span><b>{a}</b></div>
+                        ))}</div>
+                      )}
+                    </div>
+                    <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <p className="font-extrabold text-sm mb-2">Stakes</p>
+                      {(v.stakes ?? []).length === 0 ? <p className="text-sm text-slate-400">No stakes.</p> : (
+                        <div className="space-y-2">{(v.stakes ?? []).map((st: any) => (
+                          <div key={st.id} className="flex items-center gap-3 text-sm">
+                            <span className="flex-1 min-w-0"><b className="block">{usdt(st.amountBdt ?? 0)}</b><span className="text-xs text-slate-400 block">{st.apy}% APY · {st.termDays === 0 ? 'Flexible' : st.termDays + ' days'} · since {st.startAt ? fmtDateTime(st.startAt) : '—'}</span></span>
+                            <Badge tone={statusTone(st.status)}>{st.status}</Badge>
+                          </div>
+                        ))}</div>
+                      )}
+                    </div>
+                    <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <p className="font-extrabold text-sm mb-2">Loans</p>
+                      {(v.loans ?? []).length === 0 ? <p className="text-sm text-slate-400">No loans.</p> : (
+                        <div className="space-y-2">{(v.loans ?? []).map((l: any) => (
+                          <div key={l.id} className="flex items-center gap-3 text-sm">
+                            <span className="flex-1 min-w-0"><b className="block">{usdt(l.principalBdt ?? 0)}</b><span className="text-xs text-slate-400 block">Paid {usdt(l.paidBdt ?? 0)} · {l.months} months · {l.createdAt ? fmtDateTime(l.createdAt) : '—'}</span></span>
+                            <Badge tone={statusTone(l.status)}>{l.status}</Badge>
+                          </div>
+                        ))}</div>
+                      )}
+                    </div>
+                    <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                      <p className="font-extrabold text-sm mb-2">Recent transactions</p>
+                      {(v.txs ?? []).length === 0 ? <p className="text-sm text-slate-400">No transactions yet.</p> : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">{(v.txs ?? []).map((t: any) => { const dir = txDirection(t.category, t.amountBdt ?? 0); return (
+                          <div key={t.id} className="flex items-center gap-2.5 py-2.5">
+                            <TxDirIcon dir={dir} />
+                            <span className="flex-1 min-w-0"><span className="block font-bold text-[13px] truncate">{t.title}</span><span className="block text-[11px] text-slate-400 truncate">{t.createdAt ? fmtDateTime(t.createdAt) : ''}{(t.feeBdt ?? 0) > 0 ? ' · fee ' + usdt(t.feeBdt) : ''}</span></span>
+                            <span className="text-right shrink-0"><span className={`block font-extrabold text-[13px] ${txAmountCls(dir)}`}>{txSign(dir)}{usdt(Math.abs(t.amountBdt ?? 0))}</span><Badge tone={statusTone(t.status)}>{t.status}</Badge></span>
+                          </div>
+                        ) })}</div>
+                      )}
+                    </div>
+                  </>)
+                })()}
               </div>
             )}
             {section === 'control' && (

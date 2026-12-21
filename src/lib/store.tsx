@@ -233,8 +233,10 @@ interface Ctx {
   sendChatPin: (ticketId: string) => Promise<string | null>
   deleteTicket: (ticketId: string) => void
   resolveTicket: (ticketId: string) => void
-  /** Send a notification to EVERY user (server broadcast). Returns an error string or null. */
-  broadcast: (title: string, body: string) => Promise<string | null>
+  /** Send a notification to EVERY user (server broadcast), optionally also
+      by email. Returns the server's { sent, emailed } counts (either may be
+      absent on an older server) or an error string. */
+  broadcast: (title: string, body: string, email?: boolean) => Promise<{ sent?: number; emailed?: number } | string>
   /** RBAC: change an admin's scope, or promote/demote a user (owner only, server-enforced). */
   setAdminScope: (userId: string, scope: string) => void
   setAdminRole: (userId: string, role: 'admin' | 'user') => void
@@ -460,6 +462,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     phone: su.phone ?? '', passwordHash: '', pinHash: '', role: su.role, status: su.status, kyc: su.kyc ?? 'unverified',
     ...(su.kycDocType ? { kycDocType: su.kycDocType, kycDocNumber: su.kycDocNumber, kycSubmittedAt: su.kycSubmittedAt, ...(su.kycAutoChecks ? { kycAutoChecks: su.kycAutoChecks } : {}) } : {}),
     ...(su.adminScope ? { adminScope: su.adminScope } : {}),
+    ...(Array.isArray(su.adminTags) ? { adminTags: su.adminTags } : {}),
+    ...(Array.isArray(su.blockedFeatures) ? { blockedFeatures: su.blockedFeatures } : {}),
     ...(su.pinFailCount !== undefined ? { pinFailCount: su.pinFailCount } : {}), ...(su.pinLockedUntil ? { pinLockedUntil: su.pinLockedUntil } : {}),
     referralCode: su.referralCode || '', novaAddress: su.novaAddress || '',
     ...(su.referralCount !== undefined ? { referralCount: su.referralCount } : {}),
@@ -505,6 +509,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (su.name || su.fullName) existing.name = su.name || su.fullName
         if ('photo' in su) existing.photo = su.photo || undefined
         if ('loanLimitOverride' in su) { if (su.loanLimitOverride === null || su.loanLimitOverride === undefined) delete existing.loanLimitOverride; else existing.loanLimitOverride = su.loanLimitOverride }
+        // Admin tags / feature blocks are server-owned; absent = untouched
+        // (directory payloads for non-admins don't carry them).
+        if (Array.isArray(su.adminTags)) existing.adminTags = su.adminTags
+        if (Array.isArray(su.blockedFeatures)) existing.blockedFeatures = su.blockedFeatures
         continue
       }
       d.users.push(stubFrom(su))
@@ -2097,9 +2105,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try { const r = await apiPost('/v1/admin/levels/decide', { id, ok }); applyMoneyResult(r); if (ok) toast({ kind: 'success', title: 'Level upgraded' }) }
     catch (e: any) { toast({ kind: 'error', title: e.message }); recentDecisionsRef.current.delete(id); void resyncAdmin() }
   }
-  const broadcast: Ctx['broadcast'] = async (title, body) => {
-    try { await apiPost('/v1/admin/broadcast', { title, body }); return null }
-    catch (e: any) { return e.message }
+  const broadcast: Ctx['broadcast'] = async (title, body, email) => {
+    try {
+      const r = await apiPost('/v1/admin/broadcast', { title, body, email: !!email })
+      applyMoneyResult(r)
+      return { sent: typeof r?.sent === 'number' ? r.sent : undefined, emailed: typeof r?.emailed === 'number' ? r.emailed : undefined }
+    } catch (e: any) { return e.message }
   }
   const setAdminScope: Ctx['setAdminScope'] = (userId2, scope) => {
     const suid = serverUidOf(userId2); if (!suid) return

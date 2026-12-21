@@ -19,6 +19,12 @@ export interface User {
   /** RBAC scope for admin accounts (server-side, D1 users.admin_scope):
       'full' (owner) | 'finance' | 'content' | 'support'. Absent = full. */
   adminScope?: string
+  /** Admin-only labels set from the user-detail Notes & tags section
+      (served on overview user objects; absent when untagged). */
+  adminTags?: string[]
+  /** Per-user feature blocks set by an admin (e.g. ['cashout', 'loan']);
+      served on overview user objects, absent/empty when nothing is blocked. */
+  blockedFeatures?: string[]
   /** Directory-only record hydrated from the server (not a local account):
       exists so Send/Admin can find real users across devices. Never a
       login target. */

@@ -437,14 +437,21 @@ async function levelDef(db, level) {
 // Daily/monthly outflow limit (send + cash out + payment), per level def.
 async function outflowLimitError(db, uid, level, amount) {
   const def = await levelDef(db, level);
-  const daily = Number(def?.dailyLimit) || 0;
+  // Per-user daily outflow override (user_limits.dailyOutflowBdt, set by an
+  // admin in USDT) replaces the level daily cap when present; the monthly
+  // cap is unchanged.
+  const limEntry = (await getSettingKey(db, "user_limits", {}))?.[uid];
+  const dailyOverride = Number(limEntry?.dailyOutflowBdt) || 0;
+  const daily = dailyOverride > 0 ? dailyOverride : Number(def?.dailyLimit) || 0;
   const monthly = Number(def?.monthlyLimit) || 0;
   if (!daily && !monthly) return null;
   const cats = "category IN ('send', 'cash_out', 'direct_withdraw') AND status IN ('completed', 'pending', 'held', 'processing')";
   if (daily) {
     const b = dhakaDayBounds();
     const r = await db.prepare("SELECT COALESCE(SUM(ABS(amount) + COALESCE(fee, 0)), 0) AS t FROM transactions WHERE user_id = ? AND " + cats + " AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first();
-    if (Number(r?.t || 0) + amount > daily) return "Daily limit reached: Level " + level + " can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ").";
+    if (Number(r?.t || 0) + amount > daily) return dailyOverride > 0
+      ? "Daily limit reached: your account can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ")."
+      : "Daily limit reached: Level " + level + " can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ").";
   }
   if (monthly) {
     const b = dhakaDayBounds();
@@ -570,7 +577,9 @@ async function refundDebits(db, debits) {
 // context, or null when the level has no limits.
 async function outflowGuard(db, uid, level, totalOut) {
   const def = await levelDef(db, level);
-  const daily = Number(def?.dailyLimit) || 0;
+  const limEntry = (await getSettingKey(db, "user_limits", {}))?.[uid];
+  const dailyOverride = Number(limEntry?.dailyOutflowBdt) || 0;
+  const daily = dailyOverride > 0 ? dailyOverride : Number(def?.dailyLimit) || 0;
   const monthly = Number(def?.monthlyLimit) || 0;
   if (!daily && !monthly) return null;
   const b = dhakaDayBounds();
@@ -761,7 +770,7 @@ async function loadState(db, uid, lite = false) {
 
 async function loadDirectory(db, view = "public") {
   const rows = await db.prepare(
-    `SELECT u.id, u.email, u.username, u.phone, u.role, u.status, u.level, u.referral_code, u.nova_address, u.registration_country, u.admin_scope, u.created_at, u.pin_fail_count, u.pin_locked_until, p.full_name,
+    `SELECT u.id, u.email, u.username, u.phone, u.role, u.status, u.level, u.referral_code, u.nova_address, u.registration_country, u.admin_scope, u.admin_tags, u.created_at, u.pin_fail_count, u.pin_locked_until, p.full_name,
        (SELECT status FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_status,
        (SELECT doc_type FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_doc_type,
        (SELECT doc_number FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_doc_number,
@@ -777,6 +786,7 @@ async function loadDirectory(db, view = "public") {
   // referral leaderboard filter — removing them would break those.
   const adminView = view === "full" || view === "finance";
   const loanLimits = adminView ? await getSettingKey(db, "user_loan_limits", {}) : {};
+  const featureBlocksMap = adminView ? await getSettingKey(db, "user_feature_blocks", {}) : {};
   return rows.results.map((u) => adminView ? ({
     id: u.id, email: u.email, username: u.username, name: u.full_name || "",
     phone: u.phone || "",
@@ -784,6 +794,8 @@ async function loadDirectory(db, view = "public") {
     ...(u.registration_country ? { registrationCountry: u.registration_country } : {}),
     ...(u.admin_scope ? { adminScope: u.admin_scope } : {}),
     ...(loanLimits[u.id] != null ? { loanLimitOverride: Number(loanLimits[u.id]) } : {}),
+    blockedFeatures: FEATURE_BLOCK_KEYS.filter((k) => featureBlocksMap?.[u.id]?.[k] === true),
+    adminTags: u.admin_tags ? String(u.admin_tags).split(",").map((x) => x.trim()).filter(Boolean) : [],
     ...(view === "full" ? { pinFailCount: Number(u.pin_fail_count || 0), ...(u.pin_locked_until ? { pinLockedUntil: u.pin_locked_until } : {}) } : {}),
     createdAt: isoOf(u.created_at),
     kyc: u.kyc_status || "unverified",
@@ -1203,6 +1215,7 @@ async function statusGate(db, uid, opts = {}) {
 
 async function handleSend(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "send")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   const { toUserId, amount } = body;
   const note = body.note == null ? undefined : String(body.note);
   if (note && note.length > 200) return json(request, { error: "Note is too long — please keep it under 200 characters." }, 400);
@@ -1264,6 +1277,7 @@ async function handleSend(request, env, auth, body) {
 
 async function handleDeposit(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "deposit")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (await featureOff(db, "deposits")) return json(request, { error: "Deposits are temporarily unavailable. Please try again later." }, 403);
   const sgd = await statusGate(db, auth.uid, { moneyIn: true });
   if (sgd) return json(request, { error: sgd }, 400);
@@ -1280,7 +1294,9 @@ async function handleDeposit(request, env, auth, body) {
   if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
   const depSettings = await getSettings(db);
   if (amount < Math.round(10 * depSettings.bdtPerUsd)) return json(request, { error: "Minimum deposit is 10.00 USDT." }, 400);
-  if (amount > 10000 * depSettings.bdtPerUsd) return json(request, { error: "Maximum deposit is 10,000 USDT per transaction." }, 400);
+  const depLimEntry = (await getSettingKey(db, "user_limits", {}))?.[auth.uid];
+  const depMaxUsdt = Number(depLimEntry?.depositMaxUsdt) > 0 ? Number(depLimEntry.depositMaxUsdt) : 10000;
+  if (amount > depMaxUsdt * depSettings.bdtPerUsd) return json(request, { error: "Maximum deposit is " + depMaxUsdt.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " USDT per transaction." }, 400);
   if (!method || !trxId || !canonTrx) return json(request, { error: "Method and transaction ID are required." }, 400);
   if (body.receipt != null && body.receipt !== "" && !isRasterDataUrl(body.receipt)) {
     return json(request, { error: typeof body.receipt === "string" && body.receipt.length > 900000
@@ -1319,6 +1335,7 @@ async function handleDeposit(request, env, auth, body) {
 
 async function handleWithdraw(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "cashout")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (await featureOff(db, "withdrawals")) return json(request, { error: "Withdrawals are temporarily unavailable. Please try again later." }, 403);
   const { method, amount, destination, pin } = body;
   if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
@@ -1369,6 +1386,7 @@ async function handleWithdraw(request, env, auth, body) {
 
 async function handleDirectWithdraw(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "payment")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (await featureOff(db, "withdrawals")) return json(request, { error: "Withdrawals are temporarily unavailable. Please try again later." }, 403);
   const { method, amount, destination } = body;
   if (!wholeTaka(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
@@ -1417,6 +1435,9 @@ async function handleDirectWithdraw(request, env, auth, body) {
 
 async function handleTrade(request, env, auth, body, side, viaAdmin = false) {
   const db = env.DB;
+  // Per-user trade block gates the user's own trades; an admin trading FOR
+  // another user (viaAdmin + forUserId) is an explicit admin action.
+  if ((!body.forUserId || String(body.forUserId) === auth.uid) && await featureBlocked(db, auth.uid, "trade")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (auth.role !== "admin" && await featureOff(db, "trading")) return json(request, { error: "Trading is temporarily unavailable. Please try again later." }, 403);
   const symbol = String(body.symbol || "").trim().toUpperCase();
   if (!COIN_GECKO[symbol]) return json(request, { error: "This coin is not available for trading." }, 400);
@@ -1480,6 +1501,7 @@ async function handleTrade(request, env, auth, body, side, viaAdmin = false) {
 
 async function handleSwap(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "trade")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (await featureOff(db, "trading")) return json(request, { error: "Trading is temporarily unavailable. Please try again later." }, 403);
   const sgs = await statusGate(db, auth.uid);
   if (sgs) return json(request, { error: sgs }, 400);
@@ -1621,6 +1643,7 @@ async function handleUnstake(request, env, auth, body) {
 
 async function handleLoanApply(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "loan")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   if (await featureOff(db, "loans")) return json(request, { error: "Loan applications are temporarily unavailable. Please try again later." }, 403);
   const sgl = await statusGate(db, auth.uid);
   if (sgl) return json(request, { error: sgl }, 400);
@@ -1860,6 +1883,7 @@ async function loadEarnState(db, uid) {
 
 async function handleEarnClaim(request, env, auth, body) {
   const db = env.DB;
+  if (await featureBlocked(db, auth.uid, "earn")) return json(request, { error: "This feature is disabled for your account. Please contact Support.", code: "feature_disabled" }, 403);
   const sge = await statusGate(db, auth.uid, { moneyIn: true });
   if (sge) return json(request, { error: sge }, 400);
   const kind = String(body.kind || "");
@@ -1982,6 +2006,45 @@ async function getFeatures(db) {
 async function featureOff(db, name) {
   const f = await getFeatures(db);
   return f[name] === false;
+}
+
+// Per-user feature blocks (admin-set, platform_settings 'user_feature_blocks':
+// { uid: { cashout|loan|send|payment|deposit|trade|earn: true } }).
+const FEATURE_BLOCK_KEYS = ["cashout", "loan", "send", "payment", "deposit", "trade", "earn"];
+async function featureBlocked(db, uid, feature) {
+  const map = await getSettingKey(db, "user_feature_blocks", {});
+  return !!(map && typeof map === "object" && map[uid] && map[uid][feature] === true);
+}
+function sanitizeFeatureBlocks(input) {
+  const out = {};
+  if (input && typeof input === "object") for (const k of FEATURE_BLOCK_KEYS) if (input[k] === true) out[k] = true;
+  return out;
+}
+function featureBlocksView(entry) {
+  const out = {};
+  for (const k of FEATURE_BLOCK_KEYS) out[k] = !!(entry && entry[k] === true);
+  return out;
+}
+// Per-user limits view (platform_settings 'user_limits':
+// { uid: { dailyOutflowBdt, depositMaxUsdt } }); USDT in/out, null = unset.
+function userLimitsView(entry, rate) {
+  return {
+    dailyOutflowUsdt: Number(entry?.dailyOutflowBdt) > 0 ? Math.round(Number(entry.dailyOutflowBdt) / (Number(rate) || 121) * 100) / 100 : null,
+    depositMaxUsdt: Number(entry?.depositMaxUsdt) > 0 ? Number(entry.depositMaxUsdt) : null,
+  };
+}
+// Atomic single-statement upsert/remove of one uid entry in a settings JSON
+// map (same pattern as user_loan_limits). Empty entry removes the uid.
+async function setUserSettingEntry(db, key, uid, entry) {
+  const jsonPath = '$."' + String(uid).replace(/[^A-Za-z0-9_-]/g, "") + '"';
+  if (!entry || !Object.keys(entry).length) {
+    await db.prepare("INSERT INTO platform_settings (key, value) VALUES (?, '{}') ON CONFLICT(key) DO UPDATE SET value = json_remove(platform_settings.value, ?)")
+      .bind(key, jsonPath).run();
+  } else {
+    const v = JSON.stringify(entry);
+    await db.prepare("INSERT INTO platform_settings (key, value) VALUES (?, json_set('{}', ?, json(?))) ON CONFLICT(key) DO UPDATE SET value = json_set(platform_settings.value, ?, json(?))")
+      .bind(key, jsonPath, v, jsonPath, v).run();
+  }
 }
 
 async function loadContent(db) {
@@ -2643,19 +2706,31 @@ async function handleAdminUserExtras(request, env, auth, targetUid) {
   const eml = await db.prepare("SELECT * FROM email_log WHERE user_id = ? ORDER BY created_at DESC LIMIT 30").bind(targetUid).all();
   const aud = await db.prepare("SELECT * FROM audit_logs WHERE actor = ? OR detail LIKE ? ORDER BY created_at DESC LIMIT 40").bind(targetUid, "%" + targetUid + "%").all();
   const refBy = await db.prepare("SELECT r.referrer_id AS rid, p.full_name AS name, us.username AS username FROM referrals r JOIN users us ON us.id = r.referrer_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE r.referred_id = ?").bind(targetUid).first();
-  const refs = await db.prepare("SELECT r.referred_id AS rid, r.created_at AS cat, p.full_name AS name, us.username AS username FROM referrals r JOIN users us ON us.id = r.referred_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE r.referrer_id = ? ORDER BY r.created_at DESC LIMIT 50").bind(targetUid).all();
-  const earn = await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE user_id = ? AND category = 'referral' AND status = 'completed'").bind(targetUid).first();
+  const refs = await db.prepare("SELECT r.referred_id AS rid, r.created_at AS cat, p.full_name AS name, us.username AS username, us.level AS level, (SELECT status FROM kyc_submissions WHERE user_id = us.id ORDER BY created_at DESC LIMIT 1) AS kyc_status FROM referrals r JOIN users us ON us.id = r.referred_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE r.referrer_id = ? ORDER BY r.created_at DESC LIMIT 50").bind(targetUid).all();
+  // Referral earnings split: deposit commissions are titled 'Referral
+  // commission' (no note); the $5/$10 KYC bonuses carry note
+  // 'referral_bonus_referee' / 'referral_bonus_referrer:<uid>'.
+  const earn = await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(CASE WHEN title = 'Referral commission' THEN amount ELSE 0 END), 0) AS commission, COALESCE(SUM(CASE WHEN substr(COALESCE(note, ''), 1, 15) = 'referral_bonus_' THEN amount ELSE 0 END), 0) AS bonus FROM transactions WHERE user_id = ? AND category = 'referral' AND status = 'completed'").bind(targetUid).first();
   const sameIp = await db.prepare("SELECT DISTINCT s2.user_id AS uid2, s2.ip AS ip, p.full_name AS name, us.username AS username FROM user_sessions s1 JOIN user_sessions s2 ON s2.ip = s1.ip AND s2.user_id != s1.user_id JOIN users us ON us.id = s2.user_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE s1.user_id = ? AND s1.ip != '' LIMIT 10").bind(targetUid).all();
   const otp = await db.prepare("SELECT COUNT(*) AS n FROM email_log WHERE user_id = ? AND kind IN ('otp', 'verify') AND created_at >= ?").bind(targetUid, Date.now() - 7 * 86400000).first();
+  const sameDevice = await db.prepare("SELECT DISTINCT s2.user_id AS uid2, s2.device AS device, p.full_name AS name, us.username AS username FROM user_sessions s1 JOIN user_sessions s2 ON s2.device = s1.device AND s2.user_id != s1.user_id JOIN users us ON us.id = s2.user_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE s1.user_id = ? AND s1.device != '' LIMIT 10").bind(targetUid).all();
+  const blocksMap = await getSettingKey(db, "user_feature_blocks", {});
+  const limitsMap = await getSettingKey(db, "user_limits", {});
+  const extrasRate = (await getSettings(db)).bdtPerUsd;
   return json(request, { ok: true, extras: {
     notes: u.admin_notes || "", tags: u.admin_tags ? String(u.admin_tags).split(",").map(x => x.trim()).filter(Boolean) : [],
     sessions: ses.results.map(x => ({ id: x.id, device: x.device || "", ip: x.ip || "", createdAt: isoOf(x.created_at), lastSeenAt: x.last_seen_at ? isoOf(x.last_seen_at) : null, revoked: !!x.revoked })),
     emails: eml.results.map(e => ({ id: e.id, kind: e.kind, subject: e.subject, status: e.status, createdAt: new Date(Number(e.created_at)).toISOString() })),
     audit: aud.results.map(a => ({ id: String(a.id), actor: a.actor, action: a.action, detail: a.detail, createdAt: isoOf(a.created_at) })),
     referredBy: refBy ? { id: refBy.rid, name: refBy.name || "", username: refBy.username } : null,
-    referrals: refs.results.map(r => ({ id: r.rid, name: r.name || "", username: r.username, createdAt: isoOf(r.cat) })),
+    referrals: refs.results.map(r => ({ id: r.rid, name: r.name || "", username: r.username, createdAt: isoOf(r.cat), level: Number(r.level || 1), kyc: r.kyc_status || "unverified" })),
     referralEarningsBdt: Number(earn?.total || 0),
+    referralCommissionBdt: Number(earn?.commission || 0),
+    referralBonusBdt: Number(earn?.bonus || 0),
     sameIpUsers: sameIp.results.map(r => ({ id: r.uid2, name: r.name || "", username: r.username, ip: r.ip })),
+    sameDeviceUsers: sameDevice.results.map(r => ({ id: r.uid2, name: r.name || "", username: r.username, device: r.device })),
+    featureBlocks: featureBlocksView(blocksMap?.[targetUid]),
+    userLimits: userLimitsView(limitsMap?.[targetUid], extrasRate),
     otpCount7d: Number(otp?.n || 0),
   } });
 }
@@ -2778,6 +2853,96 @@ async function handleAdminSessionRevoke(request, env, auth, body) {
   await db.prepare("UPDATE user_sessions SET revoked = 1 WHERE id = ?").bind(sid).run();
   await auditLog(db, auth, "user.session_revoke", row.user_id + " " + sid);
   return json(request, { ok: true });
+}
+
+async function handleAdminSessionRevokeAll(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const targetUid = String(body.userId || "");
+  if (!targetUid) return json(request, { error: "userId required" }, 400);
+  const target = await getUserRow(db, targetUid);
+  if (!target) return json(request, { error: "user_not_found" }, 404);
+  if (target.role === "admin" && auth.scope !== "full") return json(request, { error: "Only the full admin can force-logout an admin." }, 403);
+  if (targetUid === auth.uid && auth.scope !== "full") return json(request, { error: "Only the full admin can force-logout their own account." }, 403);
+  const upd = await db.prepare("UPDATE user_sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0").bind(targetUid).run();
+  const revoked = Number(upd?.meta?.changes || 0);
+  await auditLog(db, auth, "user.force_logout", targetUid + " \u00B7 " + revoked + " session(s)");
+  return json(request, { ok: true, revoked });
+}
+
+async function handleAdminUserFeatureBlocks(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const targetUid = String(body.userId || "");
+  if (!targetUid) return json(request, { error: "userId required" }, 400);
+  const target = await getUserRow(db, targetUid);
+  if (!target) return json(request, { error: "user_not_found" }, 404);
+  const blocks = sanitizeFeatureBlocks(body.blocks);
+  await setUserSettingEntry(db, "user_feature_blocks", targetUid, blocks);
+  const blocked = FEATURE_BLOCK_KEYS.filter((k) => blocks[k]);
+  await auditLog(db, auth, "user.feature_blocks", targetUid + " \u00B7 " + (blocked.length ? blocked.join(",") : "none"));
+  return json(request, { ok: true, blocks: featureBlocksView(blocks) });
+}
+
+async function handleAdminUserLimits(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const targetUid = String(body.userId || "");
+  if (!targetUid) return json(request, { error: "userId required" }, 400);
+  const target = await getUserRow(db, targetUid);
+  if (!target) return json(request, { error: "user_not_found" }, 404);
+  const hasDaily = Object.prototype.hasOwnProperty.call(body, "dailyOutflowUsdt");
+  const hasDepMax = Object.prototype.hasOwnProperty.call(body, "depositMaxUsdt");
+  for (const [has, v] of [[hasDaily, body.dailyOutflowUsdt], [hasDepMax, body.depositMaxUsdt]]) {
+    if (has && v !== null && !(typeof v === "number" && isFinite(v) && v > 0)) {
+      return json(request, { error: "Limits must be positive numbers in USDT, or null to clear." }, 400);
+    }
+  }
+  const rate = (await getSettings(db)).bdtPerUsd;
+  const existing = (await getSettingKey(db, "user_limits", {}))?.[targetUid] || {};
+  const entry = {};
+  if (Number(existing.dailyOutflowBdt) > 0) entry.dailyOutflowBdt = Number(existing.dailyOutflowBdt);
+  if (Number(existing.depositMaxUsdt) > 0) entry.depositMaxUsdt = Number(existing.depositMaxUsdt);
+  if (hasDaily) {
+    if (body.dailyOutflowUsdt === null) delete entry.dailyOutflowBdt;
+    else entry.dailyOutflowBdt = Math.round(body.dailyOutflowUsdt * rate);
+  }
+  if (hasDepMax) {
+    if (body.depositMaxUsdt === null) delete entry.depositMaxUsdt;
+    else entry.depositMaxUsdt = Math.round(body.depositMaxUsdt * 100) / 100;
+  }
+  await setUserSettingEntry(db, "user_limits", targetUid, entry);
+  const limits = userLimitsView(entry, rate);
+  await auditLog(db, auth, "user.limits", targetUid + " \u00B7 dailyOutflowUsdt=" + (limits.dailyOutflowUsdt ?? "null") + " depositMaxUsdt=" + (limits.depositMaxUsdt ?? "null"));
+  return json(request, { ok: true, limits });
+}
+
+// Read-only impersonation-style view of one user for support/finance admins.
+// No PIN, no KYC document number.
+async function handleAdminUserView(request, env, auth, targetUid) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["support", "finance"])) return json(request, { error: "scope_denied" }, 403);
+  const u = await getUserRow(db, targetUid);
+  if (!u) return json(request, { error: "user_not_found" }, 404);
+  const kycRow = await db.prepare("SELECT status FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(targetUid).first();
+  const wallet = await getWallet(db, targetUid);
+  const bals = wallet ? await getBalances(db, wallet.id) : new Map();
+  const holdings = {};
+  for (const [cur, b] of bals) if (cur !== "BDT" && b.available > 0) holdings[cur] = b.available;
+  const stkRows = await db.prepare("SELECT * FROM stakes WHERE user_id = ? ORDER BY created_at DESC").bind(targetUid).all();
+  const loanRows = await db.prepare("SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC").bind(targetUid).all();
+  const txRows = await db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20").bind(targetUid).all();
+  return json(request, { ok: true, view: {
+    user: {
+      id: u.id, name: u.full_name || "", username: u.username, email: u.email,
+      level: Number(u.level), kyc: kycRow?.status ?? "unverified", status: u.status,
+      createdAt: isoOf(u.created_at), referralCode: u.referral_code,
+    },
+    wallet: { availableBdt: balOf(bals, "BDT"), lockedBdt: lockedOf(bals, "BDT"), holdings },
+    stakes: stkRows.results.map((x) => ({ id: x.id, amountBdt: Number(x.amount), apy: Number(x.apy), termDays: Number(x.term_days), status: x.status, startAt: isoOf(x.start_at) })),
+    loans: loanRows.results.map((l) => ({ id: l.id, principalBdt: Number(l.principal), paidBdt: Number(l.paid), status: l.status, months: Number(l.months), createdAt: isoOf(l.created_at) })),
+    txs: txRows.results.map((t) => ({ id: t.public_id, category: t.category, title: t.title, amountBdt: Number(t.amount), feeBdt: Number(t.fee), currency: t.currency, status: t.status, createdAt: isoOf(t.created_at) })),
+  } });
 }
 
 async function handleTicketResolve(request, env, auth, body) {
@@ -3006,16 +3171,36 @@ async function handleAdminSettings(request, env, auth, body) {
 
 async function handleAdminBroadcast(request, env, auth, body) {
   const db = env.DB;
-  if (!scopeAllowed(auth, ["content"])) return json(request, { error: "scope_denied" }, 403);
+  if (!scopeAllowed(auth, ["content", "finance"])) return json(request, { error: "scope_denied" }, 403);
   const title = String(body.title || "").trim().slice(0, 120);
   const text = String(body.body || "").trim().slice(0, 500);
   if (!title || !text) return json(request, { error: "Title and message are required." }, 400);
-  const users = await db.prepare("SELECT id FROM users").all();
+  // Rate limit: max 5 broadcasts/hour per admin (audit_logs action='broadcast').
+  const recent = await db.prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE actor = ? AND action = 'broadcast' AND created_at >= datetime('now', '-1 hour')").bind(auth.uid).first();
+  if (Number(recent?.c || 0) >= 5) return json(request, { error: "Broadcast limit reached \u2014 try again later." }, 400);
+  const users = await db.prepare("SELECT id, email FROM users").all();
   const stmts = users.results.map((u) => db.prepare("INSERT INTO notifications (id, user_id, kind, title, body, link) VALUES (?, ?, 'announcement', ?, ?, NULL)")
     .bind(pubId("NTF"), u.id, title, text));
   if (stmts.length) await db.batch(stmts);
-  await auditLog(db, auth, "broadcast", title + " → " + users.results.length + " users");
-  return json(request, { ok: true, sent: users.results.length, overview: await overviewFor(db, auth) });
+  // Optional email copy to every user via the existing mail pipeline
+  // (brandedEmail escapes HTML; sendAndLog skips the @novawallet.app test
+  // domain). Sent sequentially in the background so one SMTP round-trip at
+  // a time; `emailed` is the count actually queued. There is no general
+  // email rate cap in the pipeline (otpRateGate covers OTP codes only), so
+  // notifications always go out regardless.
+  let emailed = 0;
+  if (body.email === true) {
+    const mail = brandedEmail(title, [text]);
+    const recipients = users.results.filter((u) => u.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(u.email).trim()) && !/@novawallet\.app$/i.test(String(u.email).trim()));
+    emailed = recipients.length;
+    deferBg((async () => {
+      for (const u of recipients) {
+        try { await sendAndLog(env, db, { userId: u.id, to: u.email, kind: "announcement", subject: title, text: mail.text, html: mail.html }); } catch { /* best effort per recipient */ }
+      }
+    })());
+  }
+  await auditLog(db, auth, "broadcast", title + " → " + users.results.length + " users" + (body.email === true ? " \u00B7 emailed " + emailed : ""));
+  return json(request, { ok: true, sent: users.results.length, emailed, overview: await overviewFor(db, auth) });
 }
 
 async function handleAdminSetScope(request, env, auth, body) {
@@ -4762,6 +4947,11 @@ export default {
         const q = new URL(request.url).searchParams.get("userId") || "";
         return await handleAdminUserExtras(request, env, auth, q);
       }
+      if (path === "/v1/admin/user-view" && request.method === "GET") {
+        if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403);
+        const q = new URL(request.url).searchParams.get("userId") || "";
+        return await handleAdminUserView(request, env, auth, q);
+      }
       if (path.startsWith("/v1/admin/kyc/") && request.method === "GET") {
         if (!scopeAllowed(auth, ["support"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminKycGet(request, env, auth, decodeURIComponent(path.slice("/v1/admin/kyc/".length)));
@@ -4807,6 +4997,7 @@ export default {
           case "/v1/admin/user-message": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserMessage(request, env, auth, body);
           case "/v1/admin/delete-user": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminDeleteUser(request, env, auth, body);
           case "/v1/admin/sessions/revoke": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminSessionRevoke(request, env, auth, body);
+          case "/v1/admin/sessions/revoke-all": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminSessionRevokeAll(request, env, auth, body);
           case "/v1/tickets/delete": return await handleTicketDelete(request, env, auth, body);
           case "/v1/tickets/resolve": return await handleTicketResolve(request, env, auth, body);
           case "/v1/admin/tickets/verify-start": return await handleTicketVerifyStart(request, env, auth, body);
@@ -4828,6 +5019,8 @@ export default {
             case "/v1/admin/test-email": return await handleAdminTestEmail(request, env, auth);
             case "/v1/admin/reset-pin": return await handleAdminResetPin(request, env, auth, body);
             case "/v1/admin/user-loan-limit": return await handleAdminUserLoanLimit(request, env, auth, body);
+            case "/v1/admin/user-feature-blocks": return await handleAdminUserFeatureBlocks(request, env, auth, body);
+            case "/v1/admin/user-limits": return await handleAdminUserLimits(request, env, auth, body);
             case "/v1/admin/decide-deposit": return await handleDecideDeposit(request, env, auth, body);
             case "/v1/admin/decide-withdraw": return await handleDecideWithdraw(request, env, auth, body);
             case "/v1/admin/decide-loan": return await handleDecideLoan(request, env, auth, body);

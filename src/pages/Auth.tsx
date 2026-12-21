@@ -14,7 +14,7 @@ const TURNSTILE_SITE_KEY = ''
 export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landing' | 'login' | 'register' }) {
   const { login, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
   const navigate = useNavigate()
-  const refCode = new URLSearchParams(window.location.search).get('ref') ?? ''
+  const refCode = new URLSearchParams(window.location.search).get('ref') ?? (() => { try { return localStorage.getItem('nw_ref') ?? '' } catch { return '' } })()
   const [mode] = useState<'landing' | 'login' | 'register'>(refCode ? 'register' : initialMode)
   const [form, setForm] = useState({ name: '', username: '', email: '', phone: '', password: '', pin: '', referralCode: refCode })
   const [loginId, setLoginId] = useState(''); const [loginPw, setLoginPw] = useState('')
@@ -142,6 +142,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     if (!/^\d{4}$/.test(form.pin)) return setErr('Transaction PIN must be exactly 4 digits.')
     const e = await register({ ...form, email: form.email.trim().toLowerCase(), username: form.username.trim().toLowerCase(), referralCode: form.referralCode.trim() || undefined, turnstileToken: tsToken || undefined, verifyGrant })
     if (e) return setErr(e)
+    try { localStorage.removeItem('nw_ref') } catch { /* ignore */ }
     toast({ kind: 'success', title: 'Account created', body: 'Welcome to NovaWallet.' })
     navigate('/')
   }
@@ -402,6 +403,11 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
               <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 px-4 py-3">
                 <p className="text-xs text-amber-700 dark:text-amber-200 leading-relaxed">⚠️ <b>Remember this PIN forever.</b> Your transaction PIN can <b>never be changed</b> after registration — you will need it for every send, cash out and loan action. Pick one you will always remember, and never share it with anyone.</p>
               </div>
+              {form.referralCode.trim() && (
+                <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3">
+                  <p className="text-xs text-emerald-700 dark:text-emerald-200 leading-relaxed">🎁 <b>Referral code applied!</b> You will get a <b>$5 bonus</b> automatically when your first deposit is approved.</p>
+                </div>
+              )}
               <Input label={t('referral_code_opt')} placeholder="NWXXXXXXXX" value={form.referralCode} onChange={set('referralCode')} />
               {TURNSTILE_SITE_KEY && <div ref={tsRef} className="flex justify-center" />}
               <Btn className="w-full py-3.5" disabled={regBusy} onClick={startRegister}>{regBusy ? <Loader2 size={17} className="animate-spin" /> : t('create_account')}</Btn>

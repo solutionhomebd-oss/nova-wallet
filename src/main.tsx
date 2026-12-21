@@ -43,6 +43,13 @@ const appleTitle = document.createElement('meta')
 appleTitle.name = 'apple-mobile-web-app-title'
 appleTitle.content = 'NovaWallet'
 document.head.appendChild(appleTitle)
+// Referral auto-detect: a ?ref=CODE on ANY landing page is remembered, so
+// the code still applies when the visitor reaches registration later.
+try {
+  const refParam = new URLSearchParams(window.location.search).get('ref')
+  if (refParam) localStorage.setItem('nw_ref', refParam.trim().toUpperCase())
+} catch { /* storage unavailable */ }
+
 // Capture the install prompt so the Profile "Install App" row can trigger it.
 ;(window as any).__nwInstallPrompt = null
 window.addEventListener('beforeinstallprompt', (e: any) => {

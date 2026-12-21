@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, Award, CheckCircle2, Coins, Copy, FilePlus2, HandCoins, History as HistoryIcon, Share2, Trophy, Wallet, XCircle } from 'lucide-react'
+import { ArrowLeft, Award, CheckCircle2, Coins, Copy, FilePlus2, Gift, HandCoins, History as HistoryIcon, Share2, Trophy, Wallet, XCircle } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, Empty, FeatureOff, Input, Modal, ModalDesc, ModalRow, PinField, Select, StepBar, WizardNav } from '../components/ui'
 import { emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl } from '../lib/utils'
@@ -35,7 +35,7 @@ export function Referral() {
   const copy = (t: string, l: string) => { navigator.clipboard?.writeText(t); toast({ kind: 'success', title: l + ' copied' }) }
   return (
     <div>
-      <PageHead title={t('ref_title')} sub={`${db.settings.referralPct}% ${t('commission_rate')}`} />
+      <PageHead title={t('ref_title')} sub="Give $5, get $10 — plus commission on their deposits" />
       <div className="rounded-[28px] bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-6 shadow-xl shadow-orange-500/25">
         <p className="text-xs uppercase tracking-widest font-bold text-white/75">Total referral earnings</p>
         <p className="text-4xl font-extrabold mt-1">{fmtMoney(totalEarned)}</p>
@@ -43,6 +43,10 @@ export function Referral() {
           <div className="rounded-2xl bg-white/15 p-3"><p className="text-[11px] text-white/75">Total referred</p><p className="font-extrabold text-lg">{totalReferred}</p></div>
           <div className="rounded-2xl bg-white/15 p-3"><p className="text-[11px] text-white/75">Active referrals</p><p className="font-extrabold text-lg">{activeRefs}</p></div>
         </div>
+      </div>
+      <div className="mt-4 rounded-3xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 p-4 flex items-start gap-3">
+        <Gift size={22} className="text-emerald-500 shrink-0 mt-0.5" />
+        <p className="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed">When a friend joins with your code and makes their <b>first deposit</b>, they automatically get a <b>$5 bonus</b> and you get <b>$10</b> — credited instantly, no need to claim. You also keep earning {db.settings.referralPct}% commission on their deposits.</p>
       </div>
       <Card className="p-5 mt-4 space-y-3">
         <div className="flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-4 py-3">
@@ -53,7 +57,7 @@ export function Referral() {
           <div className="flex-1 min-w-0"><p className="text-[11px] text-slate-400 uppercase font-bold">Referral link</p><p className="font-mono text-xs truncate">{link}</p></div>
           <button onClick={() => copy(link, 'Link')} className="p-2.5 rounded-xl bg-white dark:bg-slate-900 shadow"><Copy size={16} /></button>
         </div>
-        <Btn className="w-full" onClick={() => { if (navigator.share) navigator.share({ title: 'Join NovaWallet', text: 'Join NovaWallet with my code ' + user.referralCode, url: link }); else copy(link, 'Link') }}><Share2 size={16} /> Share invite</Btn>
+        <Btn className="w-full" onClick={() => { if (navigator.share) navigator.share({ title: 'Join NovaWallet', text: 'Join NovaWallet with my code ' + user.referralCode + ' and get a $5 bonus on your first deposit!', url: link }); else copy(link, 'Link') }}><Share2 size={16} /> Share invite</Btn>
         <p className="text-[11px] text-slate-400 text-center">Anti-fraud: self-referrals and duplicate accounts are automatically blocked.</p>
       </Card>
 

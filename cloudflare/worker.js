@@ -2603,6 +2603,9 @@ async function handleDecideDeposit(request, env, auth, body) {
   if (!dep || dep.status !== "pending") return json(request, { error: "Deposit not pending." }, 400);
   const ok = !!body.ok;
   let bonusGranted = 0;
+  let refBonusReferee = 0;
+  let refBonusReferrer = 0;
+  let refBonusReferrerId = null;
   const wallet = await getWallet(db, dep.user_id);
   const stmts = [
     db.prepare("UPDATE deposits SET status = ?, reviewed_by = ? WHERE id = ?").bind(ok ? "approved" : "rejected", auth.uid, dep.id),
@@ -2634,16 +2637,34 @@ async function handleDecideDeposit(request, env, auth, body) {
     if (depUser?.referred_by) {
       const settings = await getSettings(db);
       const commission = Math.round(Number(dep.amount) * settings.referralPct / 100 * 0.1);
-      if (commission > 0) {
-        const refWallet = await getWallet(db, depUser.referred_by);
+      const refWallet = await getWallet(db, depUser.referred_by);
+      if (commission > 0 && refWallet) {
+        const rt = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral commission", amount: commission });
+        stmts.push(adjStmt(db, refWallet.id, "BDT", commission));
+        stmts.push(rt.stmt);
+        const refRow = await db.prepare("SELECT id FROM referrals WHERE referred_id = ?").bind(dep.user_id).first();
+        if (refRow) {
+          stmts.push(db.prepare("INSERT INTO referral_commissions (id, referral_id, amount, source_transaction) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), refRow.id, commission, rt.pub));
+        }
+      }
+      // Referral welcome bonuses (owner's rule, 2026-12-21): when a referred
+      // user's FIRST deposit is approved, the new user automatically gets $5
+      // and the referrer gets $10. Deposit-triggered, not signup-triggered,
+      // so disposable accounts cannot farm it.
+      const priorApproved = await db.prepare("SELECT COUNT(*) AS c FROM deposits WHERE user_id = ? AND status = 'approved'").bind(dep.user_id).first();
+      if (!priorApproved || Number(priorApproved.c) === 0) {
+        const refereeBonus = Math.round(5 * settings.bdtPerUsd);
+        const referrerBonus = Math.round(10 * settings.bdtPerUsd);
+        const bt2 = txStmt(db, { userId: dep.user_id, category: "referral", title: "Referral welcome bonus ($5)", amount: refereeBonus, note: "referral_bonus_referee", ip: dep.ip || undefined });
+        stmts.push(adjStmt(db, wallet.id, "BDT", refereeBonus));
+        stmts.push(bt2.stmt);
+        refBonusReferee = refereeBonus;
         if (refWallet) {
-          const rt = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral commission", amount: commission });
-          stmts.push(adjStmt(db, refWallet.id, "BDT", commission));
-          stmts.push(rt.stmt);
-          const refRow = await db.prepare("SELECT id FROM referrals WHERE referred_id = ?").bind(dep.user_id).first();
-          if (refRow) {
-            stmts.push(db.prepare("INSERT INTO referral_commissions (id, referral_id, amount, source_transaction) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), refRow.id, commission, rt.pub));
-          }
+          const rt2 = txStmt(db, { userId: depUser.referred_by, category: "referral", title: "Referral bonus ($10)", amount: referrerBonus, note: "referral_bonus_referrer" });
+          stmts.push(adjStmt(db, refWallet.id, "BDT", referrerBonus));
+          stmts.push(rt2.stmt);
+          refBonusReferrer = referrerBonus;
+          refBonusReferrerId = depUser.referred_by;
         }
       }
     }
@@ -2654,6 +2675,15 @@ async function handleDecideDeposit(request, env, auth, body) {
     if (Number(tot?.t || 0) >= 10000) await maybeAutoLevel2(db, env, dep.user_id, "deposit");
   }
   if (bonusGranted > 0) await auditLog(db, auth, "deposit.bonus", dep.id + " · first deposit · bonus +" + bonusGranted);
+  if (refBonusReferee > 0) {
+    await auditLog(db, auth, "referral.bonus", dep.id + " · referee +" + refBonusReferee + (refBonusReferrerId ? " · referrer " + refBonusReferrerId + " +" + refBonusReferrer : ""));
+    await notifyServer(db, dep.user_id, "referral", "\u{1F389} $5 referral bonus added", "Thanks for joining NovaWallet with a referral code \u2014 your $5 welcome bonus is now in your balance.", "/transactions");
+    await sendUserEmail(env, db, dep.user_id, "account", "Your $5 referral bonus \u{1F389}", "You got the $5 referral bonus!", ["You joined NovaWallet with a referral code and made your first deposit \u2014 your $5 welcome bonus has been added to your available balance."], fmtTk(refBonusReferee));
+    if (refBonusReferrerId) {
+      await notifyServer(db, refBonusReferrerId, "referral", "\u{1F389} $10 referral bonus added", "Someone you referred made their first deposit \u2014 your $10 referral bonus is now in your balance. Keep sharing your link!", "/referral");
+      await sendUserEmail(env, db, refBonusReferrerId, "account", "Your $10 referral bonus \u{1F389}", "You earned a $10 referral bonus!", ["A user you referred to NovaWallet just made their first deposit, so your $10 referral bonus has been added to your available balance."], fmtTk(refBonusReferrer));
+    }
+  }
   await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + dep.amount + " was approved and credited." + (bonusGranted > 0 ? " 🎁 First-deposit bonus: +" + bonusGranted + " credited — you received double!" : "") : "Your deposit of " + dep.amount + " was rejected. Please check the details and try again.", null);
   await sendUserEmail(env, db, dep.user_id, "tx", ok ? "Deposit approved — " + fmtTk(dep.amount) + " credited" : "Deposit not approved", ok ? "Deposit approved" : "Deposit not approved", [ok ? "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " has been approved and credited to your wallet." + (bonusGranted > 0 ? " You also received a first-deposit bonus of " + fmtTk(bonusGranted) + "." : "") : "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " was not approved, so nothing was credited. Please check the details and try again, or contact support."], ok ? fmtTk(Number(dep.amount) + bonusGranted) + " credited" : undefined);
   return json(request, { ok: true, overview: await loadOverview(db, true) });

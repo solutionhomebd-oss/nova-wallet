@@ -14,7 +14,7 @@ export function depositMethods(_currency?: string, adminMethods?: PayMethod[]): 
 }
 
 /** Display title for a method: bank name, or "USDT · Tron (TRC20)" for crypto. */
-export const payMethodTitle = (m: PayMethod): string => m.kind === 'crypto' ? (m.network ? `${m.label} · ${m.network}` : m.label) : m.label
+export const payMethodTitle = (m: PayMethod): string => (m.kind === 'crypto' || m.kind === 'mfs') && m.network ? `${m.label} · ${m.network}` : m.label
 
 /** Compact title for tight spaces (selects, list rows): "USDT (BEP20)". */
 export const payMethodShortTitle = (m: PayMethod): string => {

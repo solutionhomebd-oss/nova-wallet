@@ -175,8 +175,8 @@ export default function Admin() {
   const savePm = () => {
     if (!pmEdit || !pmList) return
     const d = pmEdit.draft
-    if (!d.label.trim()) return toast({ kind: 'error', title: d.kind === 'crypto' ? 'Enter the coin / asset' : 'Enter the bank name' })
-    const dup = pmList.some((m, j) => j !== pmEdit.idx && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'bank' ? ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? '')) : (m.network ?? '') === (d.network ?? '')))
+    if (!d.label.trim()) return toast({ kind: 'error', title: d.kind === 'crypto' ? 'Enter the coin / asset' : d.kind === 'bank' ? 'Enter the bank name' : d.kind === 'mfs' ? 'Enter the provider name' : 'Enter a name' })
+    const dup = pmList.some((m, j) => j !== pmEdit.idx && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'crypto' ? (m.network ?? '') === (d.network ?? '') : ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? ''))))
     if (dup) return toast({ kind: 'error', title: 'Already added', body: 'This payment method is already in the list.' })
     const next = pmEdit.idx === null ? [...pmList, d] : pmList.map((m, j) => j === pmEdit.idx ? d : m)
     setPmList(next); updateSettings({ payMethods: next }); setPmEdit(null)
@@ -699,17 +699,17 @@ export default function Admin() {
           <div className="anim-fade-up space-y-4">
             <Card className="p-5">
               <h3 className="font-extrabold">Payment Methods</h3>
-              <p className="text-sm text-slate-500 mt-1 leading-relaxed">The bank accounts and crypto wallets customers send money to. This one list is shown in <b>Add Money</b> (with copy buttons), in loan-fee payments and in Profile — the same in every country.</p>
+              <p className="text-sm text-slate-500 mt-1 leading-relaxed">The Binance, crypto, bank and MFS accounts customers send money to. Add Money shows them in four channels — a channel with nothing added here shows &quot;Currently Unavailable&quot; to customers. This list syncs from the database everywhere.</p>
               <Btn className="w-full py-3 mt-4" onClick={() => { const usedFor = (coin: string) => new Set(pmList.filter(m => m.kind === 'crypto' && (m.label ?? '').trim().toLowerCase() === coin.toLowerCase()).map(m => m.network ?? '')); const coin = CRYPTO_COINS.find(c => usedFor(c).size < CRYPTO_NETWORK_LABELS.length) ?? 'USDT'; const net = CRYPTO_NETWORK_LABELS.find(n => !usedFor(coin).has(n)) ?? CRYPTO_NETWORK_LABELS[3]; setPmEdit({ idx: null, draft: { id: 'pm' + Date.now(), kind: 'crypto', label: coin, network: net, accountName: '', accountNumber: '', verification: 'manual' } }) }}>＋ Add payment method</Btn>
             </Card>
             {pmList.length === 0 ? <Card className="p-5"><Empty title="No payment methods yet" body="Add your first bank account or crypto wallet so customers can deposit." /></Card> : (
               <Card className="divide-y divide-slate-100 dark:divide-slate-800">
                 {pmList.map((pm, i) => (
                   <div key={pm.id} className="flex items-center gap-3 p-4">
-                    <span className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 ${pm.kind === 'crypto' ? 'bg-amber-100 dark:bg-amber-500/15' : 'bg-violet-100 dark:bg-violet-500/15'}`}>{pm.kind === 'crypto' ? '₿' : '🏦'}</span>
+                    <span className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shrink-0 ${pm.kind === 'crypto' ? 'bg-amber-100 dark:bg-amber-500/15' : pm.kind === 'binance' ? 'bg-yellow-100 dark:bg-yellow-500/15' : pm.kind === 'mfs' ? 'bg-pink-100 dark:bg-pink-500/15' : 'bg-violet-100 dark:bg-violet-500/15'}`}>{pm.kind === 'crypto' ? '₿' : pm.kind === 'binance' ? '◆' : pm.kind === 'mfs' ? '📱' : '🏦'}</span>
                     <div className="flex-1 min-w-0">
-                      <p className="font-bold truncate">{pm.kind === 'crypto' ? (pm.label + (pm.network ? ' · ' + pm.network : '')) : pm.label}</p>
-                      <p className="text-xs text-slate-400 truncate">{pm.kind === 'crypto' ? (pm.accountNumber || 'No address set') : ((pm.accountNumber || 'No account number') + (pm.branch ? ' · ' + pm.branch : ''))}</p>
+                      <p className="font-bold truncate">{pm.label + (pm.network ? ' · ' + pm.network : '')}</p>
+                      <p className="text-xs text-slate-400 truncate">{(pm.accountNumber || 'No number/address set') + (pm.branch ? ' · ' + pm.branch : '')}</p>
                     </div>
                     <Btn variant="outline" className="!py-2 !px-3.5 !text-xs shrink-0" onClick={() => setPmEdit({ idx: i, draft: { ...pm } })}>Edit</Btn>
                     <Btn variant="danger" className="!py-2 !px-3.5 !text-xs shrink-0" onClick={() => setPmDel(pm)}>Delete</Btn>
@@ -725,9 +725,11 @@ export default function Admin() {
                 const networkOptions = CRYPTO_NETWORK_LABELS.filter(n => !usedNetworks.has(n) || n === (d.network ?? ''))
                 return (
                   <div className="space-y-3.5">
-                    <Select label="Type" value={d.kind} onChange={(e: any) => { const k = e.target.value; setD(k === 'crypto' ? { kind: k, network: d.network ?? CRYPTO_NETWORK_LABELS[3] } : { kind: k }) }}>
-                      <option value="bank">🏦 Bank account</option>
+                    <Select label="Type" value={d.kind} onChange={(e: any) => { const k = e.target.value; setD(k === 'crypto' ? { kind: k, label: 'USDT', network: CRYPTO_NETWORK_LABELS[3] } : k === 'binance' ? { kind: k, label: 'Binance Pay', network: 'Pay ID' } : k === 'mfs' ? { kind: k, label: 'bKash', network: 'Personal' } : { kind: k, label: '', network: undefined }) }}>
+                      <option value="binance">◆ Binance</option>
                       <option value="crypto">₿ Crypto wallet</option>
+                      <option value="bank">🏦 Bank account</option>
+                      <option value="mfs">📱 MFS (bKash / Nagad / Rocket)</option>
                     </Select>
                     <Select label="Verification" value={d.verification ?? 'manual'} onChange={(e: any) => setD({ verification: e.target.value })}>
                       <option value="manual">👤 Manual review — admin approves each deposit</option>
@@ -742,6 +744,28 @@ export default function Admin() {
                         <Input label="Branch" placeholder="e.g. Sylhet Branch" value={d.branch ?? ''} onChange={e => setD({ branch: e.target.value })} />
                         <Input label="Routing No" placeholder="e.g. 060261234" value={d.routing ?? ''} onChange={e => setD({ routing: e.target.value })} />
                         <Input label="SWIFT Code" placeholder="e.g. BRAKBDDH" value={d.swift ?? ''} onChange={e => setD({ swift: e.target.value })} />
+                      </div>
+                    ) : d.kind === 'binance' ? (
+                      <div className="grid sm:grid-cols-2 gap-3.5">
+                        <Input label="Name" placeholder="e.g. Binance Pay" value={d.label} onChange={e => setD({ label: e.target.value })} />
+                        <Select label="Transfer type" value={d.network ?? 'Pay ID'} onChange={(e: any) => setD({ network: e.target.value })}>
+                          <option>Pay ID</option>
+                          <option>UID</option>
+                          <option>Email</option>
+                        </Select>
+                        <Input label={d.network === 'UID' ? 'Binance UID' : d.network === 'Email' ? 'Binance email' : 'Binance Pay ID'} placeholder={d.network === 'Email' ? 'e.g. payments@novawallet.pp.ua' : 'e.g. 123456789'} value={d.accountNumber ?? ''} onChange={e => setD({ accountNumber: e.target.value })} />
+                        <Input label="Account name (optional)" placeholder="e.g. NovaWallet" value={d.accountName ?? ''} onChange={e => setD({ accountName: e.target.value })} />
+                      </div>
+                    ) : d.kind === 'mfs' ? (
+                      <div className="grid sm:grid-cols-2 gap-3.5">
+                        <Input label="Provider" placeholder="e.g. bKash, Nagad, Rocket" value={d.label} onChange={e => setD({ label: e.target.value })} />
+                        <Select label="Account type" value={d.network ?? 'Personal'} onChange={(e: any) => setD({ network: e.target.value })}>
+                          <option>Personal</option>
+                          <option>Agent</option>
+                          <option>Merchant</option>
+                        </Select>
+                        <Input label="Number" placeholder="e.g. 01XXXXXXXXX" value={d.accountNumber ?? ''} onChange={e => setD({ accountNumber: e.target.value })} />
+                        <Input label="Account name (optional)" placeholder="e.g. NovaWallet" value={d.accountName ?? ''} onChange={e => setD({ accountName: e.target.value })} />
                       </div>
                     ) : (
                       <div className="grid sm:grid-cols-2 gap-3.5">

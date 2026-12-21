@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Share2, ShieldAlert, Upload, XCircle, Zap } from 'lucide-react'
+import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Landmark, Share2, ShieldAlert, Smartphone, Upload, XCircle, Zap } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
 import { fmtDateTime, fmtUSDT } from '../lib/utils'
-import type { User } from '../lib/types'
+import type { PayMethod, User } from '../lib/types'
 
 import { depositMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
 
@@ -45,17 +45,36 @@ function ResultModal({ open, onClose, kind, title, body, rows }: any) {
 const COIN_GLYPH: Record<string, string> = { USDT: '₮', USDC: '$', BTC: '₿', ETH: 'Ξ', BNB: '◆', SOL: '◎', TRX: '▲', LTC: 'Ł', DOGE: 'Ð', XRP: '✕', TON: '✈' }
 const COIN_BG: Record<string, string> = { USDT: 'bg-emerald-500', USDC: 'bg-sky-500', BTC: 'bg-amber-500', ETH: 'bg-indigo-500', BNB: 'bg-yellow-500', SOL: 'bg-violet-500', TRX: 'bg-rose-500' }
 
-/** Add Money in the Rizon/Kolo deposit style: pick a method from a card list,
- * then a deposit screen with QR + address + network warning. The backend is
- * unchanged — the deposit is still submitted for admin approval. */
+/** Binance diamond mark (brand yellow), drawn inline so no image asset is needed. */
+const BinanceLogo = ({ size = 30 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 48 48" fill="#F0B90B" aria-hidden="true">
+    <path d="M24 16.5 31.5 24 24 31.5 16.5 24Z" />
+    <path d="M24 2.5 29.5 8 24 13.5 18.5 8Z" />
+    <path d="M24 34.5 29.5 40 24 45.5 18.5 40Z" />
+    <path d="M8 18.5 13.5 24 8 29.5 2.5 24Z" />
+    <path d="M40 18.5 45.5 24 40 29.5 34.5 24Z" />
+  </svg>
+)
+const MFS_BG: Record<string, string> = { bkash: 'bg-[#E2136E]', nagad: 'bg-[#F6921E]', rocket: 'bg-[#8C3494]', upay: 'bg-[#00A651]', cellfin: 'bg-[#0054A6]' }
+
+type DepChannel = 'binance' | 'crypto' | 'bank' | 'mfs'
+
+/** Add Money: four channels (Binance / Crypto / Bank / MFS) in a 2x2 grid,
+ * each listing the methods the admin configured in Admin -> Payment Methods
+ * (synced from the database). A channel with nothing configured shows a
+ * "Currently Unavailable" toast. Crypto keeps the Rizon/Kolo deposit screen;
+ * the backend is unchanged — deposits credit after admin approval. */
 export function AddMoney() {
   const { addDeposit, db, user, toast, t } = useApp()
-  // Deposits are USDT-only (owner's rule): the list is exactly the USDT
-  // methods configured in Admin -> Payment Methods, titled by network.
   const allMethods = depositMethods(undefined, db.settings.payMethods)
-  const usdtMethods = allMethods.filter(m => m.kind === 'crypto' && m.label.toUpperCase() === 'USDT')
-  const depMethods = usdtMethods.length ? usdtMethods : allMethods
-  const [view, setView] = useState<'methods' | 'deposit'>('methods')
+  const byChannel: Record<DepChannel, PayMethod[]> = {
+    binance: allMethods.filter(m => m.kind === 'binance'),
+    crypto: allMethods.filter(m => m.kind === 'crypto' && m.label.toUpperCase() === 'USDT'),
+    bank: allMethods.filter(m => m.kind === 'bank'),
+    mfs: allMethods.filter(m => m.kind === 'mfs'),
+  }
+  const [view, setView] = useState<'channels' | 'methods' | 'deposit'>('channels')
+  const [channel, setChannel] = useState<DepChannel>('crypto')
   const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState('')
   const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0)
   const [ack, setAck] = useState(false)
@@ -63,24 +82,39 @@ export function AddMoney() {
   const mine = db.deposits.filter(d => d.userId === user?.id)
   const bonusPct = db.settings.firstDepositBonusPct ?? 100
   const firstDep = bonusPct > 0 && !mine.some(d => d.status === 'approved')
-  const activeMethod = depMethods.find(m => m.id === method) ?? depMethods[0]
-  const isCrypto = activeMethod.kind === 'crypto'
-  const methodLabel = payMethodTitle(activeMethod)
-  const amtUSDT = Number(amount) || 0
-  const amtBDT = Math.round(amtUSDT * db.settings.bdtPerUsd)
-  const bonusUSDT = amtUSDT * bonusPct / 100
+  const depMethods = byChannel[channel]
+  const activeMethod = depMethods.find(m => m.id === method) ?? depMethods[0] ?? allMethods[0]
+  const isCrypto = activeMethod?.kind === 'crypto'
+  const usdtAmount = activeMethod?.kind === 'crypto' || activeMethod?.kind === 'binance'
+  const methodLabel = activeMethod ? payMethodTitle(activeMethod) : ''
+  const amtInput = Number(amount) || 0
+  const amtBDT = usdtAmount ? Math.round(amtInput * db.settings.bdtPerUsd) : Math.round(amtInput)
+  const minBDT = Math.round(10 * db.settings.bdtPerUsd)
+  const fmtAmt = (n: number) => usdtAmount ? fmtUSDT(n) : '৳' + Math.round(n).toLocaleString('en-US')
+  const bonusAmt = amtInput * bonusPct / 100
   const submit = async () => {
-    if (!amtUSDT || amtUSDT < 10) return toast({ kind: 'error', title: 'Minimum deposit is ' + fmtUSDT(10) })
+    if (!amtBDT || amtBDT < minBDT) return toast({ kind: 'error', title: 'Minimum deposit is ' + (usdtAmount ? fmtUSDT(10) : '৳' + minBDT.toLocaleString('en-US')) })
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
-    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setAck(false); setView('methods')
+    setLastAmt(amtBDT); setDone(true); setAmount(''); setTrx(''); setReceipt(''); setAck(false); setView('channels')
   }
-  const coinIcon = (label: string, kind: string) => (
-    <span className={`w-11 h-11 shrink-0 rounded-full ${kind === 'crypto' ? (COIN_BG[label.toUpperCase()] ?? 'bg-violet-500') : 'bg-slate-500'} text-white flex items-center justify-center font-extrabold text-lg`}>
-      {kind === 'crypto' ? (COIN_GLYPH[label.toUpperCase()] ?? label.slice(0, 1).toUpperCase()) : '🏦'}
-    </span>
-  )
+  const openChannel = (c: DepChannel) => {
+    if (!byChannel[c].length) return toast({ kind: 'error', title: 'Currently Unavailable', body: 'This channel is not available yet. Please choose another.' })
+    setChannel(c); setView('methods')
+  }
+  const methodIcon = (m: PayMethod) => {
+    if (m.kind === 'binance') return <span className="w-11 h-11 shrink-0 rounded-full bg-[#1E2329] flex items-center justify-center"><BinanceLogo size={24} /></span>
+    if (m.kind === 'mfs') return <span className={`w-11 h-11 shrink-0 rounded-full ${MFS_BG[m.label.toLowerCase()] ?? 'bg-pink-500'} text-white flex items-center justify-center font-extrabold text-lg`}>{m.label.slice(0, 1).toUpperCase()}</span>
+    if (m.kind === 'bank') return <span className="w-11 h-11 shrink-0 rounded-full bg-violet-500 text-white flex items-center justify-center"><Landmark size={20} /></span>
+    return <span className={`w-11 h-11 shrink-0 rounded-full ${COIN_BG[m.label.toUpperCase()] ?? 'bg-violet-500'} text-white flex items-center justify-center font-extrabold text-lg`}>{COIN_GLYPH[m.label.toUpperCase()] ?? m.label.slice(0, 1).toUpperCase()}</span>
+  }
+  const channelMeta: { id: DepChannel; name: string; sub: string; logo: ReactNode; ring: string }[] = [
+    { id: 'binance', name: 'Binance', sub: 'Binance Pay · UID', ring: 'bg-[#1E2329]', logo: <BinanceLogo size={34} /> },
+    { id: 'crypto', name: 'Crypto', sub: 'USDT · all networks', ring: 'bg-emerald-500', logo: <span className="text-white font-extrabold text-3xl">₮</span> },
+    { id: 'bank', name: 'Bank', sub: 'Bank transfer', ring: 'bg-violet-500', logo: <Landmark size={30} className="text-white" /> },
+    { id: 'mfs', name: 'MFS', sub: 'bKash · Nagad · Rocket', ring: 'bg-[#E2136E]', logo: <Smartphone size={30} className="text-white" /> },
+  ]
   const infoRow = (label: string, value?: string) => value ? (
     <div key={label} className="flex justify-between gap-3 py-2 text-sm">
       <span className="text-slate-500">{label}</span><span className="font-bold text-right">{value}</span>
@@ -104,28 +138,24 @@ export function AddMoney() {
   return (
     <div>
       <PageHead title={t('add_title')} sub={t('add_sub')} />
-      {firstDep && (
+      {firstDep && view === 'channels' && (
         <div className="rounded-[28px] bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 text-white p-5 mb-4 shadow-xl shadow-orange-500/20">
           <p className="font-extrabold text-lg">🎁 First deposit? Get {bonusPct}% extra{bonusPct === 100 ? ' — 2x your money!' : ''}</p>
           <p className="text-sm text-white/90 mt-1">We match your first approved deposit with a {bonusPct}% bonus, credited the moment it is approved{bonusPct === 100 ? ' — deposit 50, receive 100 total' : ''}. It also counts toward Level 2 — 82.64 USDT in total deposits unlocks Cash Out &amp; Payment.</p>
         </div>
       )}
 
-      {view === 'methods' && (
+      {view === 'channels' && (
         <div className="anim-fade-up">
           <h2 className="font-extrabold text-lg">{t('dep_choose')}</h2>
           <p className="text-sm text-slate-500 mt-0.5 mb-4">{t('dep_choose_sub')}</p>
-          <div className="space-y-2.5">
-            {depMethods.map(m => (
-              <button key={m.id} onClick={() => { setMethod(m.id); setView('deposit') }}
-                className="w-full text-left rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-4 flex items-center gap-3.5 active:scale-[0.99] transition shadow-sm">
-                {coinIcon(m.label, m.kind)}
-                <span className="flex-1 min-w-0">
-                  <span className="block font-extrabold text-slate-900 dark:text-white">{m.kind === 'crypto' ? (m.network ?? m.label) : m.label}</span>
-                  <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? m.label : 'Bank transfer'}</span>
-                  <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {t('dep_after_approval')}</span>
-                </span>
-                <ChevronRight size={20} className="text-slate-300 dark:text-slate-600 shrink-0" />
+          <div className="grid grid-cols-2 gap-3">
+            {channelMeta.map(c => (
+              <button key={c.id} onClick={() => openChannel(c.id)}
+                className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-5 flex flex-col items-center gap-2.5 active:scale-[0.98] transition shadow-sm">
+                <span className={`w-16 h-16 rounded-full ${c.ring} flex items-center justify-center`}>{c.logo}</span>
+                <span className="font-extrabold text-slate-900 dark:text-white">{c.name}</span>
+                <span className="text-[11px] text-slate-400 text-center leading-tight">{c.sub}</span>
               </button>
             ))}
           </div>
@@ -133,7 +163,7 @@ export function AddMoney() {
           {mine.length === 0 ? <Card><Empty title="No deposits yet" /></Card> : (
             <div className="space-y-2">{mine.map(d => (
               <Card key={d.id} className="p-4 flex items-center gap-3">
-                <div className="flex-1"><p className="font-bold">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
+                <div className="flex-1 min-w-0"><p className="font-bold break-words">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
                 <Badge tone={statusTone(d.status)}>{d.status}</Badge>
               </Card>))}
             </div>
@@ -141,16 +171,42 @@ export function AddMoney() {
         </div>
       )}
 
-      {view === 'deposit' && (
+      {view === 'methods' && (
+        <div className="anim-fade-up">
+          <button onClick={() => setView('channels')} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
+            <ChevronLeft size={18} /> {t('dep_back')}
+          </button>
+          <h2 className="font-extrabold text-lg">{channelMeta.find(c => c.id === channel)?.name}</h2>
+          <p className="text-sm text-slate-500 mt-0.5 mb-4">{t('dep_choose_sub')}</p>
+          <div className="space-y-2.5">
+            {depMethods.map(m => (
+              <button key={m.id} onClick={() => { setMethod(m.id); setView('deposit') }}
+                className="w-full text-left rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-4 flex items-center gap-3.5 active:scale-[0.99] transition shadow-sm">
+                {methodIcon(m)}
+                <span className="flex-1 min-w-0">
+                  <span className="block font-extrabold text-slate-900 dark:text-white">{m.kind === 'crypto' ? (m.network ?? m.label) : m.label}</span>
+                  <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? m.label : m.kind === 'bank' ? 'Bank transfer' : (m.network ?? '')}</span>
+                  <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {t('dep_after_approval')}</span>
+                </span>
+                <ChevronRight size={20} className="text-slate-300 dark:text-slate-600 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {view === 'deposit' && activeMethod && (
         <div className="anim-fade-up">
           <button onClick={() => setView('methods')} className="flex items-center gap-1 text-sm font-bold text-violet-600 dark:text-violet-400 mb-3">
             <ChevronLeft size={18} /> {t('dep_back')}
           </button>
           <div className="flex items-center gap-3 mb-4">
-            {coinIcon(activeMethod.label, activeMethod.kind)}
+            {methodIcon(activeMethod)}
             <div>
               <h2 className="font-extrabold text-xl leading-tight">{isCrypto ? (activeMethod.network ?? activeMethod.label) : activeMethod.label}</h2>
               {isCrypto && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300">{t('dep_deposit')} {activeMethod.label}</span>}
+              {activeMethod.kind === 'binance' && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-yellow-100 dark:bg-yellow-500/15 text-yellow-700 dark:text-yellow-300">{t('dep_deposit')} USDT · {activeMethod.network ?? 'Pay ID'}</span>}
+              {activeMethod.kind === 'mfs' && activeMethod.network && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-pink-100 dark:bg-pink-500/15 text-pink-700 dark:text-pink-300">{activeMethod.network} account</span>}
             </div>
           </div>
 
@@ -166,6 +222,31 @@ export function AddMoney() {
                 <p className="text-sm leading-relaxed text-amber-800 dark:text-amber-200">{t('dep_warn_a')} <b>{activeMethod.label}{activeMethod.network ? ' · ' + activeMethod.network : ''}</b> {t('dep_warn_b')}</p>
               </div>
             </>
+          ) : activeMethod.kind === 'binance' ? (
+            <>
+              <div className="rounded-3xl bg-gradient-to-b from-yellow-50 to-white dark:from-yellow-500/10 dark:to-slate-900 border border-yellow-100 dark:border-yellow-500/20 p-4">
+                <p className="font-extrabold text-yellow-700 dark:text-yellow-300 flex items-center gap-2"><BinanceLogo size={18} /> Send USDT to this Binance account</p>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 mt-1">
+                  {infoRow('Transfer type', activeMethod.network ?? 'Pay ID')}
+                  {infoRow('Account Name', activeMethod.accountName)}
+                  {copyRow(activeMethod.network === 'UID' ? 'Binance UID' : activeMethod.network === 'Email' ? 'Binance email' : 'Binance Pay ID', payMethodValue(activeMethod))}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 p-4 flex gap-3 mt-3">
+                <ShieldAlert size={20} className="text-amber-500 shrink-0 mt-0.5" />
+                <p className="text-sm leading-relaxed text-amber-800 dark:text-amber-200">Send <b>USDT only</b> from your own Binance account, then enter the order / transaction ID below so we can verify it.</p>
+              </div>
+            </>
+          ) : activeMethod.kind === 'mfs' ? (
+            <div className="rounded-3xl bg-gradient-to-b from-pink-50 to-white dark:from-pink-500/10 dark:to-slate-900 border border-pink-100 dark:border-pink-500/20 p-4">
+              <p className="font-extrabold text-pink-700 dark:text-pink-300">📱 Send money to this {activeMethod.label} number</p>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 mt-1">
+                {infoRow('Provider', activeMethod.label)}
+                {infoRow('Account type', activeMethod.network)}
+                {infoRow('Account Name', activeMethod.accountName)}
+                {copyRow('Number', payMethodValue(activeMethod))}
+              </div>
+            </div>
           ) : (
             <div className="rounded-3xl bg-gradient-to-b from-violet-50 to-white dark:from-violet-500/10 dark:to-slate-900 border border-violet-100 dark:border-violet-500/20 p-4">
               <p className="font-extrabold text-violet-700 dark:text-violet-300">🏦 Send money to this account</p>
@@ -184,21 +265,21 @@ export function AddMoney() {
           <Card className="p-4 mt-4">
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {isCrypto && infoRow(t('dep_network'), activeMethod.network)}
-              {infoRow(t('dep_minimum'), fmtUSDT(10))}
+              {infoRow(t('dep_minimum'), usdtAmount ? fmtUSDT(10) : '৳' + minBDT.toLocaleString('en-US'))}
               {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
               {infoRow(t('dep_arrival'), t('dep_after_approval'))}
             </div>
           </Card>
 
           <div className="space-y-4 mt-5">
-            <Input label={`${t('dep_amount_sent')} (USDT)`} type="number" placeholder="e.g. 50" value={amount} onChange={e => setAmount(e.target.value)} />
+            <Input label={`${t('dep_amount_sent')} (${usdtAmount ? 'USDT' : 'BDT'})`} type="number" placeholder={usdtAmount ? 'e.g. 50' : 'e.g. 5000'} value={amount} onChange={e => setAmount(e.target.value)} />
             {firstDep && amtBDT > 0 && (
               <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4">
                 <p className="font-extrabold">🎁 First deposit bonus — {bonusPct}% match</p>
-                <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtUSDT(amtUSDT)} + bonus {fmtUSDT(bonusUSDT)} = <b>{fmtUSDT(amtUSDT + bonusUSDT)}</b> in your wallet when the deposit is approved.</p>
+                <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtAmt(amtInput)} + bonus {fmtAmt(bonusAmt)} = <b>{fmtAmt(amtInput + bonusAmt)}</b> in your wallet when the deposit is approved.</p>
               </div>
             )}
-            <Input label={isCrypto ? 'Transaction hash (optional)' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
+            <Input label={isCrypto ? 'Transaction hash (optional)' : activeMethod.kind === 'binance' ? 'Binance order / transaction ID' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
             <div>
               <span className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Payment receipt (optional)</span>
               <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => setReceipt(e.target.files?.[0]?.name ?? '')} />
@@ -206,7 +287,7 @@ export function AddMoney() {
             </div>
             <label className="flex items-start gap-3 rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 cursor-pointer">
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5 accent-violet-600" />
-              <span className="text-sm leading-relaxed">I confirm I sent{amtUSDT > 0 ? <> <b>{fmtUSDT(amtUSDT)}</b></> : ' the amount above'} via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
+              <span className="text-sm leading-relaxed">I confirm I sent{amtInput > 0 ? <> <b>{fmtAmt(amtInput)}</b></> : ' the amount above'} via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
             </label>
             <Btn className="w-full py-3.5" disabled={!ack} onClick={submit}>{t('dep_submit')}</Btn>
             <p className="text-xs text-slate-400 text-center leading-relaxed">Your deposit stays <b>pending</b> until an admin verifies the payment. You will get a notification the moment it is approved or rejected.</p>

@@ -172,7 +172,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
               <div className="space-y-2">
                 {methods.map(m => (
                   <button key={m.id} onClick={() => setFeeMethod(m.id)} className="w-full text-left">
-                    <ModalRow><span className="flex items-center gap-2.5"><span className={`w-4 h-4 rounded-full border-2 shrink-0 ${sel.id === m.id ? 'bg-violet-600 border-violet-600' : 'border-slate-300 dark:border-slate-600'}`} /><span className="font-bold text-sm">{m.kind === 'crypto' ? '₿ ' : '🏦 '}{payMethodTitle(m)}</span></span></ModalRow>
+                    <ModalRow><span className="flex items-center gap-2.5"><span className={`w-4 h-4 rounded-full border-2 shrink-0 ${sel.id === m.id ? 'bg-violet-600 border-violet-600' : 'border-slate-300 dark:border-slate-600'}`} /><span className="font-bold text-sm">{m.kind === 'crypto' ? '₿ ' : m.kind === 'binance' ? '◆ ' : m.kind === 'mfs' ? '📱 ' : '🏦 '}{payMethodTitle(m)}</span></span></ModalRow>
                   </button>
                 ))}
               </div>

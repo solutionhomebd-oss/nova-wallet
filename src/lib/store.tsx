@@ -115,7 +115,7 @@ interface Ctx {
   register: (p: { name: string; username: string; email: string; phone: string; password: string; pin: string; referralCode?: string; turnstileToken?: string; verifyGrant?: string }) => Promise<string | null>
   checkUsername: (username: string) => Promise<{ available: boolean; valid: boolean } | null>
   walletOf: (userId: string) => DB['wallets'][number]
-  addDeposit: (p: { method: string; amount: number; trxId: string; receipt?: string; methodId?: string; kind?: 'bank' | 'crypto'; verification?: 'manual' | 'auto' }) => Promise<string | null>
+  addDeposit: (p: { method: string; amount: number; trxId: string; receipt?: string; methodId?: string; kind?: 'bank' | 'crypto' | 'binance' | 'mfs'; verification?: 'manual' | 'auto' }) => Promise<string | null>
   decideDeposit: (id: string, ok: boolean) => Promise<void>
   /** AUTOMATION SEAM: a connected provider (bank API, gateway callback or
       SMS/webhook matcher) settles a pending deposit through the exact same

@@ -53,7 +53,7 @@ export interface DepositReq {
       settles, and the normalized reference (trxId trimmed + uppercased) that a
       future provider/matcher keys on. providerRef is filled by the provider
       when it settles the deposit. */
-  methodId?: string; kind?: 'bank' | 'crypto'; verification?: 'manual' | 'auto'
+  methodId?: string; kind?: 'bank' | 'crypto' | 'binance' | 'mfs'; verification?: 'manual' | 'auto'
   reference?: string; providerRef?: string
 }
 export interface WithdrawReq {
@@ -75,7 +75,7 @@ export interface LoanInfo { applicantName: string; phone: string; whatsapp: stri
 export interface EarnState { userId: string; day: string; lastCheckin: string; streak: number; ads: number; spins: number; scratches: number; tasksDone: string[]; quizDay: string }
 export interface PayMethod {
   id: string
-  kind: 'bank' | 'crypto'
+  kind: 'bank' | 'crypto' | 'binance' | 'mfs'
   /** Bank name (e.g. "BRAC Bank") or coin name (e.g. "USDT"). */
   label: string
   accountName?: string
@@ -84,7 +84,7 @@ export interface PayMethod {
   routing?: string
   swift?: string
   branch?: string
-  /** Crypto only, e.g. "Tron (TRC20)". */
+  /** Crypto network ("Tron (TRC20)"), Binance transfer type ("Pay ID"/"UID"/"Email"), or MFS account type ("Personal"/"Agent"/"Merchant"). */
   network?: string
   /** Legacy free-text details (older entries). */
   detail?: string

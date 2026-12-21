@@ -1,14 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES } from './earn'
 import type { DB, Loan, NewsItem, Tx, User , LoanInfo, EarnState, SupportTicket } from './types'
-import { DEFAULT_LEVELS, DEFAULT_PAY_METHODS, seedDB } from './seed'
+import { DEFAULT_LEVELS, seedDB } from './seed'
 import { translate } from './i18n'
 import { detectCurrency, FALLBACK_RATES } from './currencies'
 import { fmtBDT } from './utils'
 import { hashSecret, nowISO, rid, uid } from './utils'
-import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword, signOut as fbSignOut, updatePassword as fbUpdatePassword } from 'firebase/auth'
+import { createUserWithEmailAndPassword, EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut as fbSignOut, updatePassword as fbUpdatePassword } from 'firebase/auth'
 import { firebaseAuth } from './firebase'
-import { apiBootstrap, apiMe, apiGet, apiPost, publicPost } from './api'
+import { apiBootstrap, apiMe, apiGet, apiPost, authToken, errCode, publicPost } from './api'
 import LogoLoader from '../components/LogoLoader'
 
 const KEY = 'novawallet.db.v3'
@@ -30,13 +30,19 @@ function persistDB(db: DB) {
   try { localStorage.setItem(KEY, JSON.stringify(db)); return } catch { /* quota: trim below */ }
   try {
     const trim: any = JSON.parse(JSON.stringify(db))
+    // Avatars are small and user-visible — they are the LAST thing dropped.
+    // Heavy base64 (KYC/loan photos, deposit receipts) and long histories go
+    // first; the in-memory DB is untouched and the server is the truth.
+    const avatars = new Map<string, string>()
+    for (const u of trim.users ?? []) if (u.photo) avatars.set(u.id, u.photo)
     const strip = (v: any): any => {
       if (typeof v === 'string') return v.length > 20000 && v.startsWith('data:') ? '' : v
       if (Array.isArray(v)) return v.map(strip)
       if (v && typeof v === 'object') { for (const k of Object.keys(v)) v[k] = strip(v[k]); return v }
       return v
     }
-    strip(trim)
+    const restoreAvatars = () => { for (const u of trim.users ?? []) { const a = avatars.get(u.id); if (a) u.photo = a } }
+    strip(trim); restoreAvatars()
     trim.txs = (trim.txs ?? []).slice(0, 300)
     trim.notifications = (trim.notifications ?? []).slice(0, 100)
     trim.audit = (trim.audit ?? []).slice(0, 100)
@@ -45,10 +51,14 @@ function persistDB(db: DB) {
     try { localStorage.setItem(KEY, JSON.stringify(trim)); return } catch { /* trim harder */ }
     trim.txs = trim.txs.slice(0, 50); trim.notifications = []; trim.audit = []
     trim.tickets = (trim.tickets ?? []).slice(0, 20)
+    trim.deposits = trim.deposits.slice(0, 50); trim.withdrawals = trim.withdrawals.slice(0, 50)
+    trim.loans = (trim.loans ?? []).slice(0, 50)
+    restoreAvatars()
+    try { localStorage.setItem(KEY, JSON.stringify(trim)); return } catch { /* last resort below */ }
+    for (const u of trim.users ?? []) delete u.photo
     localStorage.setItem(KEY, JSON.stringify(trim))
   } catch { /* storage unavailable/full: keep running from memory */ }
 }
-
 function load(): DB {
   try {
     const raw = localStorage.getItem(KEY)
@@ -62,7 +72,7 @@ function load(): DB {
       if (!db.earnStates) db.earnStates = []
       if (!db.wishlist) db.wishlist = []
       if (!db.sec) db.sec = {}
-      if (!db.settings.payMethods) db.settings.payMethods = DEFAULT_PAY_METHODS
+      if (!Array.isArray(db.settings.payMethods)) db.settings.payMethods = [] // empty admin list stays empty — never resurrect seed methods
       // normalize payment methods to the structured model (bank / crypto kinds);
       // older saves carried free-text label+detail entries — infer the kind and
       // pull the account number / address out of the old detail text where possible
@@ -77,7 +87,6 @@ function load(): DB {
         if (kind === 'crypto' && out.label === 'Crypto Deposit' && out.detail) { const cm = out.detail.match(/^(\S+)\s*\(/); if (cm) out.label = cm[1] }
         return out
       })
-      if (!db.settings.payMethods.length) db.settings.payMethods = DEFAULT_PAY_METHODS
       db.tickets.forEach(tk => {
         if (!tk.messages) tk.messages = [{ id: tk.id + '-m1', from: 'user', text: tk.message ?? '', at: tk.createdAt }]
         if ((tk.status as any) === 'open') tk.status = 'pending'
@@ -111,6 +120,12 @@ interface Ctx {
   currency: string; currencyIsAuto: boolean; detectedCurrency: string; setCurrency: (code: string | null) => void; fmtMoney: (bdt: number) => string; fmtAmount: (bdt: number) => string; toBDT: (amount: number) => number; fromBDT: (bdt: number) => number
   toasts: Toast[]; toast: (t: Omit<Toast, 'id'>) => void; dismissToast: (id: string) => void
   login: (idOrEmail: string, password: string) => Promise<string | null>
+  /** Set when Firebase sign-in succeeded but the server profile was never
+   * bootstrapped (profile_not_bootstrapped / username_taken /
+   * registration_closed): the app must NOT be entered until setup finishes. */
+  pendingBootstrap: { email: string; username: string; name: string; phone: string; needsPin: boolean; reason: string } | null
+  completeBootstrap: (p: { username: string; name: string; phone: string; pin?: string; verifyGrant: string }) => Promise<string | null>
+  cancelBootstrap: () => void
   locked: boolean
   appInstalled: boolean
   devicePinSet: boolean
@@ -189,7 +204,7 @@ interface Ctx {
   adminReleaseStake: (userId: string, stakeId: string) => Promise<void>
   /** Clear ALL locked holdings: closes stakes, cancels pending cash outs, releases the rest to Available. */
   adminClearLocked: (userId: string) => Promise<void>
-  updateProfile: (p: Omit<Partial<User>, 'photo'> & { photo?: string | null }) => void
+  updateProfile: (p: Omit<Partial<User>, 'photo'> & { photo?: string | null }) => Promise<string | null>
   changePassword: (oldPw: string, newPw: string) => Promise<string | null>
   changePin: (oldPin: string, newPin: string) => Promise<string | null>
   stepUp: (password: string) => Promise<string | null>
@@ -198,17 +213,17 @@ interface Ctx {
   markTicketRead: (ticketId: string, asAdmin: boolean) => Promise<void>
   toggleWatch: (symbol: string) => void
   markAllRead: () => void; markRead: (id: string) => void
-  publishNews: (n: Omit<NewsItem, 'id' | 'date'> & { id?: string }) => void
-  deleteNews: (id: string) => void
-  updateSettings: (s: Partial<DB['settings']>) => void
-  toggleBanner: (id: string) => void
-  saveBanner: (b: { id?: string; title: string; subtitle: string; gradient: string; active: boolean }) => void
-  deleteBanner: (id: string) => void
-  moveBanner: (id: string, dir: 'up' | 'down') => void
+  publishNews: (n: Omit<NewsItem, 'id' | 'date'> & { id?: string }) => Promise<string | null>
+  deleteNews: (id: string) => Promise<string | null>
+  updateSettings: (s: Partial<DB['settings']>) => Promise<string | null>
+  toggleBanner: (id: string) => Promise<string | null>
+  saveBanner: (b: { id?: string; title: string; subtitle: string; gradient: string; active: boolean }) => Promise<string | null>
+  deleteBanner: (id: string) => Promise<string | null>
+  moveBanner: (id: string, dir: 'up' | 'down') => Promise<string | null>
   requestUpgrade: (toLevel: number) => Promise<string | null>
   decideUpgrade: (id: string, ok: boolean) => void
-  updateLevelDef: (level: number, patch: Partial<DB['levels'][number]>) => void
-  setUserLevel: (userId: string, level: number) => void
+  updateLevelDef: (level: number, patch: Partial<DB['levels'][number]>) => Promise<string | null>
+  setUserLevel: (userId: string, level: number) => Promise<string | null>
   adminResetPin: (userId: string, pin: string) => Promise<string | null>
   setUserLoanLimit: (userId: string, bdt: number | null) => Promise<string | null>
   addTicket: (subject: string, message: string) => Promise<string | null>
@@ -232,6 +247,9 @@ export const useApp = () => { const c = useContext(AppCtx); if (!c) throw new Er
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<DB>(load)
+  type PendingBoot = { email: string; username: string; name: string; phone: string; needsPin: boolean; reason: string; pinHash?: string; passwordHash?: string; fbUid?: string; localId?: string }
+  const [pendingBootstrap, setPendingBootstrap] = useState<PendingBoot | null>(null)
+  const suppressPersistRef = useRef(false)
   const [userId, setUserId] = useState<string | null>(() => localStorage.getItem(SESSION))
   // A quick refresh inside the SAME tab goes straight back in (no lock) — UNLESS
   // the app was explicitly locked (Log out, idle or away lock): that lock is
@@ -313,7 +331,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const dbRef = useRef(db); dbRef.current = db
 
-  useEffect(() => { persistDB(db) }, [db])
+  useEffect(() => { if (suppressPersistRef.current) { suppressPersistRef.current = false; return } persistDB(db) }, [db])
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
     try { localStorage.setItem('nova.theme', themePref) } catch { /* ignore */ }
@@ -443,7 +461,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...(su.kycDocType ? { kycDocType: su.kycDocType, kycDocNumber: su.kycDocNumber, kycSubmittedAt: su.kycSubmittedAt, ...(su.kycAutoChecks ? { kycAutoChecks: su.kycAutoChecks } : {}) } : {}),
     ...(su.adminScope ? { adminScope: su.adminScope } : {}),
     ...(su.pinFailCount !== undefined ? { pinFailCount: su.pinFailCount } : {}), ...(su.pinLockedUntil ? { pinLockedUntil: su.pinLockedUntil } : {}),
-    referralCode: su.referralCode || '', novaAddress: su.novaAddress || '', ...(su.photo ? { photo: su.photo } : {}), ...(su.loanLimitOverride !== undefined && su.loanLimitOverride !== null ? { loanLimitOverride: su.loanLimitOverride } : {}), ...(su.registrationCountry ? { registrationCountry: su.registrationCountry } : {}), ...(su.appBonusAt ? { appBonusAt: su.appBonusAt } : {}), referredBy: null, twoFA: false, level: su.level || 1, language: 'en',
+    referralCode: su.referralCode || '', novaAddress: su.novaAddress || '',
+    ...(su.referralCount !== undefined ? { referralCount: su.referralCount } : {}),
+    ...(su.referralTotal !== undefined ? { referralTotal: su.referralTotal } : {}),
+    ...(su.referralEarningsBdt !== undefined ? { referralEarningsBdt: su.referralEarningsBdt } : {}), ...(su.photo ? { photo: su.photo } : {}), ...(su.loanLimitOverride !== undefined && su.loanLimitOverride !== null ? { loanLimitOverride: su.loanLimitOverride } : {}), ...(su.registrationCountry ? { registrationCountry: su.registrationCountry } : {}), ...(su.appBonusAt ? { appBonusAt: su.appBonusAt } : {}), referredBy: su.referredBy ?? null, twoFA: false, level: su.level || 1, language: 'en',
     createdAt: su.createdAt || nowISO(), lastLogin: su.createdAt || nowISO(), sessions: [],
   })
   const mergeDirectoryInto = (d: DB, users: any[]) => {
@@ -477,6 +498,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (su.pinLockedUntil) existing.pinLockedUntil = su.pinLockedUntil; else delete existing.pinLockedUntil
         // Server-issued referral code replaces any local placeholder.
         if (su.referralCode) existing.referralCode = su.referralCode
+        if (su.referralCount !== undefined) existing.referralCount = su.referralCount
+        if (su.referralTotal !== undefined) existing.referralTotal = su.referralTotal
+        if (su.referralEarningsBdt !== undefined) existing.referralEarningsBdt = su.referralEarningsBdt
+        if (su.referredBy !== undefined) existing.referredBy = su.referredBy
         if (su.name || su.fullName) existing.name = su.name || su.fullName
         if ('photo' in su) existing.photo = su.photo || undefined
         if ('loanLimitOverride' in su) { if (su.loanLimitOverride === null || su.loanLimitOverride === undefined) delete existing.loanLimitOverride; else existing.loanLimitOverride = su.loanLimitOverride }
@@ -617,6 +642,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (fresh.length) d.notifications = [...fresh, ...d.notifications]
     }
     if (Array.isArray(state.sessions)) d.sessions = state.sessions
+    // Earn counters are server-authoritative when present (state.earn):
+    // check-in streak + today's claim counts + completed task ids replace
+    // the optimistic local counters on every pull, so a second device (or
+    // an admin reset) reconciles instead of showing stale availability.
+    const se = state.earn ?? state.earnState
+    if (se && typeof se === 'object') {
+      const num = (...ks: string[]) => { for (const k of ks) if (typeof se[k] === 'number') return se[k]; return undefined }
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
+      let es = d.earnStates.find(x => x.userId === localId)
+      if (!es) { es = { userId: localId, day: today, lastCheckin: '', streak: 0, ads: 0, spins: 0, scratches: 0, tasksDone: [], quizDay: '' }; d.earnStates.push(es) }
+      es.day = typeof se.day === 'string' ? se.day : today
+      const streak = num('streak', 'checkinStreak', 'checkInStreak'); if (streak !== undefined) es.streak = streak
+      if (typeof se.lastCheckin === 'string') es.lastCheckin = se.lastCheckin
+      else if (typeof se.lastCheckIn === 'string') es.lastCheckin = se.lastCheckIn
+      else if (se.checkedInToday === true || se.checkinClaimedToday === true) es.lastCheckin = today
+      else if (se.checkedInToday === false || se.checkinClaimedToday === false) { if (es.lastCheckin === today) es.lastCheckin = '' }
+      const ads = num('ads', 'adsToday', 'adClaims', 'adsClaimed'); if (ads !== undefined) es.ads = ads
+      const spins = num('spins', 'spinsToday', 'spinClaims', 'spinsClaimed'); if (spins !== undefined) es.spins = spins
+      const scratches = num('scratches', 'scratchesToday', 'scratchClaims', 'scratchesClaimed'); if (scratches !== undefined) es.scratches = scratches
+      const tasks = se.tasksDone ?? se.completedTasks ?? se.completedTaskIds ?? se.taskIds
+      if (Array.isArray(tasks)) es.tasksDone = tasks.filter((x: any) => typeof x === 'string')
+      if (typeof se.quizDay === 'string') es.quizDay = se.quizDay
+      else if (se.quizPlayedToday === true || se.quizDoneToday === true || se.quizClaimedToday === true) es.quizDay = today
+      else if (se.quizPlayedToday === false || se.quizDoneToday === false) { if (es.quizDay === today) es.quizDay = '' }
+    }
     canonicalizeSelf(d, localId)
   }
   const applyOverviewInto = (d: DB, ov: any) => {
@@ -685,6 +735,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     canonicalizeSelf(d, userIdRef.current)
   }
+  // Support/content admins don't get the full overview; the server serves
+  // them route-filtered slices via GET /v1/admin/scoped-data instead.
+  const applyScopedInto = (d: DB, sd: any) => {
+    const resolve = uidResolver(d)
+    const mapRows = (rows: any[]) => rows.map((r: any) => ({ ...r, userId: resolve(r.userId) }))
+    const tickets = sd?.tickets
+    if (Array.isArray(tickets)) {
+      const merged = mergeTicketMsgs(d.tickets, tickets)
+      const ids = new Set(merged.map((t: any) => t.id))
+      const ownLocal = d.tickets.filter(t => t.userId === userIdRef.current && !ids.has(t.id))
+      d.tickets = [...mapRows(merged), ...ownLocal]
+    }
+    const wishlist = sd?.cardWishlist ?? sd?.wishlist
+    if (Array.isArray(wishlist)) d.wishlist = mapRows(wishlist)
+    const auditLogs = sd?.auditLogs ?? sd?.audit
+    if (Array.isArray(auditLogs)) d.audit = auditLogs
+    if (Array.isArray(sd?.users)) mergeDirectoryInto(d, sd.users)
+    canonicalizeSelf(d, userIdRef.current)
+  }
   const applyMoneyResult = (r: any) => {
     if (!user) return
     if (r?.tickets) mutate(d => {
@@ -696,28 +765,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (r?.state?.emailPrefs) applyEmailPrefs(r.state.emailPrefs)
     if (r?.state) mutate(d => applyStateInto(d, user.id, r.state))
     if (r?.overview) mutate(d => applyOverviewInto(d, r.overview))
+    const scoped = r?.scoped ?? r?.scopedData
+    if (scoped) mutate(d => applyScopedInto(d, scoped))
   }
   // Re-pull the admin overview after a failed optimistic action, so the
   // panel snaps back to the server's truth.
   const resyncAdmin = async () => {
-    try { const ov = await apiGet('/v1/admin/overview'); if (ov?.overview) mutate(d => applyOverviewInto(d, ov.overview)) } catch { /* keep local state */ }
+    const scope = dbRef.current.users.find(x => x.id === userIdRef.current)?.adminScope ?? 'full'
+    try {
+      if (scope === 'support' || scope === 'content') {
+        const sd = await apiGet('/v1/admin/scoped-data')
+        if (sd) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
+      } else {
+        const ov = await apiGet('/v1/admin/overview'); if (ov?.overview) mutate(d => applyOverviewInto(d, ov.overview))
+      }
+    } catch { /* keep local state / empty states, never crash */ }
   }
   const serverUidOf = (localId: string): string | null => {
     const u = dbRef.current.users.find(x => x.id === localId)
     return u?.fbUid ?? (u?.stub ? u.id : null)
   }
   const hydrateServer = async (u: User) => {
+    let st: any = null
     try {
-      const st = await apiGet('/v1/state')
+      st = await apiGet('/v1/state')
+    } catch (e: any) {
+      // Saved session but the server profile was never bootstrapped: do not
+      // sit in a broken app — drop back to the completion flow.
+      if (errCode(e) === 'profile_not_bootstrapped' && firebaseAuth.currentUser) {
+        setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: 'profile_not_bootstrapped', pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
+        try { localStorage.removeItem(SESSION) } catch { /* ignore */ }
+        setUserId(null); setLocked(false)
+      }
+      return
+    }
+    try {
       if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
       if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
-      const dir = await apiGet('/v1/directory')
+      const dir = await apiGet('/v1/directory').catch(() => null)
       if (dir?.users) mutate(d => mergeDirectoryInto(d, dir.users))
-      if ((st?.state?.profile?.role ?? u.role) === 'admin') {
+      const role = st?.state?.profile?.role ?? u.role
+      const scope = st?.state?.profile?.adminScope ?? u.adminScope ?? 'full'
+      if (role === 'admin' && (scope === 'support' || scope === 'content')) {
+        // Scoped admins: tickets/wishlist/audit via scoped-data (the full
+        // overview is finance/full only). Failure = empty states, no crash.
+        const sd = await apiGet('/v1/admin/scoped-data').catch(() => null)
+        if (sd) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
+      } else if (role === 'admin') {
         const ov = await apiGet('/v1/admin/overview')
         if (ov?.overview) mutate(d => applyOverviewInto(d, ov.overview))
       }
-    } catch { /* offline or not bootstrapped yet: keep local state */ }
+    } catch { /* offline: keep local state */ }
   }
   const notifySelf = (title: string, body: string, kind: any, link?: string) => {
     if (user) mutate(d => notify(d, user.id, title, body, kind, link))
@@ -817,7 +915,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const cred = await signInWithEmailAndPassword(firebaseAuth, idOrEmail, password)
         const token = await cred.user.getIdToken()
         const me = await apiMe(token)
-        if (!me?.user) return 'Account not found on the server.'
+        if (!me?.user) {
+          // Firebase account exists but no server profile was ever created
+          // (registration interrupted before bootstrap). Don't enter a
+          // broken app — collect the missing details + email OTP instead.
+          setPendingBootstrap({ email: idOrEmail, username: '', name: '', phone: '', needsPin: true, reason: 'profile_not_bootstrapped', passwordHash: hashSecret(password), fbUid: cred.user.uid })
+          return 'bootstrap_incomplete'
+        }
         if (me.user.status === 'suspended') { await fbSignOut(firebaseAuth).catch(() => {}); return 'This account is suspended. Contact support.' }
         const nu: User = {
           id: uid('USR'), fbUid: cred.user.uid, name: me.user.fullName || me.user.username, username: me.user.username,
@@ -827,10 +931,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           createdAt: nowISO(), lastLogin: nowISO(), sessions: [{ id: 's1', device: 'Android · Chrome', at: nowISO(), current: true }],
         }
         mutate(d => { d.users.push(nu); d.wallets.push({ userId: nu.id, available: 0, locked: 0, holdings: {} }) })
-        localStorage.setItem(SESSION, nu.id); setUserId(nu.id); setLocked(false)
         // Bootstrap too (not just hydrate): this is what registers the
         // device session server-side and fills the PBKDF2 PIN verifier.
-        void syncServerProfile(token, nu)
+        // Awaited: a profile_not_bootstrapped / username_taken /
+        // registration_closed result routes to the completion flow
+        // instead of entering a half-set-up account.
+        const sync = await syncServerProfile(token, nu)
+        if (sync === 'bootstrap_incomplete') return 'bootstrap_incomplete'
+        localStorage.setItem(SESSION, nu.id); setUserId(nu.id); setLocked(false)
         return null
       } catch (e: any) {
         const code = e?.code || ''
@@ -885,15 +993,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     recordSuccess(u.id)
     mutate(d => { const du = d.users.find(x => x.id === u.id)!; du.lastLogin = nowISO(); if (fbUid) du.fbUid = fbUid })
-    localStorage.setItem(SESSION, u.id); setUserId(u.id); setLocked(false)
     try { localStorage.setItem('nw.lastLoginAt', String(Date.now())) } catch { /* ignore */ }
-    if (idToken) void syncServerProfile(idToken, u)
+    if (idToken) {
+      const sync = await syncServerProfile(idToken, { ...u, fbUid: fbUid ?? u.fbUid })
+      if (sync === 'bootstrap_incomplete') return 'bootstrap_incomplete'
+    }
+    localStorage.setItem(SESSION, u.id); setUserId(u.id); setLocked(false)
     return null
   }
   // After a Firebase sign-in: make sure the D1 rows exist (bootstrap), then
   // hydrate balances/transactions from the server — D1 is the source of
   // truth, including the role (promoting a user in D1 takes effect here).
-  const syncServerProfile = async (token: string, u: User) => {
+  const BOOT_BLOCK_CODES = ['profile_not_bootstrapped', 'username_taken', 'registration_closed', 'verify_required', 'email_verification_required']
+  const syncServerProfile = async (token: string, u: User): Promise<'ok' | 'bootstrap_incomplete'> => {
     try {
       // Only send pinHash when this device actually holds one (legacy local
       // account); an empty value must never overwrite the server PIN.
@@ -902,9 +1014,60 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const code = r?.user?.referralCode || r?.referralCode || r?.state?.profile?.referralCode
       if (code) mutate(d => { const du = d.users.find(x => x.id === u.id); if (du) du.referralCode = code })
     } catch (e: any) {
+      if (BOOT_BLOCK_CODES.includes(errCode(e))) {
+        setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: errCode(e), pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
+        return 'bootstrap_incomplete'
+      }
       toast({ kind: 'error', title: 'Wallet setup did not finish', body: (e?.message || 'Could not reach the server.') + ' Some features may not work until you log in again.' })
+      return 'ok' // transient failure: normal login continues as before
     }
     await hydrateServer(u)
+    return 'ok'
+  }
+  // Finish an interrupted registration: fresh email-OTP verifyGrant +
+  // bootstrap (the server heal path), then enter the app.
+  const completeBootstrap: Ctx['completeBootstrap'] = async (p) => {
+    const pend = pendingBootstrap
+    if (!pend) return 'No setup is pending. Please log in again.'
+    if (!/^[a-zA-Z0-9_.]{3,24}$/.test(p.username.trim())) return 'Username must be 3–24 characters: letters, numbers, dot or underscore only.'
+    if (p.name.trim().length < 3) return 'Enter your full name.'
+    const pinHash = pend.pinHash || (p.pin && /^\d{4}$/.test(p.pin) ? hashSecret(p.pin) : '')
+    if (!pinHash) return 'Set a 4-digit transaction PIN to finish setup.'
+    const token = await authToken()
+    if (!token) return 'Your sign-in expired. Please log in again to finish setup.'
+    let r: any
+    try {
+      r = await apiBootstrap(token, { username: p.username.trim().toLowerCase(), fullName: p.name.trim(), pinHash, phone: p.phone.trim(), sessionId: storedSessionId(), deviceLabel: deviceLabel(), verifyGrant: p.verifyGrant })
+    } catch (e: any) {
+      const code = errCode(e)
+      if (code === 'username_taken') { setPendingBootstrap({ ...pend, username: p.username.trim().toLowerCase(), reason: code }); return 'That username is already taken — please choose a different username below and try again.' }
+      if (code === 'registration_closed') { setPendingBootstrap({ ...pend, reason: code }); return 'New registrations are currently closed, so setup cannot be finished right now. Please contact support.' }
+      return e?.message || 'Setup could not be finished. Please try again.'
+    }
+    saveSessionId(r)
+    const refCode = r?.user?.referralCode || r?.referralCode || r?.state?.profile?.referralCode
+    let localId = pend.localId
+    mutate(d => {
+      let du = d.users.find(x => x.id === pend.localId) ?? d.users.find(x => pend.fbUid && x.fbUid === pend.fbUid) ?? d.users.find(x => x.email === pend.email)
+      if (!du) {
+        du = { id: uid('USR'), fbUid: pend.fbUid, name: p.name.trim(), username: p.username.trim().toLowerCase(), email: pend.email, phone: p.phone.trim(), passwordHash: pend.passwordHash ?? '', pinHash: '', role: 'user', status: 'active', kyc: 'unverified', level: 1, referralCode: refCode || '', referredBy: null, twoFA: false, language: langPref, createdAt: nowISO(), lastLogin: nowISO(), sessions: [{ id: rid(), device: deviceLabel(), at: nowISO(), current: true }] }
+        d.users.push(du); d.wallets.push({ userId: du.id, available: 0, locked: 0, holdings: {} })
+      } else {
+        du.username = p.username.trim().toLowerCase(); du.name = p.name.trim(); du.phone = p.phone.trim(); du.pinHash = ''; du.lastLogin = nowISO()
+        if (pend.fbUid) du.fbUid = pend.fbUid
+        if (refCode) du.referralCode = refCode
+      }
+      localId = du.id
+    })
+    setPendingBootstrap(null)
+    if (localId) { localStorage.setItem(SESSION, localId); setUserId(localId); setLocked(false) }
+    const me = dbRef.current.users.find(x => x.id === localId)
+    if (me) void hydrateServer(me)
+    return null
+  }
+  const cancelBootstrap: Ctx['cancelBootstrap'] = () => {
+    setPendingBootstrap(null)
+    void fbSignOut(firebaseAuth).catch(() => {})
   }
   // ---- Device quick login: PIN + fingerprint (WebAuthn), stored ONLY on this device ----
   const pinKey = (id: string) => 'nova.loginpin.' + id
@@ -976,7 +1139,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return null
   }
   const lockNow = () => { lastActiveRef.current = Date.now(); setLocked(true) }
-  const signOut = () => { setLocked(false); localStorage.removeItem(SESSION); setUserId(null); void fbSignOut(firebaseAuth).catch(() => {}) }
+  const signOut = () => {
+    // Clear the local DB and device session id: the next person on this
+    // device must not inherit balances/history, and the server session
+    // registration starts fresh at the next login. Theme/language stay.
+    setLocked(false); setPendingBootstrap(null)
+    try {
+      localStorage.removeItem(SESSION); localStorage.removeItem('nova.sessionId')
+      localStorage.removeItem(LOCKFLAG); localStorage.removeItem(LASTSEEN); localStorage.removeItem(KEY)
+      for (const k of Object.keys(localStorage)) if (k.startsWith('nw.adPending.')) localStorage.removeItem(k)
+    } catch { /* ignore */ }
+    suppressPersistRef.current = true
+    const fresh = seedDB(); dbRef.current = fresh; setDb(fresh)
+    setUserId(null); setAdminErrors([])
+    void fbSignOut(firebaseAuth).catch(() => {})
+  }
   const resetPassword: Ctx['resetPassword'] = (email, pin, newPassword) => {
     const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
     if (!u) return 'No account found for that email.'
@@ -1044,7 +1221,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await publicPost('/v1/password/reset', { email: email.trim().toLowerCase(), grant, newPassword })
     } catch (e: any) {
-      if ((e.code ?? e.message) === 'not_configured') return 'Email password reset is not fully set up yet. Please use the PIN method, or contact support.'
+      if (errCode(e) === 'not_configured') return 'Email password reset is not fully set up yet. Please use the PIN method, or contact support.'
       return e.message || 'Password reset failed.'
     }
     // Keep this device's local copy in sync (login also accepts the local
@@ -1065,8 +1242,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await publicPost('/v1/password/reset-by-pin', { email: email.trim().toLowerCase(), pin, newPassword })
     } catch (e: any) {
-      if ((e.code ?? e.message) === 'not_configured') return 'Password reset is not fully set up yet. Please contact support.'
-      if ((e.code ?? e.message) === 'account_not_on_server') return 'account_not_on_server'
+      if (errCode(e) === 'not_configured') return 'Password reset is not fully set up yet. Please contact support.'
+      if (errCode(e) === 'account_not_on_server') return 'account_not_on_server'
       return e.message || 'Password reset failed.'
     }
     const em = email.trim().toLowerCase()
@@ -1128,7 +1305,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const r = await apiPost('/v1/email-change/request-new', { newEmail: newEmail.trim().toLowerCase() })
       return { error: null, waitSeconds: Number(r.waitSeconds || 0) }
     } catch (e: any) {
-      if ((e.code ?? e.message) === 'stage_expired') return { error: 'stage_expired', waitSeconds: 0 }
+      if (errCode(e) === 'stage_expired') return { error: 'stage_expired', waitSeconds: 0 }
       return { error: e.message || 'Could not send the verification code.', waitSeconds: 0 }
     }
   }
@@ -1138,7 +1315,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (userId && r.email) mutate(d => { const du = d.users.find(x => x.id === userId); if (du) { du.email = r.email; du.emailVerified = true } })
       return null
     } catch (e: any) {
-      if ((e.code ?? e.message) === 'not_configured') return 'Email change is not fully set up yet. Please contact support.'
+      if (errCode(e) === 'not_configured') return 'Email change is not fully set up yet. Please contact support.'
       return e.message || 'Email change failed.'
     }
   }
@@ -1188,6 +1365,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let newFbUid: string | null = null
     let boot: any = null
     let bootErr = ''
+    let bootErrCode = ''
     try {
       const cred = await createUserWithEmailAndPassword(firebaseAuth, p.email, p.password)
       newFbUid = cred.user.uid
@@ -1199,7 +1377,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try { boot = await apiBootstrap(token, payload) }
       catch (e1: any) {
         await new Promise(r => setTimeout(r, 1000))
-        try { boot = await apiBootstrap(token, payload) } catch (e2: any) { bootErr = e2?.message || e1?.message || 'Could not reach the server.' }
+        try { boot = await apiBootstrap(token, payload) } catch (e2: any) { bootErr = e2?.message || e1?.message || 'Could not reach the server.'; bootErrCode = errCode(e2) || errCode(e1) }
       }
       saveSessionId(boot)
     } catch (e: any) {
@@ -1232,8 +1410,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notify(d, nu.id, 'Welcome to NovaWallet', 'Verify your KYC from your profile to unlock loans and higher limits.', 'info')
     })
     if (!boot) {
-      // Account exists in Firebase + locally (so the next login finds it
-      // and re-runs bootstrap), but do NOT enter the app half-set-up.
+      // Account exists in Firebase + locally, but do NOT enter the app
+      // half-set-up. Setup-block codes go straight to the completion flow
+      // (fresh OTP grant / new username); other failures keep the old
+      // sign-out-and-log-in message.
+      if (BOOT_BLOCK_CODES.includes(bootErrCode)) {
+        setPendingBootstrap({ email: p.email, username: p.username, name: p.name, phone: p.phone, needsPin: false, reason: bootErrCode, pinHash: hashSecret(p.pin), fbUid: newFbUid ?? undefined, localId: nu.id })
+        return 'bootstrap_incomplete'
+      }
       await fbSignOut(firebaseAuth).catch(() => {})
       return 'Your account was created, but wallet setup did not finish: ' + bootErr + ' Please tap Login above and log in — setup will complete automatically.'
     }
@@ -1274,12 +1458,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const requestWithdraw: Ctx['requestWithdraw'] = async (p) => {
     if (!user) return 'Not signed in'
-    const lk = lockError(user.id); if (lk) return lk
     if (badAmount(p.amount)) return 'Enter a valid amount.'
     if (user.status === 'frozen') return 'Your wallet is frozen. Contact support.'
     const lim = limitError(user, p.amount); if (lim) return lim
     try {
-      // The server verifies the transaction PIN (no local hash anymore).
+      // The server verifies the transaction PIN and owns the lockout.
       const r = await apiPost('/v1/withdraw', { method: p.method, amount: p.amount, destination: p.destination, pin: p.pin })
       recordSuccess(user.id)
       applyMoneyResult(r)
@@ -1288,10 +1471,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         notify(d, user.id, 'Cash out requested', 'Your cash out of ৳' + p.amount.toLocaleString() + ' is pending admin review.', 'withdraw')
       })
       return null
-    } catch (e: any) {
-      if (/pin/i.test(e?.code ?? '') || /incorrect.*pin|pin.*incorrect/i.test(e?.message ?? '')) return recordFail(user.id, 'Incorrect transaction PIN.')
-      return e.message
-    }
+    } catch (e: any) { return e.message } // server PIN lockout only — never double-count locally
   }
   const directWithdraw: Ctx['directWithdraw'] = async (p) => {
     if (!user) return 'Not signed in'
@@ -1342,13 +1522,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const verifyTxPin: Ctx['verifyTxPin'] = async (pin) => {
     if (!user) return 'Not signed in'
-    const lk = lockError(user.id); if (lk) return lk
+    // Server is the PIN-lockout authority: no local gate and no local
+    // fail-counting, so an admin PIN reset unlocks this device on the
+    // very next verify instead of waiting out a stale local lock.
     try {
       await apiPost('/v1/pin/verify', { pin })
       recordSuccess(user.id)
       return null
     } catch (e: any) {
-      if (/pin/i.test(e?.code ?? '') || /incorrect.*pin|pin.*incorrect/i.test(e?.message ?? '')) return recordFail(user.id, 'Incorrect transaction PIN.')
       return e?.message || 'Could not verify your PIN. Check your connection and try again.'
     }
   }
@@ -1358,8 +1539,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (p.toUserId === user.id) return 'You cannot send money to yourself.'
     if (user.status === 'frozen') return 'Your wallet is frozen.'
     const limS = limitError(user, p.amount); if (limS) return limS
-    const toUid = serverUidOf(p.toUserId)
-    if (!toUid) return 'Recipient is not available on the server yet.'
+    if (user.fbUid && p.toUserId === user.fbUid) return 'You cannot send money to yourself.'
+    // A recipient found via /v1/lookup may not be in the local directory —
+    // their id IS the server id, so pass it through (server validates).
+    const toUid = serverUidOf(p.toUserId) ?? p.toUserId
     try {
       const r = await apiPost('/v1/send', { toUserId: toUid, amount: p.amount, note: p.note })
       applyMoneyResult(r)
@@ -1434,6 +1617,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/earn/claim', { kind, ...(opts.taskId ? { taskId: opts.taskId } : {}), ...(opts.answers ? { answers: opts.answers } : {}) })
       applyMoneyResult(r)
+      if (r?.earn && user && !r?.state) mutate(d => applyStateInto(d, user.id, { wallet: walletOf(user.id), transactions: d.txs.filter(t => t.userId === user.id), deposits: d.deposits.filter(x => x.userId === user.id), withdrawals: d.withdrawals.filter(x => x.userId === user.id), loans: d.loans.filter(x => x.userId === user.id), stakes: d.stakes.filter(x => x.userId === user.id), earn: r.earn }))
       return { r }
     } catch (e: any) { return { err: e.message } }
   }
@@ -1694,36 +1878,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try { const r = await apiPost('/v1/admin/clear-locked', { userId: tUid }); applyMoneyResult(r) }
     catch (e: any) { toast({ kind: 'error', title: e.message }) }
   }
-  const updateProfile: Ctx['updateProfile'] = (p) => {
-    if (!user) return
+  const updateProfile: Ctx['updateProfile'] = async (p) => {
+    if (!user) return 'Not signed in'
+    const prev = { name: user.name, phone: user.phone, photo: user.photo }
     // photo: null means "removed" — it must reach the server as null so
     // avatar_url is cleared; undefined would be dropped from the JSON body
     // and the old photo would return on the next server pull.
     mutate(d => { Object.assign(d.users.find(u => u.id === user.id)!, p, { photo: p.photo ?? undefined }) })
-    // Name / phone / photo persist to the server — a local-only edit was
-    // wiped by the next server pull and never reached the admin's view.
-    if (p.name !== undefined || p.phone !== undefined || p.photo !== undefined) {
-      void (async () => {
-        try { const r = await apiPost('/v1/profile/update', { fullName: p.name, phone: p.phone, photo: p.photo }); applyMoneyResult(r) }
-        catch (e: any) { toast({ kind: 'error', title: 'Profile save failed', body: e.message }) }
-      })()
+    if (p.name === undefined && p.phone === undefined && p.photo === undefined) return null
+    try {
+      const r = await apiPost('/v1/profile/update', { fullName: p.name, phone: p.phone, photo: p.photo })
+      applyMoneyResult(r)
+      return null // success toast only after the server confirms
+    } catch (e: any) {
+      mutate(d => { const du = d.users.find(u => u.id === user.id); if (du) Object.assign(du, prev) })
+      return e?.message || 'Profile save failed. Please try again.'
     }
   }
   const changePassword: Ctx['changePassword'] = async (oldPw, newPw) => {
     if (!user) return 'Not signed in'
     const lk = lockError(user.id); if (lk) return lk
-    if (user.passwordHash !== hashSecret(oldPw)) return recordFail(user.id, 'Current password is incorrect.')
-    if (firebaseAuth.currentUser) {
-      // Firebase is the real password store: only report success (and
-      // only then update the local copy / send the security email) when
-      // it actually accepted the new password.
-      try { await fbUpdatePassword(firebaseAuth.currentUser, newPw) }
+    if (newPw.length < 6) return 'Password must be at least 6 characters.'
+    const fbUser = firebaseAuth.currentUser
+    if (fbUser) {
+      // Firebase is the real password store: reauthenticate with the
+      // current password (also cures requires-recent-login), and only
+      // then update — a rejection is an honest error and the local copy
+      // is never diverged by a local-only "success".
+      try {
+        await reauthenticateWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email || user.email, oldPw))
+      } catch (e: any) {
+        if (e?.code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
+        if (e?.code === 'auth/too-many-requests') return 'Too many failed attempts. Please wait a few minutes and try again.'
+        return recordFail(user.id, 'Current password is incorrect.')
+      }
+      try { await fbUpdatePassword(fbUser, newPw) }
       catch (e: any) {
-        if (e?.code === 'auth/requires-recent-login') return 'For security, this needs a fresh sign-in. Please log out, log in again, then change your password right away.'
         if (e?.code === 'auth/weak-password') return 'Password must be at least 6 characters.'
         if (e?.code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
         return 'Password change failed. Please try again.'
       }
+    } else if (user.fbUid) {
+      return 'Your sign-in session is not active on this device. Please log out, log in again, then change your password.'
+    } else if (user.passwordHash !== hashSecret(oldPw)) {
+      return recordFail(user.id, 'Current password is incorrect.')
     }
     recordSuccess(user.id)
     mutate(d => { d.users.find(u => u.id === user.id)!.passwordHash = hashSecret(newPw) })
@@ -1732,7 +1930,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
   const changePin: Ctx['changePin'] = async (oldPin, newPin) => {
     if (!user) return 'Not signed in'
-    const lk = lockError(user.id); if (lk) return lk
     if (!/^\d{4}$/.test(newPin)) return 'PIN must be exactly 4 digits.'
     try {
       // The server verifies the current PIN (no local hash anymore).
@@ -1742,8 +1939,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (r.state) mutate(d => applyStateInto(d, user.id, r.state))
       return null
     } catch (e: any) {
-      if (/pin/i.test(e?.code ?? '') || /incorrect.*pin|pin.*incorrect|current pin/i.test(e?.message ?? '')) return recordFail(user.id, 'Current PIN is incorrect.')
-      return e?.message || 'Could not change the PIN.'
+      return e?.message || 'Could not change the PIN.' // server lockout only
     }
   }
   const stepUp: Ctx['stepUp'] = async (password) => {
@@ -1763,7 +1959,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await apiPost('/v1/cards/wishlist', {})
       mutate(d => { const lu = d.users.find(x => x.id === user.id); if (lu) lu.cardWishlistJoined = true })
       return null
-    } catch (e: any) { return (e?.code ?? e?.message) === 'kyc_required' ? 'kyc_required' : (e?.message || 'Could not join the wishlist.') }
+    } catch (e: any) { return errCode(e) === 'kyc_required' ? 'kyc_required' : (e?.message || 'Could not join the wishlist.') }
   }
   const markTicketRead: Ctx['markTicketRead'] = async (ticketId, asAdmin) => {
     try {
@@ -1784,50 +1980,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Phase 3: news, banners and settings are server-authoritative — the
   // admin's edits go to the Worker and come back inside the overview, so
   // every device and every user sees the same content within seconds.
-  const publishNews: Ctx['publishNews'] = (n) => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/news', { item: n }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
+  // Admin content/settings saves AWAIT the server and return an error
+  // string or null — callers toast success only on null (previously these
+  // were fire-and-forget and success toasted even when the save failed).
+  const adminSave = async (path: string, body: unknown): Promise<string | null> => {
+    try { const r = await apiPost(path, body); applyMoneyResult(r); return null }
+    catch (e: any) { return e?.message || 'Save failed. Please try again.' }
   }
-  const deleteNews = (id: string) => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/news/delete', { id }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
-  }
+  const publishNews: Ctx['publishNews'] = (n) => adminSave('/v1/admin/news', { item: n })
+  const deleteNews: Ctx['deleteNews'] = (id) => adminSave('/v1/admin/news/delete', { id })
   const updateSettings: Ctx['updateSettings'] = (s) => {
     const clean = { ...s }
     ;(['minLoan', 'maxLoan', 'loanLimit'] as const).forEach(k => { if (typeof clean[k] === 'number') clean[k] = Math.round(clean[k]) })
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/settings', { settings: clean }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
+    return adminSave('/v1/admin/settings', { settings: clean })
   }
-  const toggleBanner = (id: string) => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/banners/toggle', { id }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
-  }
-  const saveBanner: Ctx['saveBanner'] = (b) => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/banners/save', b); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
-  }
-  const deleteBanner = (id: string) => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/banners/delete', { id }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
-  }
-  const moveBanner = (id: string, dir: 'up' | 'down') => {
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/banners/move', { id, dir }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: e.message }) }
-    })()
-  }
+  const toggleBanner: Ctx['toggleBanner'] = (id) => adminSave('/v1/admin/banners/toggle', { id })
+  const saveBanner: Ctx['saveBanner'] = (b) => adminSave('/v1/admin/banners/save', b)
+  const deleteBanner: Ctx['deleteBanner'] = (id) => adminSave('/v1/admin/banners/delete', { id })
+  const moveBanner: Ctx['moveBanner'] = (id, dir) => adminSave('/v1/admin/banners/move', { id, dir })
   const checkUsername: Ctx['checkUsername'] = async (username) => {
     try { const r = await publicPost('/v1/username/check', { username }); return { available: !!r.available, valid: r.valid !== false } }
     catch { return null }
@@ -1945,30 +2115,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       catch (e: any) { toast({ kind: 'error', title: e.message }) }
     })()
   }
-  const updateLevelDef: Ctx['updateLevelDef'] = (level, patch) => {
+  const updateLevelDef: Ctx['updateLevelDef'] = async (level, patch) => {
     const clean = { ...patch }
     ;(['dailyLimit', 'monthlyLimit', 'loanLimit', 'depositRequired', 'feeDiscountPct'] as const).forEach(k => { if (typeof clean[k] === 'number') clean[k] = Math.round(clean[k] as number) })
-    // Optimistic local mirror, then persist on the server so the edit
-    // survives refresh and reaches every device.
     mutate(d => {
       const def = d.levels.find(x => x.level === level); if (!def) return
       Object.assign(def, clean); audit(d, 'admin', 'level.update', 'Level ' + level)
     })
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/levels/def', { level, patch: clean }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: 'Level save failed', body: e.message }) }
-    })()
+    try { const r = await apiPost('/v1/admin/levels/def', { level, patch: clean }); applyMoneyResult(r); return null }
+    catch (e: any) { void resyncAdmin(); return e?.message || 'Level save failed.' }
   }
-  const setUserLevel: Ctx['setUserLevel'] = (userId2, level) => {
+  const setUserLevel: Ctx['setUserLevel'] = async (userId2, level) => {
     const suid = serverUidOf(userId2)
-    if (!suid) { toast({ kind: 'error', title: 'User not synced yet', body: 'This account has not synced with the server yet — wait a few seconds and try again.' }); return }
+    if (!suid) return 'User not synced yet — this account has not synced with the server yet. Wait a few seconds and try again.'
     mutate(d => {
       const u = d.users.find(x => x.id === userId2); if (u) { u.level = level; audit(d, 'admin', 'level.set', `${userId2} → Level ${level}`); notify(d, userId2, 'Account level changed', 'An admin set your account to Level ' + level + '.', 'security') }
     })
-    void (async () => {
-      try { const r = await apiPost('/v1/admin/set-level', { userId: suid, level }); applyMoneyResult(r) }
-      catch (e: any) { toast({ kind: 'error', title: 'Level change failed', body: e.message }) }
-    })()
+    try { const r = await apiPost('/v1/admin/set-level', { userId: suid, level }); applyMoneyResult(r); return null }
+    catch (e: any) { void resyncAdmin(); return e?.message || 'Level change failed.' }
   }
   const adminResetPin: Ctx['adminResetPin'] = async (userId2, pin) => {
     const suid = serverUidOf(userId2)
@@ -2005,7 +2169,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const resetDemo = () => { const fresh = seedDB(); persistDB(fresh); setDb(fresh) }
 
   const value: Ctx = {
-    db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, register, walletOf,
+    db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
     applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,

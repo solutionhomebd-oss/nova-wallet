@@ -150,9 +150,9 @@ export function EarnPage() {
   const todayL = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
   const rewardOptions = [
     { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + usd(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
-    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: usd(2) + '–' + usd(8) + ' per ad', badge: (ADS_PER_DAY - einfo.ads) + ' left today' },
-    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + usd(50), badge: (SPINS_PER_DAY - einfo.spins) + ' spins left' },
-    { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: 'Simple tasks, real rewards', badge: (EARN_TASKS.length - einfo.tasksDone.length) + ' open' },
+    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: usd(2) + '–' + usd(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
+    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + usd(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
+    { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: 'Simple tasks, real rewards', badge: Math.max(EARN_TASKS.length - einfo.tasksDone.length, 0) + ' open' },
     { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
     { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + usd(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
   ]

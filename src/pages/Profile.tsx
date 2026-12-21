@@ -7,7 +7,7 @@ import { apiPost } from '../lib/api'
 import { useMarket } from '../lib/market'
 import { Avatar, Badge, Btn, Card, Input, Modal, ModalActions, ModalDesc, ModalRow, PinBoxes, Select, useConfirm } from '../components/ui'
 import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
-import { fileToScaledDataUrl, fmtUSDT, fmtDateTime } from '../lib/utils'
+import { fileToScaledDataUrl, fmtUSDT, fmtDateTime, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { LANGUAGES } from '../lib/i18n'
 import { SuccessModal } from './Services'
 import { CURRENCIES, PINNED, currencyName } from '../lib/currencies'
@@ -408,7 +408,7 @@ export default function Profile() {
           <div className="flex flex-col items-center gap-2.5">
             <Avatar name={edit.name || user.name} size={84} photo={editPhoto} />
             <div className="flex gap-2">
-              <label className="px-3.5 py-2 rounded-xl border-2 border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"><Upload size={13} /> {editPhoto ? 'Change photo' : 'Add photo'}<input type="file" accept="image/*" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) setEditPhoto(await fileToScaledDataUrl(f, 256)); e.target.value = '' }} /></label>
+              <label className="px-3.5 py-2 rounded-xl border-2 border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"><Upload size={13} /> {editPhoto ? 'Change photo' : 'Add photo'}<input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setEditPhoto(await fileToScaledDataUrl(f, 256)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} /></label>
               {editPhoto && <button onClick={() => setEditPhoto(undefined)} className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-500">Remove</button>}
             </div>
             <p className="text-[11px] text-slate-400 text-center">Your photo shows next to your name everywhere — when people send you money, on the leaderboard, and across the app.</p>
@@ -417,7 +417,7 @@ export default function Profile() {
           <Input label={t('phone')} value={edit.phone} onChange={e => setEdit(s => ({ ...s, phone: e.target.value }))} />
           <Input label="Email" value={user.email} disabled />
         </div>
-        <ModalActions><Btn className="w-full py-3.5" onClick={() => { updateProfile({ ...edit, photo: editPhoto ?? null }); setModal(null); toast({ kind: 'success', title: 'Profile updated' }) }}>{t('save_changes')}</Btn></ModalActions>
+        <ModalActions><Btn className="w-full py-3.5" onClick={async () => { const e = await updateProfile({ ...edit, photo: editPhoto ?? null }); if (e) return toast({ kind: 'error', title: 'Profile save failed', body: e }); setModal(null); toast({ kind: 'success', title: 'Profile updated' }) }}>{t('save_changes')}</Btn></ModalActions>
       </Modal>
       <Modal open={modal === 'pw'} onClose={() => setModal(null)} title={t('p_password')}>
         <div className="flex flex-col items-center text-center mb-5">
@@ -545,7 +545,7 @@ export default function Profile() {
                   ) : (
                     <label className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 py-6 cursor-pointer font-bold text-sm text-violet-600">
                       <Upload size={18} /> {t('kyc_upload_photo')}
-                      <input type="file" accept="image/*" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) setKycDocPhoto(await fileToScaledDataUrl(f)) }} />
+                      <input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setKycDocPhoto(await fileToScaledDataUrl(f)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
                   )}
                 </div>
@@ -569,7 +569,7 @@ export default function Profile() {
                     {camErr && <p className="text-xs font-semibold text-amber-600">{t('camera_fallback')}</p>}
                     <label className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 py-4 cursor-pointer font-bold text-sm text-violet-600">
                       <Upload size={17} /> {t('kyc_upload_photo')}
-                      <input type="file" accept="image/*" capture="user" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) setKycFacePhoto(await fileToScaledDataUrl(f, 480)) }} />
+                      <input type="file" accept={RASTER_IMAGE_ACCEPT} capture="user" className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setKycFacePhoto(await fileToScaledDataUrl(f, 480)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
                   </div>
                 )}

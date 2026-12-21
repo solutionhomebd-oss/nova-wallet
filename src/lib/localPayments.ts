@@ -6,11 +6,12 @@
 // destinations stay the two universal choices: Bank Account / Crypto Wallet.
 
 import type { PayMethod } from './types'
-import { DEFAULT_PAY_METHODS } from './seed'
 
 export function depositMethods(_currency?: string, adminMethods?: PayMethod[]): PayMethod[] {
-  if (adminMethods?.length) return adminMethods
-  return DEFAULT_PAY_METHODS as PayMethod[]
+  // The admin-configured list is the only source. Empty stays empty — the
+  // Add Money channel then shows "Currently Unavailable" instead of a
+  // seed/demo account customers could send real money to.
+  return adminMethods ?? []
 }
 
 /** Display title for a method: bank name, or "USDT · Tron (TRC20)" for crypto. */

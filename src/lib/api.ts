@@ -16,7 +16,16 @@ export async function authToken(): Promise<string | null> {
   }
 }
 
+/** Error thrown by every API call: human message + machine `code` (branch
+ * on the code, never on message text) + HTTP status + raw payload. */
+export type ApiError = Error & { code?: string; status?: number; data?: any }
+export const errCode = (e: unknown): string => (e as ApiError | null)?.code ?? ''
+
 const ERROR_MESSAGES: Record<string, string> = {
+  step_up_required: 'For security, please re-enter your account password to continue.',
+  registration_closed: 'New registrations are currently closed. Please contact support.',
+  verify_required: 'Please verify your email with the code we sent to finish setting up your wallet.',
+  email_verification_required: 'Please verify your email with the code we sent to finish setting up your wallet.',
   scope_denied: 'Your admin role does not allow this action.',
   admin_only: 'This action is for admins only.',
   server_error: 'Something went wrong on the server. Please try again in a moment.',
@@ -54,9 +63,13 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 // Prefer a human sentence from the server (detail/error containing a
 // space); otherwise map the raw code to a friendly message.
-function serverError(data: any, status: number): Error {
+function serverError(data: any, status: number): ApiError {
   const detail = typeof data?.detail === 'string' ? data.detail : ''
-  const code = typeof data?.error === 'string' ? data.error : ''
+  // The machine code may arrive as `error`, `code`, or a code-like `detail`
+  // — preserve it on err.code in every case so callers can branch on
+  // step_up_required / level_required / session_revoked / etc.
+  const rawCode = typeof data?.error === 'string' ? data.error : typeof data?.code === 'string' ? data.code : ''
+  const code = rawCode && !rawCode.includes(' ') ? rawCode : detail && !detail.includes(' ') ? detail : rawCode
   let message: string
   if (detail.includes(' ')) message = detail
   else if (code.includes(' ')) message = code
@@ -64,9 +77,10 @@ function serverError(data: any, status: number): Error {
   else if (ERROR_MESSAGES[detail]) message = ERROR_MESSAGES[detail]
   else if (status >= 500) message = ERROR_MESSAGES.server_error
   else message = 'Something went wrong. Please try again.'
-  const err = new Error(message) as Error & { code?: string; status?: number }
-  if (code) err.code = code
+  const err = new Error(message) as ApiError
+  if (code && !code.includes(' ')) err.code = code
   err.status = status
+  err.data = data
   return err
 }
 
@@ -88,7 +102,7 @@ async function call(path: string, init: RequestInit): Promise<any> {
   if (!res.ok) {
     // This device's session was revoked from another device — drop the
     // local sign-in and start over from the login screen.
-    if (data.error === 'session_revoked') {
+    if (data.error === 'session_revoked' || data.code === 'session_revoked') {
       try { localStorage.removeItem('novawallet.session'); localStorage.removeItem('nova.sessionId') } catch { /* ignore */ }
       location.reload()
     }
@@ -133,6 +147,8 @@ export async function apiBootstrap(
 }
 
 export async function apiMe(token: string): Promise<any | null> {
+  // null = no server profile (not bootstrapped yet) or unreachable; the
+  // login flow treats a Firebase-authenticated null as "finish setup".
   try {
     const res = await fetch(API_BASE + '/v1/me', {
       headers: { Authorization: 'Bearer ' + token },

@@ -1,10 +1,8 @@
 import type { DB, LevelDef } from './types'
 
-export const DEFAULT_PAY_METHODS = [
-  { id: 'bank', kind: 'bank' as const, label: 'BRAC Bank', accountName: 'NovaWallet', accountNumber: '1501200000001', routing: '060261234', swift: 'BRAKBDDH', branch: 'Sylhet Branch' },
-  { id: 'crypto', kind: 'crypto' as const, label: 'USDT', network: 'Tron (TRC20)', accountName: 'NovaWallet', accountNumber: 'TNovaWalletAddressExample123456789' },
-]
-
+// No seed payment methods: the admin's list is authoritative and an empty
+// list must stay empty (customers see "Currently Unavailable"), never a
+// resurrected demo bank account / wallet address.
 export const DEFAULT_LEVELS: LevelDef[] = [
   { level: 1, name: 'Level 1', tagline: 'Start your wallet journey', dailyLimit: 25000, monthlyLimit: 200000, loanLimit: 0, depositRequired: 0, feeDiscountPct: 0, requirement: 'Default for every new account', gradient: 'from-slate-500 to-slate-700' },
   { level: 2, name: 'Level 2', tagline: 'For verified everyday users', dailyLimit: 50000, monthlyLimit: 500000, loanLimit: 30000, depositRequired: 10000, feeDiscountPct: 5, requirement: 'Total deposits 82.64 USDT OR 50 referrals', gradient: 'from-slate-400 to-slate-600' },
@@ -26,7 +24,7 @@ export function seedDB(): DB {
       { id: 'b3', title: 'Zero-fee USDT deposits', subtitle: 'Deposit crypto directly to your NovaWallet address.', gradient: 'from-emerald-600 via-teal-600 to-cyan-700', active: true },
     ],
     notifications: [],
-    settings: { sendFeePct: 0.5, cashoutFeePct: 1.5, referralPct: 5, loanRatePct: 12, minLoan: 1000, maxLoan: 100000, loanLimit: 100000, bdtPerUsd: 121, maintenance: false, platformName: 'NovaWallet', payMethods: DEFAULT_PAY_METHODS },
+    settings: { sendFeePct: 0.5, cashoutFeePct: 1.5, referralPct: 5, loanRatePct: 12, minLoan: 1000, maxLoan: 100000, loanLimit: 100000, bdtPerUsd: 121, maintenance: false, platformName: 'NovaWallet', payMethods: [] },
     audit: [], tickets: [], sessions: [],
     levels: DEFAULT_LEVELS,
     levelRequests: [], stakes: [], earnStates: [],

@@ -12,7 +12,7 @@ import { Logo } from '../components/Layout'
 const TURNSTILE_SITE_KEY = ''
 
 export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landing' | 'login' | 'register' }) {
-  const { login, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
+  const { login, pendingBootstrap, completeBootstrap, cancelBootstrap, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
   const navigate = useNavigate()
   const refCode = new URLSearchParams(window.location.search).get('ref') ?? (() => { try { return localStorage.getItem('nw_ref') ?? '' } catch { return '' } })()
   const [mode] = useState<'landing' | 'login' | 'register'>(refCode ? 'register' : initialMode)
@@ -53,6 +53,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   }
   const doLogin = async (id = loginId, pw = loginPw) => {
     const e = await login(id.trim().toLowerCase(), pw)
+    if (e === 'bootstrap_incomplete') { setErr(''); return } // completion flow below takes over
     if (e) { setErr(e); return }
     afterLogin(id)
   }
@@ -147,6 +148,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     if (form.password.length < 6) return setErr('Password must be at least 6 characters.')
     if (!/^\d{4}$/.test(form.pin)) return setErr('Transaction PIN must be exactly 4 digits.')
     const e = await register({ ...form, email: form.email.trim().toLowerCase(), username: form.username.trim().toLowerCase(), referralCode: form.referralCode.trim() || undefined, turnstileToken: tsToken || undefined, verifyGrant })
+    if (e === 'bootstrap_incomplete') { setErr(''); return }
     if (e) return setErr(e)
     try { localStorage.removeItem('nw_ref') } catch { /* ignore */ }
     toast({ kind: 'success', title: 'Account created', body: 'Welcome to NovaWallet.' })
@@ -199,6 +201,58 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
       setRegOtp(''); toast({ kind: 'success', title: 'New code sent', body: 'Check your inbox for the fresh 6-digit code.' })
     } finally { setRegBusy(false) }
   }
+  // ---- Bootstrap completion: Firebase sign-in worked but the server
+  // profile was never created (interrupted registration). Finish setup
+  // with a fresh email OTP grant instead of entering a broken account.
+  const [bootForm, setBootForm] = useState({ name: '', username: '', phone: '', pin: '' })
+  const [bootOtp, setBootOtp] = useState('')
+  const [bootSent, setBootSent] = useState(false)
+  const [bootBusy, setBootBusy] = useState(false)
+  const [bootGrantMode, setBootGrantMode] = useState<'verify' | 'password'>('verify')
+  useEffect(() => {
+    if (pendingBootstrap) {
+      setBootForm({ name: pendingBootstrap.name, username: pendingBootstrap.username, phone: pendingBootstrap.phone, pin: '' })
+      setBootOtp(''); setBootSent(false); setErr('')
+    }
+  }, [pendingBootstrap?.email, pendingBootstrap?.reason]) // eslint-disable-line react-hooks/exhaustive-deps
+  const sendBootCode = async () => {
+    if (!pendingBootstrap || bootBusy) return
+    setBootBusy(true)
+    try {
+      const r = await requestRegOtp(pendingBootstrap.email)
+      if (r.error) { setErr(r.error); return }
+      if (r.emailed) {
+        setBootGrantMode('verify'); setBootSent(true); setErr('')
+        if (r.waitSeconds > 0) toast({ kind: 'info', title: 'Please wait', body: 'A code was already sent — it stays valid for a little longer. Enter it below.' })
+        else toast({ kind: 'success', title: 'Verification code sent', body: 'Check your inbox for a 6-digit code.' })
+        return
+      }
+      // Verify-email flow unavailable for this address — fall back to the
+      // password-OTP grant (the server heal accepts a fresh grant).
+      const pr = await requestEmailOtp(pendingBootstrap.email)
+      if (pr.error) { setErr(pr.error); return }
+      if (!pr.emailed) { setErr('Email verification is not available right now. Please contact support to finish setting up your account.'); return }
+      setBootGrantMode('password'); setBootSent(true); setErr('')
+      toast({ kind: 'success', title: 'Verification code sent', body: 'Check your inbox for a 6-digit code.' })
+    } finally { setBootBusy(false) }
+  }
+  const finishBoot = async () => {
+    if (!pendingBootstrap || bootBusy) return
+    if (bootForm.name.trim().length < 3) return setErr('Enter your full name.')
+    if (!/^[a-z0-9_.]{3,24}$/.test(bootForm.username.trim().toLowerCase())) return setErr('Username must be 3–24 characters: lowercase letters, numbers, dot or underscore.')
+    if (pendingBootstrap.needsPin && !/^\d{4}$/.test(bootForm.pin)) return setErr('Set a 4-digit transaction PIN.')
+    if (bootOtp.length !== 6) return setErr('Enter the 6-digit code sent to your email.')
+    setBootBusy(true)
+    try {
+      const v = bootGrantMode === 'verify' ? await confirmRegOtp(pendingBootstrap.email, bootOtp) : await verifyEmailOtp(pendingBootstrap.email, bootOtp)
+      if (v.error || !v.grant) { setErr(v.error || 'Verification failed. Please check the code and try again.'); return }
+      const e = await completeBootstrap({ username: bootForm.username.trim().toLowerCase(), name: bootForm.name.trim(), phone: bootForm.phone.trim(), pin: bootForm.pin || undefined, verifyGrant: v.grant })
+      if (e) { setErr(e); setBootOtp(''); setBootSent(false); return }
+      setErr('')
+      toast({ kind: 'success', title: 'Wallet setup complete', body: 'Welcome to NovaWallet.' })
+      navigate('/')
+    } finally { setBootBusy(false) }
+  }
   const features = [
     { icon: ArrowDownToLine, t: t('act_add'), d: t('feat_add_d') },
     { icon: ArrowUpFromLine, t: t('act_cashout'), d: t('feat_cashout_d') },
@@ -218,7 +272,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     { icon: Globe, t: t('why_global_t'), d: t('why_global_d') },
   ]
   const steps: [string, string][] = [[t('how_1_t'), t('how_1_d')], [t('how_2_t'), t('how_2_d')], [t('how_3_t'), t('how_3_d')]]
-  if (mode === 'landing') return (
+  if (mode === 'landing' && !pendingBootstrap) return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 overflow-x-hidden">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[480px] bg-gradient-to-b from-violet-600/12 via-purple-500/6 to-transparent dark:from-violet-600/20" />
       <header className="relative max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
@@ -326,13 +380,45 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
         </div>
         <div className="rounded-[26px] p-[1.5px] bg-gradient-to-br from-violet-500/50 via-slate-200/60 to-cyan-400/50 dark:from-violet-500/60 dark:via-slate-700/50 dark:to-cyan-400/50 shadow-2xl shadow-violet-600/15">
         <div className="rounded-[25px] bg-white/95 dark:bg-slate-900/95 backdrop-blur p-6">
-          {step === 'auth' && <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 mb-5">
+          {step === 'auth' && !pendingBootstrap && <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 mb-5">
             {(['login', 'register'] as const).map(m => (
               <button key={m} onClick={() => { navigate(m === 'login' ? '/login' : '/register'); setErr(''); setRegStep('form') }} className={`py-2 rounded-xl text-sm font-bold ${mode === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{m === 'login' ? t('login') : t('register')}</button>
             ))}
           </div>}
           {err && <div className="mb-4 rounded-2xl bg-rose-100 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 px-4 py-3 text-sm font-semibold">{err}</div>}
-          {step === 'forgot' ? (
+          {pendingBootstrap ? (
+            <div className="space-y-4">
+              <div>
+                <p className="font-extrabold text-lg">Finish setting up your wallet</p>
+                <p className="text-sm text-slate-500 mt-1 leading-relaxed">
+                  {pendingBootstrap.reason === 'username_taken'
+                    ? 'That username is already taken. Choose a different username below, verify your email, and setup will finish.'
+                    : pendingBootstrap.reason === 'registration_closed'
+                      ? 'New registrations are currently closed. If you already created this account, verify your email below to finish setup — or contact support.'
+                      : 'Your account was created but wallet setup did not finish. Confirm your details and verify your email to complete it.'}
+                </p>
+                <p className="text-xs font-bold text-slate-400 mt-2">{pendingBootstrap.email}</p>
+              </div>
+              <Input label={t('full_name')} placeholder="Your name" value={bootForm.name} onChange={e => setBootForm(f => ({ ...f, name: e.target.value }))} />
+              <Input label={t('username')} placeholder="username" value={bootForm.username} onChange={e => setBootForm(f => ({ ...f, username: e.target.value }))} />
+              <Input label={t('phone')} placeholder="+880 1XXX-XXXXXX" value={bootForm.phone} onChange={e => setBootForm(f => ({ ...f, phone: e.target.value }))} />
+              {pendingBootstrap.needsPin && <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={bootForm.pin} onChange={e => setBootForm(f => ({ ...f, pin: e.target.value }))} />}
+              {!bootSent ? (
+                <Btn className="w-full py-3.5" disabled={bootBusy} onClick={sendBootCode}>{bootBusy ? <Loader2 size={17} className="animate-spin" /> : 'Send 6-digit verification code'}</Btn>
+              ) : (
+                <>
+                  <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
+                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{pendingBootstrap.email}</b>. It expires in 2 minutes.</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
+                  </div>
+                  <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={bootOtp} onChange={setBootOtp} />
+                  <Btn className="w-full py-3.5" disabled={bootOtp.length !== 6 || bootBusy} onClick={finishBoot}>{bootBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify & finish setup'}</Btn>
+                  <button onClick={sendBootCode} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+                </>
+              )}
+              <button onClick={() => { cancelBootstrap(); setErr('') }} className="w-full text-center text-sm font-bold text-slate-500">← Cancel and sign out</button>
+            </div>
+          ) : step === 'forgot' ? (
             <div className="space-y-4">
               <div>
                 <p className="font-extrabold text-lg">Reset your password</p>

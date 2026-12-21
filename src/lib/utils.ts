@@ -1,3 +1,7 @@
+/** Escape a value for interpolation into HTML (print receipts etc.). */
+export const escapeHtml = (v: unknown): string =>
+  String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+
 export const uid = (p = 'NW') =>
   p + '-' + Date.now().toString(36).toUpperCase().slice(-6) + Math.random().toString(36).slice(2, 6).toUpperCase()
 export const rid = () => Math.random().toString(36).slice(2, 10)
@@ -68,20 +72,43 @@ export const gradientFor = (seed: string) => {
 }
 export const initials = (name: string) => name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase()
 
-/** Read an image file and downscale it to a compact JPEG data URL (for KYC photos stored locally). */
-export function fileToScaledDataUrl(file: File, maxW = 720): Promise<string> {
+/** Raster images only — SVG uploads are rejected (stored-XSS vector when a
+ * receipt/avatar is later rendered). Use as the file input `accept` too. */
+export const RASTER_IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif'
+export const isRasterImage = (file: File): boolean =>
+  ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type.toLowerCase()) &&
+  !/\.svg$/i.test(file.name)
+
+/** Read an image file and recompress it to a JPEG data URL that fits
+ * `maxBytes` (default 900KB): progressive downscale + quality steps, so a
+ * tall screenshot is shrunk to fit instead of being rejected/dropped. */
+export function fileToScaledDataUrl(file: File, maxW = 720, maxBytes = 900_000): Promise<string> {
+  if (!isRasterImage(file)) return Promise.reject(new Error('Please choose a PNG, JPG, WebP or GIF image — SVG files are not accepted.'))
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file)
     const img = new Image()
     img.onload = () => {
-      const scale = Math.min(1, maxW / img.width)
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.round(img.width * scale); canvas.height = Math.round(img.height * scale)
-      canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
-      URL.revokeObjectURL(url)
-      resolve(canvas.toDataURL('image/jpeg', 0.72))
+      try {
+        // Cap both axes first (tall screenshots), then shrink until it fits.
+        const base = Math.min(1, maxW / img.width, (maxW * 3) / img.height)
+        let best = ''
+        for (const f of [1, 0.85, 0.7, 0.55, 0.42, 0.32, 0.24, 0.18]) {
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round(img.width * base * f))
+          canvas.height = Math.max(1, Math.round(img.height * base * f))
+          const ctx = canvas.getContext('2d')!
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height)
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          for (const q of [0.72, 0.6, 0.48, 0.38]) {
+            best = canvas.toDataURL('image/jpeg', q)
+            if (best.length <= maxBytes) { URL.revokeObjectURL(url); resolve(best); return }
+          }
+        }
+        URL.revokeObjectURL(url)
+        resolve(best) // smallest attempt — caller may still check the size
+      } catch (e) { URL.revokeObjectURL(url); reject(e) }
     }
-    img.onerror = reject
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image. Please try a different screenshot.')) }
     img.src = url
   })
 }

@@ -1,7 +1,7 @@
 // NovaWallet service worker — enables app install + fast repeat loads.
 // Strategy: navigations are network-first (a new deploy is never masked by a
 // stale page), hashed /assets/ files are cache-first (they are immutable).
-const CACHE = 'novawallet-pwa-v75'
+const CACHE = 'novawallet-pwa-v76'
 const INDEX = new URL('index.html', self.registration.scope)
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -30,7 +30,7 @@ self.addEventListener('push', (e) => {
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close()
-  const link = (e.notification.data && e.notification.data.link) || '/'
+  const link = (e.notification.data && (e.notification.data.link || e.notification.data.url)) || '/'
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
       for (const c of list) { if ('focus' in c) { c.navigate(link).catch(() => {}); return c.focus() } }
@@ -63,19 +63,4 @@ self.addEventListener('fetch', (e) => {
       }))
     )
   }
-})
-
-// Notification click: focus the running app and open the exact section the
-// notification points at (data.url), or open the app if it is not running.
-self.addEventListener('notificationclick', (e) => {
-  e.notification.close()
-  const target = (e.notification.data && e.notification.data.url) || self.registration.scope
-  e.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-      for (const c of list) {
-        if ('focus' in c) { c.focus(); if ('navigate' in c) c.navigate(target); return }
-      }
-      if (self.clients.openWindow) return self.clients.openWindow(target)
-    })
-  )
 })

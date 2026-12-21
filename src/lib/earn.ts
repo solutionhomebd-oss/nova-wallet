@@ -20,11 +20,6 @@ export const EARN_TASKS: EarnTask[] = [
   { id: 'rate', icon: '⭐', title: 'Rate us 5 stars', desc: 'Give NovaWallet a 5-star rating', reward: 25 },
 ]
 
-export interface QuizQ { q: string; options: string[]; answer: number }
-export const QUIZ: QuizQ[] = [
-  { q: 'What is BTC?', options: ['Bitcoin', 'Bitcash', 'Bytecoin', 'Bancor Token'], answer: 0 },
-  { q: 'Which of these is a stablecoin?', options: ['Bitcoin', 'Ethereum', 'USDT', 'Solana'], answer: 2 },
-  { q: 'What does KYC mean?', options: ['Keep Your Coins', 'Know Your Customer', 'Key Yield Code', 'Korean Yen Currency'], answer: 1 },
-  { q: 'What should you do with your wallet PIN?', options: ['Share it with support', 'Post it online', 'Never share it with anyone', 'Use your birthday'], answer: 2 },
-  { q: "What is a wallet's locked balance?", options: ['Money lost forever', 'Funds held for staking or pending requests', 'A fee the app charges', 'Coins you cannot see'], answer: 1 },
-]
+// Quiz questions come from GET /v1/earn/quiz (no answers in the bundle);
+// the server scores submitted answers. Shape only:
+export interface QuizQ { q: string; options: string[] }

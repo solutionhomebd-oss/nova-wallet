@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Award, CheckCircle2, Coins, Copy, FilePlus2, Gift, HandCoins, History as HistoryIcon, Share2, Trophy, Wallet, XCircle } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, Empty, FeatureOff, Input, Modal, ModalDesc, ModalRow, PinField, Select, StepBar, WizardNav } from '../components/ui'
-import { emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl } from '../lib/utils'
+import { emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { depositMethods, payMethodTitle, payMethodValue } from '../lib/localPayments'
 import { PageHead, ResultModal, SuccessModal } from './Services'
 
@@ -175,6 +175,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
           return (
             <div>
               <ModalDesc>Pay <b>{fmtMoney(loan.processingFee ?? 0)}</b> for loan {loan.id} using any option below — the same payment options as on the main website.</ModalDesc>
+              {methods.length === 0 && <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-sm font-semibold text-amber-700 dark:text-amber-200">Currently Unavailable — no payment methods are configured right now. Please contact support.</p>}
               <div className="space-y-2">
                 {methods.map(m => (
                   <button key={m.id} onClick={() => setFeeMethod(m.id)} className="w-full text-left">
@@ -190,7 +191,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                 </div>
               )}
               <div className="mt-4"><Input label="Your TrxID / sender number" value={feeRef} onChange={e => setFeeRef(e.target.value)} /></div>
-              <Btn className="w-full py-3.5 mt-4" disabled={feeBusy} onClick={async () => { if (feeBusy) return; if (!feeRef.trim()) return toast({ kind: 'error', title: 'Enter the TrxID or sender number' }); setFeeBusy(true); const err = await (submitLoanFee(loan.id, sel ? payMethodTitle(sel) : '', feeRef.trim()) as unknown as Promise<string | null | undefined>).finally(() => setFeeBusy(false)); if (typeof err === 'string' && err) return toast({ kind: 'error', title: err }); setFeePay(null); setOkModal({ title: 'Processing fee submitted ✓', rows: [['Loan', loan.id], ['Fee', fmtMoney(loan.processingFee ?? 0)], ['Status', 'Pending verification'], ['Note', 'The admin will confirm your payment shortly.']] }) }}>{feeBusy ? 'Submitting…' : 'Submit payment'}</Btn>
+              <Btn className="w-full py-3.5 mt-4" disabled={feeBusy || !sel} onClick={async () => { if (feeBusy || !sel) return; if (!feeRef.trim()) return toast({ kind: 'error', title: 'Enter the TrxID or sender number' }); setFeeBusy(true); const err = await (submitLoanFee(loan.id, sel ? payMethodTitle(sel) : '', feeRef.trim()) as unknown as Promise<string | null | undefined>).finally(() => setFeeBusy(false)); if (typeof err === 'string' && err) return toast({ kind: 'error', title: err }); setFeePay(null); setOkModal({ title: 'Processing fee submitted ✓', rows: [['Loan', loan.id], ['Fee', fmtMoney(loan.processingFee ?? 0)], ['Status', 'Pending verification'], ['Note', 'The admin will confirm your payment shortly.']] }) }}>{feeBusy ? 'Submitting…' : 'Submit payment'}</Btn>
             </div>
           )
         })()}
@@ -416,7 +417,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                     <label className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 px-4 py-3 cursor-pointer">
                       {idPhoto ? <img src={idPhoto} alt="ID document" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">🪪</span>}
                       <span className="text-sm font-bold text-violet-600">{idPhoto ? 'ID photo added — tap to change' : 'Tap to upload your ' + idType + ' photo'}</span>
-                      <input type="file" accept="image/*" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) setIdPhoto(await fileToScaledDataUrl(f)) }} />
+                      <input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setIdPhoto(await fileToScaledDataUrl(f)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
                   </div>
                   <div>
@@ -424,7 +425,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                     <label className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 px-4 py-3 cursor-pointer">
                       {photo ? <img src={photo} alt="Applicant" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">📷</span>}
                       <span className="text-sm font-bold text-violet-600">{photo ? 'Photo added — tap to change' : 'Tap to upload your photo'}</span>
-                      <input type="file" accept="image/*" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) setPhoto(await fileToScaledDataUrl(f)) }} />
+                      <input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setPhoto(await fileToScaledDataUrl(f)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
                   </div>
                   <Input label="Guarantor — full name" value={gName} onChange={e => setGName(e.target.value)} />

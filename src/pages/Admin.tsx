@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2 } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useApp } from '../lib/store'
-import { apiGet, apiPost } from '../lib/api'
+import { apiGet, apiPost, errCode } from '../lib/api'
 import { Avatar, Badge, Btn, Card, Empty, Input, Modal, Select, TxDirIcon, statusTone } from '../components/ui'
 import LogoLoader, { PageLoader } from '../components/LogoLoader'
 import { fmtDateTime, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
@@ -76,7 +76,7 @@ export default function Admin() {
   // Phase 3 UI state: feature switches, broadcast composer, global
   // search and the System Health API probe.
   const [feat, setFeat] = useState<any>(null)
-  useEffect(() => { if (tab === 'features') setFeat({ deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- re-seed from server settings each time the tab opens
+  useEffect(() => { if (tab === 'features') { const f = { deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) }; setFeat(f); setFeatSeed(JSON.stringify(f)) } }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- re-seed from server settings each time the tab opens
   const [bcTitle, setBcTitle] = useState(''); const [bcBody, setBcBody] = useState(''); const [bcBusy, setBcBusy] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false); const [searchQ, setSearchQ] = useState('')
   const [apiHealth, setApiHealth] = useState<any>(null)
@@ -139,7 +139,7 @@ export default function Admin() {
     setKycPhotos(m => ({ ...m, [u.id]: 'loading' }))
     const uid = u.fbUid ?? u.id
     apiGet('/v1/admin/kyc/' + uid).then(r => setKycPhotos(m => ({ ...m, [u.id]: { docPhoto: r?.kyc?.docPhoto ?? u.kycDocPhoto, facePhoto: r?.kyc?.facePhoto ?? u.kycFacePhoto } }))).catch((e: any) => {
-      if (String(e?.message || '').includes('step_up_required')) {
+      if (errCode(e) === 'step_up_required') {
         // Identity documents need a fresh password check first (step-up);
         // ask for the password, then retry. The view itself is audit-logged.
         setKycPhotos(m => { const n = { ...m }; delete n[u.id]; return n })
@@ -189,26 +189,50 @@ export default function Admin() {
   const [bannerForm, setBannerForm] = useState<any>(null)
   const [setForm, setSetForm] = useState({ ...db.settings })
   // Re-seed the settings form from the latest server settings every time
-  // the tab opens — the mount-time snapshot went stale and Save clobbered
-  // newer fees/payMethods changed elsewhere.
-  useEffect(() => { if (tab === 'settings') setSetForm({ ...db.settings }) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the tab opens AND when hydration lands while the form is still
+  // pristine (untouched since seeding) — the mount-time snapshot went
+  // stale and Save clobbered newer fees changed elsewhere. A dirty form
+  // is never overwritten; Save sends only fields changed vs the seed.
+  const [setSeed, setSetSeed] = useState(() => JSON.stringify(db.settings))
+  useEffect(() => { if (tab === 'settings') { setSetForm({ ...db.settings }); setSetSeed(JSON.stringify(db.settings)) } }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (tab !== 'settings') return
+    if (JSON.stringify(setForm) === setSeed && JSON.stringify(db.settings) !== setSeed) { setSetForm({ ...db.settings }); setSetSeed(JSON.stringify(db.settings)) }
+  }, [db.settings, tab]) // eslint-disable-line react-hooks/exhaustive-deps
   const [pmList, setPmList] = useState<PayMethod[] | null>(null)
-  useEffect(() => { if (tab === 'payments') setPmList(db.settings.payMethods.map(m => ({ ...m }))) }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- fresh list each time the tab opens
+  const [pmSeed, setPmSeed] = useState('')
+  useEffect(() => { if (tab === 'payments') { setPmList(db.settings.payMethods.map(m => ({ ...m }))); setPmSeed(JSON.stringify(db.settings.payMethods)) } }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps -- fresh list each time the tab opens
+  useEffect(() => {
+    if (tab !== 'payments' || !pmList) return
+    if (JSON.stringify(pmList) === pmSeed && JSON.stringify(db.settings.payMethods) !== pmSeed) { setPmList(db.settings.payMethods.map(m => ({ ...m }))); setPmSeed(JSON.stringify(db.settings.payMethods)) }
+  }, [db.settings.payMethods, tab]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Features form: same pristine-reseed on hydration.
+  const [featSeed, setFeatSeed] = useState('')
+  useEffect(() => {
+    if (tab !== 'features' || !feat) return
+    const live = JSON.stringify({ deposits: true, withdrawals: true, trading: true, loans: true, registration: true, ...(db.settings.features ?? {}) })
+    if (JSON.stringify(feat) === featSeed && live !== featSeed) { setFeat(JSON.parse(live)); setFeatSeed(live) }
+  }, [db.settings.features, tab]) // eslint-disable-line react-hooks/exhaustive-deps
   const [pmEdit, setPmEdit] = useState<{ idx: number | null; draft: PayMethod } | null>(null)
   const [pmDel, setPmDel] = useState<PayMethod | null>(null)
   const savePm = () => {
     if (!pmEdit || !pmList) return
     const d = pmEdit.draft
     if (!d.label.trim()) return toast({ kind: 'error', title: d.kind === 'crypto' ? 'Enter the coin / asset' : d.kind === 'bank' ? 'Enter the bank name' : d.kind === 'mfs' ? 'Enter the provider name' : 'Enter a name' })
-    const dup = pmList.some((m, j) => j !== pmEdit.idx && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'crypto' ? (m.network ?? '') === (d.network ?? '') : ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? ''))))
+    const live = db.settings.payMethods
+    const dup = live.some(m => m.id !== d.id && m.kind === d.kind && (m.label ?? '').trim().toLowerCase() === d.label.trim().toLowerCase() && (d.kind === 'crypto' ? (m.network ?? '') === (d.network ?? '') : ((d.accountNumber ?? '') !== '' && (m.accountNumber ?? '') === (d.accountNumber ?? ''))))
     if (dup) return toast({ kind: 'error', title: 'Already added', body: 'This payment method is already in the list.' })
-    const next = pmEdit.idx === null ? [...pmList, d] : pmList.map((m, j) => j === pmEdit.idx ? d : m)
-    setPmList(next); void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method saved', body: 'Add Money now shows the updated list.' }); setPmEdit(null)
+    // Apply the edit onto the LIVE list (by id), never the tab-open
+    // snapshot — a method added/removed elsewhere must not be clobbered.
+    const next = pmEdit.idx === null ? [...live, d] : live.map(m => m.id === d.id ? d : m)
+    void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method saved', body: 'Add Money now shows the updated list.' }).then(ok => { if (ok) { setPmList(next.map(m => ({ ...m }))); setPmSeed(JSON.stringify(next)) } })
+    setPmEdit(null)
   }
   const deletePm = () => {
     if (!pmDel || !pmList) return
-    const next = pmList.filter(m => m.id !== pmDel.id)
-    setPmList(next); void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method removed', body: 'Customers no longer see it in Add Money.' }); setPmDel(null)
+    const next = db.settings.payMethods.filter(m => m.id !== pmDel.id)
+    void confirmToast(updateSettings({ payMethods: next }) as unknown, { kind: 'success', title: 'Payment method removed', body: 'Customers no longer see it in Add Money.' }).then(ok => { if (ok) { setPmList(next.map(m => ({ ...m }))); setPmSeed(JSON.stringify(next)) } })
+    setPmDel(null)
   }
   const [levelForms, setLevelForms] = useState<Record<number, any>>({})
   const [feeInputs, setFeeInputs] = useState<Record<string, string>>({})
@@ -552,7 +576,7 @@ export default function Admin() {
             <div className="grid grid-cols-3 gap-3">
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Commission rate</p><p className="text-xl font-extrabold mt-1">{db.settings.referralPct}%</p></Card>
               <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Total paid</p><p className="text-xl font-extrabold mt-1">{usdt(stats.refPaid)}</p></Card>
-              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Referred users</p><p className="text-xl font-extrabold mt-1">{db.users.reduce((sum, u) => sum + (u.referralTotal ?? u.referralCount ?? 0), 0) || db.users.filter(u => u.referredBy).length}</p></Card>
+              <Card className="p-4 text-center"><p className="text-[11px] uppercase font-bold text-slate-400">Referred users</p><p className="text-xl font-extrabold mt-1">{Math.max(db.users.reduce((sum, u) => sum + (u.referralTotal ?? u.referralCount ?? 0), 0), db.users.filter(u => u.referredBy).length)}</p></Card>
             </div>
             <Card className="p-5">
               <h3 className="font-extrabold mb-2">Suspicious referral check</h3>
@@ -600,10 +624,10 @@ export default function Admin() {
                 <div key={b.id} className={`rounded-3xl bg-gradient-to-br ${b.gradient} text-white p-4 mb-2 flex items-center gap-3`}>
                   <div className="flex-1 min-w-0"><p className="font-extrabold">{b.title}</p><p className="text-white/80 text-sm">{b.subtitle}</p></div>
                   <div className="flex flex-col gap-1.5 shrink-0">
-                    <button onClick={() => toggleBanner(b.id)} className="rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">{b.active ? 'Active — tap to hide' : 'Hidden — tap to show'}</button>
+                    <button onClick={() => void confirmToast(toggleBanner(b.id) as unknown, { kind: 'success', title: b.active ? 'Banner hidden' : 'Banner shown' })} className="rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">{b.active ? 'Active — tap to hide' : 'Hidden — tap to show'}</button>
                     <div className="flex gap-1.5">
-                      <button onClick={() => moveBanner(b.id, 'up')} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">↑ Up</button>
-                      <button onClick={() => moveBanner(b.id, 'down')} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">↓ Down</button>
+                      <button onClick={() => void confirmToast(moveBanner(b.id, 'up') as unknown, { kind: 'success', title: 'Banner moved up' })} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">↑ Up</button>
+                      <button onClick={() => void confirmToast(moveBanner(b.id, 'down') as unknown, { kind: 'success', title: 'Banner moved down' })} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">↓ Down</button>
                     </div>
                     <div className="flex gap-1.5">
                       <button onClick={() => setBannerForm({ ...b })} className="flex-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold">Edit</button>
@@ -929,7 +953,7 @@ export default function Admin() {
               </div>
               <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Maintenance mode
                 <input type="checkbox" checked={setForm.maintenance} onChange={e => setSetForm(s => ({ ...s, maintenance: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
-              <Btn className="w-full" onClick={() => { const { payMethods: _pm, features: _feat, ...rest } = setForm; void confirmToast(updateSettings(rest) as unknown, { kind: 'success', title: 'Settings saved' }) }}>Save settings</Btn>
+              <Btn className="w-full" onClick={() => { const seed = JSON.parse(setSeed || '{}'); const { payMethods: _pm, features: _feat, ...rest } = setForm; const changed: Record<string, unknown> = {}; for (const [k, v] of Object.entries(rest)) if (JSON.stringify(v) !== JSON.stringify(seed[k])) changed[k] = v; if (!Object.keys(changed).length) return toast({ kind: 'info', title: 'No changes to save' }); void confirmToast(updateSettings(changed as Partial<typeof setForm>) as unknown, { kind: 'success', title: 'Settings saved' }).then(ok => { if (ok) setSetSeed(JSON.stringify({ ...db.settings, ...changed })) }) }}>Save settings</Btn>
               <p className="text-xs text-slate-400">Payment methods supported: Bank Transfer and Crypto Deposit — the same in every region. Cryptocurrencies: 32 coins with live market data. Admin roles: Full (owner), Finance, Content, Support — enforced by the server on every request.</p>
             </Card>
           </div>
@@ -1163,6 +1187,9 @@ export function AdminUserPage() {
   useEffect(() => { setMLoanLimit(u?.loanLimitOverride ? String(Math.round(u.loanLimitOverride / db.settings.bdtPerUsd * 100) / 100) : '') }, [userId]) // eslint-disable-line react-hooks/exhaustive-deps
   const copyTxId = async (id: string) => { try { await navigator.clipboard.writeText(id); toast({ kind: 'success', title: 'Copied', body: id }) } catch { toast({ kind: 'error', title: 'Copy failed', body: id }) } }
   const myScope = user?.adminScope ?? 'full'
+  // Support/content admins have no money data (no overview payload) —
+  // hide money sections/balances instead of showing fake zeros.
+  const canSeeMoney = myScope === 'full' || myScope === 'finance'
   if (!user) return null
   if (!u) return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -1222,7 +1249,9 @@ export function AdminUserPage() {
                   </div>
                 </div>
                 <div className="mt-3.5 rounded-2xl bg-black/25 px-3.5 py-2.5 flex items-end justify-between gap-3">
-                  <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wider text-white/60">Total balance · incl. locked + crypto</p><p className="font-extrabold text-xl leading-tight truncate">{usdt(totalWealth)}</p></div>
+                  {canSeeMoney
+                    ? <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wider text-white/60">Total balance · incl. locked + crypto</p><p className="font-extrabold text-xl leading-tight truncate">{usdt(totalWealth)}</p></div>
+                    : <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wider text-white/60">Balance</p><p className="font-bold text-sm leading-tight">Hidden for your admin role</p></div>}
                   <p className="text-[11px] font-semibold text-white/60 text-right shrink-0">Joined<br /><span className="text-white/85">{fmtDateTime(u.createdAt)}</span></p>
                 </div>
               </div>
@@ -1234,7 +1263,7 @@ export function AdminUserPage() {
                 <p className="font-extrabold">Sections</p>
                 <button onClick={() => setDrawerOpen(false)} aria-label="Close menu" className="p-2 rounded-full bg-slate-100 dark:bg-slate-800"><X size={16} /></button>
               </div>
-              {USER_SECTION_GROUPS.map(g => (
+              {USER_SECTION_GROUPS.filter(g => canSeeMoney || g.label !== 'Money').map(g => (
                 <div key={g.label} className="mt-3">
                   <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 px-2 mb-1.5">{g.label}</p>
                   <div className="space-y-1">
@@ -1252,8 +1281,9 @@ export function AdminUserPage() {
         <div>
           <div className="flex-1 min-w-0 space-y-4">
             {section === 'overview' && (<>
-{/* Balance cards */}
-              <div className="grid grid-cols-2 gap-2.5">
+{/* Balance cards (money scopes only — never fake zeros) */}
+              {!canSeeMoney && <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-sm text-slate-500">Balances and money history are hidden for your admin role. Support tickets, KYC status and account details below are live.</div>}
+              {canSeeMoney && <div className="grid grid-cols-2 gap-2.5">
                 <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400 flex items-center gap-1.5"><Wallet size={13} /> Available cash</p>
                   <p className="font-extrabold text-lg mt-1">{usdt(sw?.available ?? 0)}</p>
@@ -1274,8 +1304,8 @@ export function AdminUserPage() {
                   <p className="font-extrabold text-lg mt-1">{usdt(cryptoValueBdt)}</p>
                   <p className="text-[11px] text-slate-400 font-semibold">{holdings.length} asset{holdings.length === 1 ? '' : 's'} held</p>
                 </div>
-              </div>
-              {holdings.length > 0 && (
+              </div>}
+              {canSeeMoney && holdings.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 -mt-1">
                   {holdings.map(([sym, a]) => (
                     <span key={sym} className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-extrabold">{sym} · {a} <span className="text-slate-400 font-bold">({fmtUSDT(a * priceOfA(sym))})</span></span>

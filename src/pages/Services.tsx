@@ -7,7 +7,7 @@ import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input,
 import { fmtDateTime, fmtUSDT } from '../lib/utils'
 import type { User } from '../lib/types'
 
-import { depositMethods, withdrawMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
+import { depositMethods, CRYPTO_NETWORK_LABELS, payMethodTitle, payMethodValue } from '../lib/localPayments'
 
 function PageHead({ title, sub }: { title: string; sub: string }) {
   return <div className="mb-5 anim-fade-up"><h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">{title}</h1><p className="text-sm text-slate-500 mt-0.5">{sub}</p></div>
@@ -49,8 +49,12 @@ const COIN_BG: Record<string, string> = { USDT: 'bg-emerald-500', USDC: 'bg-sky-
  * then a deposit screen with QR + address + network warning. The backend is
  * unchanged — the deposit is still submitted for admin approval. */
 export function AddMoney() {
-  const { addDeposit, db, user, toast, t, currency, fmtMoney, toBDT } = useApp()
-  const depMethods = depositMethods(currency, db.settings.payMethods)
+  const { addDeposit, db, user, toast, t } = useApp()
+  // Deposits are USDT-only (owner's rule): the list is exactly the USDT
+  // methods configured in Admin -> Payment Methods, titled by network.
+  const allMethods = depositMethods(undefined, db.settings.payMethods)
+  const usdtMethods = allMethods.filter(m => m.kind === 'crypto' && m.label.toUpperCase() === 'USDT')
+  const depMethods = usdtMethods.length ? usdtMethods : allMethods
   const [view, setView] = useState<'methods' | 'deposit'>('methods')
   const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [trx, setTrx] = useState(''); const [receipt, setReceipt] = useState('')
   const [done, setDone] = useState(false); const [lastAmt, setLastAmt] = useState(0)
@@ -62,10 +66,11 @@ export function AddMoney() {
   const activeMethod = depMethods.find(m => m.id === method) ?? depMethods[0]
   const isCrypto = activeMethod.kind === 'crypto'
   const methodLabel = payMethodTitle(activeMethod)
-  const amtBDT = Math.round(toBDT(Number(amount) || 0))
-  const bonusAmt = Math.round(amtBDT * bonusPct / 100)
+  const amtUSDT = Number(amount) || 0
+  const amtBDT = Math.round(amtUSDT * db.settings.bdtPerUsd)
+  const bonusUSDT = amtUSDT * bonusPct / 100
   const submit = async () => {
-    if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Enter an amount of at least ' + fmtMoney(10) })
+    if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Enter an amount of at least ' + fmtUSDT(10 / db.settings.bdtPerUsd) })
     if (!isCrypto && trx.trim().length < 6) return toast({ kind: 'error', title: 'Enter the payment Transaction ID' })
     const depErr = await addDeposit({ method: methodLabel, amount: amtBDT, trxId: trx.trim() || 'CRYPTO-' + Date.now(), receipt: receipt || undefined, methodId: activeMethod.id, kind: activeMethod.kind, verification: activeMethod.verification ?? 'manual' })
     if (depErr) return toast({ kind: 'error', title: depErr })
@@ -116,8 +121,8 @@ export function AddMoney() {
                 className="w-full text-left rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-4 flex items-center gap-3.5 active:scale-[0.99] transition shadow-sm">
                 {coinIcon(m.label, m.kind)}
                 <span className="flex-1 min-w-0">
-                  <span className="block font-extrabold text-slate-900 dark:text-white">{m.label}</span>
-                  <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? (m.network ?? '') : 'Bank transfer'}</span>
+                  <span className="block font-extrabold text-slate-900 dark:text-white">{m.kind === 'crypto' ? (m.network ?? m.label) : m.label}</span>
+                  <span className="block text-xs text-slate-500 mt-0.5 truncate">{m.kind === 'crypto' ? m.label : 'Bank transfer'}</span>
                   <span className="block text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{t('dep_fee_free')} · {t('dep_after_approval')}</span>
                 </span>
                 <ChevronRight size={20} className="text-slate-300 dark:text-slate-600 shrink-0" />
@@ -128,7 +133,7 @@ export function AddMoney() {
           {mine.length === 0 ? <Card><Empty title="No deposits yet" /></Card> : (
             <div className="space-y-2">{mine.map(d => (
               <Card key={d.id} className="p-4 flex items-center gap-3">
-                <div className="flex-1"><p className="font-bold">{fmtMoney(d.amount)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
+                <div className="flex-1"><p className="font-bold">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} · TrxID {d.trxId}{d.verification === 'auto' ? ' · ⚡ Auto-verify' : ''} · {fmtDateTime(d.createdAt)}</p></div>
                 <Badge tone={statusTone(d.status)}>{d.status}</Badge>
               </Card>))}
             </div>
@@ -144,8 +149,8 @@ export function AddMoney() {
           <div className="flex items-center gap-3 mb-4">
             {coinIcon(activeMethod.label, activeMethod.kind)}
             <div>
-              <h2 className="font-extrabold text-xl leading-tight">{t('dep_deposit')} {activeMethod.label}</h2>
-              {isCrypto && activeMethod.network && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300">{activeMethod.network}</span>}
+              <h2 className="font-extrabold text-xl leading-tight">{isCrypto ? (activeMethod.network ?? activeMethod.label) : activeMethod.label}</h2>
+              {isCrypto && <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300">{t('dep_deposit')} {activeMethod.label}</span>}
             </div>
           </div>
 
@@ -179,19 +184,18 @@ export function AddMoney() {
           <Card className="p-4 mt-4">
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {isCrypto && infoRow(t('dep_network'), activeMethod.network)}
-              {infoRow(t('dep_minimum'), fmtMoney(10))}
+              {infoRow(t('dep_minimum'), fmtUSDT(10 / db.settings.bdtPerUsd))}
               {infoRow(t('dep_fee_free').split(':')[0], t('dep_fee_free').split(':')[1]?.trim())}
               {infoRow(t('dep_arrival'), t('dep_after_approval'))}
             </div>
           </Card>
 
           <div className="space-y-4 mt-5">
-            <Input label={`${t('dep_amount_sent')} (${currency})`} type="number" placeholder="e.g. 5000" value={amount} onChange={e => setAmount(e.target.value)} />
-            {currency !== 'BDT' && Number(amount) > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} will be credited after approval, at today's rate.</p>}
+            <Input label={`${t('dep_amount_sent')} (USDT)`} type="number" placeholder="e.g. 50" value={amount} onChange={e => setAmount(e.target.value)} />
             {firstDep && amtBDT > 0 && (
               <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-4">
                 <p className="font-extrabold">🎁 First deposit bonus — {bonusPct}% match</p>
-                <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtMoney(amtBDT)} + bonus {fmtMoney(bonusAmt)} = <b>{fmtMoney(amtBDT + bonusAmt)}</b> in your wallet when the deposit is approved.</p>
+                <p className="text-sm text-white/85 mt-1 leading-relaxed">Deposit {fmtUSDT(amtUSDT)} + bonus {fmtUSDT(bonusUSDT)} = <b>{fmtUSDT(amtUSDT + bonusUSDT)}</b> in your wallet when the deposit is approved.</p>
               </div>
             )}
             <Input label={isCrypto ? 'Transaction hash (optional)' : 'Transaction ID'} placeholder={isCrypto ? 'Paste the transaction hash' : 'e.g. FT2601187456'} value={trx} onChange={e => setTrx(e.target.value)} />
@@ -202,7 +206,7 @@ export function AddMoney() {
             </div>
             <label className="flex items-start gap-3 rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 cursor-pointer">
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5 accent-violet-600" />
-              <span className="text-sm leading-relaxed">I confirm I sent{amtBDT > 0 ? <> <b>{fmtMoney(amtBDT)}</b></> : ' the amount above'} via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
+              <span className="text-sm leading-relaxed">I confirm I sent{amtUSDT > 0 ? <> <b>{fmtUSDT(amtUSDT)}</b></> : ' the amount above'} via <b>{methodLabel}</b> from my own account, and the Transaction ID above is correct.</span>
             </label>
             <Btn className="w-full py-3.5" disabled={!ack} onClick={submit}>{t('dep_submit')}</Btn>
             <p className="text-xs text-slate-400 text-center leading-relaxed">Your deposit stays <b>pending</b> until an admin verifies the payment. You will get a notification the moment it is approved or rejected.</p>
@@ -211,32 +215,35 @@ export function AddMoney() {
       )}
 
       <SuccessModal open={done} onClose={() => setDone(false)} title="Request submitted"
-        rows={[['Status', 'Pending review'], ['Method', methodLabel], ['Amount', fmtMoney(lastAmt)], ['Note', 'You will be notified when an admin approves it.']]} />
+        rows={[['Status', 'Pending review'], ['Method', methodLabel], ['Amount', fmtUSDT(lastAmt / db.settings.bdtPerUsd)], ['Note', 'You will be notified when an admin approves it.']]} />
     </div>
   )
 }
 
 export function CashOut() {
-  const { requestWithdraw, db, user, walletOf, toast, t, currency, fmtMoney, toBDT, fromBDT, stepUp } = useApp()
+  const { requestWithdraw, db, user, walletOf, toast, t, stepUp } = useApp()
   const navigate = useNavigate()
-  const [method, setMethod] = useState(''); const [amount, setAmount] = useState(''); const [dest, setDest] = useState(''); const [pin, setPin] = useState(''); const [network, setNetwork] = useState('')
+  const [amount, setAmount] = useState(''); const [dest, setDest] = useState(''); const [pin, setPin] = useState(''); const [network, setNetwork] = useState('')
   const [done, setDone] = useState(false); const [cstep, setCstep] = useState(0); const [errMsg, setErrMsg] = useState('')
   const [stepPw, setStepPw] = useState('')
-  const outMethods = withdrawMethods(currency)
-  const activeOut = outMethods.includes(method) ? method : outMethods[0]
-  const isCrypto = activeOut === 'Crypto Wallet'
-  const activeNetwork = CRYPTO_NETWORK_LABELS.includes(network) ? network : CRYPTO_NETWORK_LABELS[0]
-  const fullMethod = isCrypto ? 'Crypto Wallet · ' + activeNetwork : activeOut
-  const destLabel = !isCrypto ? 'Destination account / number / address' : activeNetwork === 'Binance Pay' ? 'Binance Pay ID / email' : 'Wallet address'
+  // Cash out is USDT-only (owner's rule); the network choices are the same
+  // USDT networks configured in Admin -> Payment Methods.
+  const payNets = [...new Set(depositMethods(undefined, db.settings.payMethods)
+    .filter(m => m.kind === 'crypto' && m.label.toUpperCase() === 'USDT' && m.network)
+    .map(m => m.network as string))]
+  const networks = payNets.length ? payNets : CRYPTO_NETWORK_LABELS
+  const activeNetwork = networks.includes(network) ? network : networks[0]
+  const fullMethod = 'USDT · ' + activeNetwork
+  const destLabel = activeNetwork === 'Binance Pay' ? 'Binance Pay ID / email' : 'Your USDT wallet address'
   const amt = Number(amount) || 0
-  const amtBDT = Math.round(toBDT(amt))
+  const amtBDT = Math.round(amt * db.settings.bdtPerUsd)
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPct = db.settings.cashoutFeePct * (1 - disc / 100)
   const fee = Math.round(amtBDT * effPct / 100)
   const mine = db.withdrawals.filter(d => d.userId === user?.id)
   const w = user ? walletOf(user.id) : null
   const submit = async () => {
-    if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtMoney(50) })
+    if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
     if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
     if (user && user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Cash out unlocks at Level 2 — reach 82.64 USDT in deposits or refer 50 friends.' })
     const suThC = db.settings.stepUpThresholdBdt ?? 0
@@ -251,13 +258,13 @@ export function CashOut() {
   }
   if (db.settings.features?.withdrawals === false) return (
     <div>
-      <PageHead title={t('cashout_title')} sub="Withdraw to your bank account or crypto wallet" />
+      <PageHead title={t('cashout_title')} sub="Withdraw USDT to your wallet" />
       <FeatureOff label="Cash Out" />
     </div>
   )
   return (
     <div>
-      <PageHead title={t('cashout_title')} sub={`${t('available')} (cash): ${fmtMoney(w?.available ?? 0)}${(w?.holdings.USDT ?? 0) > 0 ? ` · Incl. USDT: ${fmtMoney((w?.available ?? 0) + (w?.holdings.USDT ?? 0) * db.settings.bdtPerUsd)}` : ''} · Fee ${Number(effPct.toFixed(2))}%${disc ? ` (Level ${user?.level} −${disc}%)` : ''} · Daily limit ${fmtMoney(db.levels.find(l => l.level === user?.level)?.dailyLimit ?? 0)}`} />
+      <PageHead title={t('cashout_title')} sub={`${t('available')}: ${fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd)}${(w?.holdings.USDT ?? 0) > 0 ? ` · Incl. USDT holdings: ${fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd + (w?.holdings.USDT ?? 0))}` : ''} · Fee ${Number(effPct.toFixed(2))}%${disc ? ` (Level ${user?.level} −${disc}%)` : ''} · Daily limit ${fmtUSDT((db.levels.find(l => l.level === user?.level)?.dailyLimit ?? 0) / db.settings.bdtPerUsd)}`} />
       {user && user.level < 2 && (
         <div className="rounded-2xl border border-amber-300/70 bg-amber-50 dark:bg-amber-500/10 p-4 mb-4 flex items-center gap-3">
           <Award size={20} className="text-amber-500 shrink-0" />
@@ -269,16 +276,14 @@ export function CashOut() {
         <StepBar steps={['Details', 'Review', 'Confirm']} current={cstep} />
         {cstep === 0 && (
           <div className="space-y-4 anim-fade-up">
-            <Select label="Withdrawal method" value={activeOut} onChange={(e: any) => setMethod(e.target.value)}>{outMethods.map(m => <option key={m}>{m}</option>)}</Select>
-            {isCrypto && <Select label="Crypto network / transfer system" value={activeNetwork} onChange={(e: any) => setNetwork(e.target.value)}>{CRYPTO_NETWORK_LABELS.map(n => <option key={n}>{n}</option>)}</Select>}
+            <Select label="Network" value={activeNetwork} onChange={(e: any) => setNetwork(e.target.value)}>{networks.map(n => <option key={n}>{n}</option>)}</Select>
             <div className="relative">
-              <Input label={`Amount (${currency})`} type="number" value={amount} onChange={e => setAmount(e.target.value)} />
-              <MaxBtn onClick={() => setAmount(String(Math.round(fromBDT(w?.available ?? 0) * 100) / 100))} />
+              <Input label="Amount (USDT)" type="number" value={amount} onChange={e => setAmount(e.target.value)} />
+              <MaxBtn onClick={() => setAmount(String(Math.floor((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100))} />
             </div>
-            {currency !== 'BDT' && amt > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} at today's rate.</p>}
             <Input label={destLabel} value={dest} onChange={e => setDest(e.target.value)} />
             <WizardNav nextLabel="Review cash out" onNext={() => {
-              if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtMoney(50) })
+              if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
               if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
               setCstep(1)
             }} />
@@ -289,13 +294,13 @@ export function CashOut() {
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Method</span><span className="font-bold">{fullMethod}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Destination</span><span className="font-bold text-right break-all">{dest}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-extrabold">{fmtMoney(amtBDT)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Withdrawal fee ({Number(effPct.toFixed(2))}%)</span><span className="font-bold">{fmtMoney(fee)}</span></div>
-              <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">You will receive</span><span className="font-extrabold text-emerald-600">{fmtMoney(Math.max(amtBDT - fee, 0))}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-extrabold">{fmtUSDT(amt)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Withdrawal fee ({Number(effPct.toFixed(2))}%)</span><span className="font-bold">{fmtUSDT(fee / db.settings.bdtPerUsd)}</span></div>
+              <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">You will receive</span><span className="font-extrabold text-emerald-600">{fmtUSDT(Math.max(amtBDT - fee, 0) / db.settings.bdtPerUsd)}</span></div>
             </div>
             <div className="space-y-2.5">
               <CheckLine ok={dest.trim().length >= 6}>Destination looks complete ({dest.trim().length} characters) — a wrong destination is the top reason cash outs fail</CheckLine>
-              <CheckLine ok={amtBDT <= (w?.available ?? 0)}>Amount within your cash balance of {fmtMoney(w?.available ?? 0)}</CheckLine>
+              <CheckLine ok={amtBDT <= (w?.available ?? 0)}>Amount within your balance of {fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd)}</CheckLine>
               <CheckLine ok warn={false}>The amount is locked while your request is processed, and returned in full if it is rejected</CheckLine>
             </div>
             <WizardNav onBack={() => setCstep(0)} nextLabel="Continue to confirm" onNext={() => setCstep(2)} />
@@ -305,7 +310,7 @@ export function CashOut() {
           <div className="space-y-4 anim-fade-up">
             <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 border border-violet-100 dark:border-violet-500/20 p-4">
               <p className="font-extrabold text-sm">Acknowledgement</p>
-              <p className="text-xs text-slate-500 mt-1 leading-relaxed">Cash outs are reviewed before payout. Submitting locks <b>{fmtMoney(amtBDT)}</b> until an admin completes or rejects the request — you will be notified either way.</p>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">Cash outs are reviewed before payout. Submitting locks <b>{fmtUSDT(amt)}</b> until an admin completes or rejects the request — you will be notified either way.</p>
             </div>
             <PinField pin={pin} setPin={setPin} />
             <StepUpField amountBdt={amtBDT} value={stepPw} onChange={setStepPw} />
@@ -319,7 +324,7 @@ export function CashOut() {
       {mine.length === 0 ? <Card><Empty title="No withdrawals yet" /></Card> : (
         <div className="space-y-2">{mine.map(d => (
           <Card key={d.id} className="p-4 flex items-center gap-3">
-            <div className="flex-1"><p className="font-bold">{fmtMoney(d.amount)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} → {d.destination} · fee {fmtMoney(d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
+            <div className="flex-1"><p className="font-bold">{fmtUSDT(d.amount / db.settings.bdtPerUsd)} · {d.method}</p><p className="text-xs text-slate-400">{d.id} → {d.destination} · fee {fmtUSDT(d.fee / db.settings.bdtPerUsd)} · {fmtDateTime(d.createdAt)}</p></div>
             <Badge tone={statusTone(d.status)}>{d.status}</Badge>
           </Card>))}
         </div>

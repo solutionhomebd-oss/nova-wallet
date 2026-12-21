@@ -127,6 +127,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   }
   const doResetOtp = async () => {
     if (fpBusy) return
+    if (fp.password.length < 6) { setErr('Password must be at least 6 characters.'); return }
+    if (fp.password !== fpConfirm) { setErr('Passwords do not match. Enter the same password twice.'); return }
     if (fpMode === 'server') {
       setFpBusy(true)
       try {
@@ -479,7 +481,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
               ) : (
                 <>
                   <p className="text-center text-sm font-bold text-emerald-600">✓ Email verified — choose your new password.</p>
-                  <Input label="New password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} onKeyDown={e => e.key === 'Enter' && doResetOtp()} />
+                  <Input label="Enter new password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
+                  <Input label="Confirm password" type="password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doResetOtp()} />
                   <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doResetOtp}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
                 </>
               )}

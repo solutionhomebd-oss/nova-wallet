@@ -12,7 +12,7 @@ import { Logo } from '../components/Layout'
 const TURNSTILE_SITE_KEY = ''
 
 export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landing' | 'login' | 'register' }) {
-  const { login, pendingBootstrap, completeBootstrap, cancelBootstrap, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
+  const { login, pendingBootstrap, completeBootstrap, cancelBootstrap, register, checkUsername, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, toast, t } = useApp()
   const navigate = useNavigate()
   const refCode = new URLSearchParams(window.location.search).get('ref') ?? (() => { try { return localStorage.getItem('nw_ref') ?? '' } catch { return '' } })()
   const [mode] = useState<'landing' | 'login' | 'register'>(refCode ? 'register' : initialMode)
@@ -20,6 +20,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   const [loginId, setLoginId] = useState(''); const [loginPw, setLoginPw] = useState('')
   const [step, setStep] = useState<'auth' | 'forgot'>('auth')
   const [fp, setFp] = useState({ email: '', pin: '', password: '' })
+  const [fpPinStep, setFpPinStep] = useState<1 | 2>(1)
+  const [fpConfirm, setFpConfirm] = useState('')
   const [fpMethod, setFpMethod] = useState<'email' | 'pin'>('email')
   const [fpOtp, setFpOtp] = useState('')
   const [fpOtpDemo, setFpOtpDemo] = useState<string | null>(null)
@@ -57,8 +59,21 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     if (e) { setErr(e); return }
     afterLogin(id)
   }
+  const doVerifyPin = async () => {
+    if (fpBusy) return
+    if (!fp.email.trim()) { setErr('Enter your email address.'); return }
+    if (fp.pin.length !== 4) { setErr('Enter your 4-digit PIN.'); return }
+    setFpBusy(true)
+    try {
+      const e = await verifyResetPin(fp.email, fp.pin)
+      if (e) { setErr(e); return }
+      setErr(''); setFpPinStep(2)
+    } finally { setFpBusy(false) }
+  }
   const doReset = async () => {
     if (fpBusy) return
+    if (fp.password.length < 6) { setErr('Password must be at least 6 characters.'); return }
+    if (fp.password !== fpConfirm) { setErr('Passwords do not match. Enter the same password twice.'); return }
     setFpBusy(true)
     try {
       const e = await resetPasswordByPin(fp.email, fp.pin, fp.password)
@@ -69,7 +84,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
         if (le) { setErr(le); return }
       } else if (e) { setErr(e); return }
       toast({ kind: 'success', title: 'Password reset', body: 'Log in with your new password.' })
-      setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth')
+      setLoginId(fp.email); setLoginPw(''); setErr(''); setStep('auth'); setFpPinStep(1); setFpConfirm('')
     } finally { setFpBusy(false) }
   }
   const sendFpCode = async () => {
@@ -426,15 +441,23 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
               </div>
               <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
                 {([['email', '✉️ With Email'], ['pin', '🔢 With PIN']] as const).map(([m, l]) => (
-                  <button key={m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false) }} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
+                  <button key={m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
                 ))}
               </div>
-              {fpMethod === 'pin' ? (
+              {fpMethod === 'pin' ? fpPinStep === 1 ? (
                 <>
+                  <p className="text-sm text-slate-500 leading-relaxed">Step 1 of 2 — enter your email and transaction PIN to verify it's you.</p>
                   <Input label="Email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(f => ({ ...f, email: e.target.value }))} />
-                  <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={fp.pin} onChange={e => setFp(f => ({ ...f, pin: e.target.value }))} />
-                  <Input label="New password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} onKeyDown={e => e.key === 'Enter' && doReset()} />
+                  <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={fp.pin} onChange={e => setFp(f => ({ ...f, pin: e.target.value.replace(/\D/g, '') }))} onKeyDown={e => e.key === 'Enter' && doVerifyPin()} />
+                  <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doVerifyPin}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify'}</Btn>
+                </>
+              ) : (
+                <>
+                  <p className="text-center text-sm font-bold text-emerald-600">✓ Verified — step 2 of 2, choose your new password.</p>
+                  <Input label="Enter new password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
+                  <Input label="Confirm password" type="password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doReset()} />
                   <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doReset}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
+                  <button onClick={() => { setErr(''); setFpPinStep(1) }} className="w-full text-center text-sm font-bold text-slate-500">← Back</button>
                 </>
               ) : !fpSent ? (
                 <>
@@ -460,7 +483,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
                   <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doResetOtp}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
                 </>
               )}
-              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false) }} className="w-full text-center text-sm font-bold text-slate-500">← Back to login</button>
+              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpOtpDemo(null); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className="w-full text-center text-sm font-bold text-slate-500">← Back to login</button>
             </div>
           ) : mode === 'login' ? (
             <div className="space-y-4">

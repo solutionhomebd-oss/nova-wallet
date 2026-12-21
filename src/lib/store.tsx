@@ -146,6 +146,7 @@ interface Ctx {
   requestPasswordOtp: (email: string) => { error: string | null; otp: string | null; waitSeconds: number }
   requestEmailOtp: (email: string) => Promise<{ error: string | null; emailed: boolean; waitSeconds: number }>
   resetPasswordByPin: (email: string, pin: string, newPassword: string) => Promise<string | null>
+  verifyResetPin: (email: string, pin: string) => Promise<string | null>
   requestRegOtp: (email: string) => Promise<{ error: string | null; emailed: boolean; waitSeconds: number; alreadyRegistered: boolean }>
   confirmRegOtp: (email: string, code: string) => Promise<{ error: string | null; grant: string | null }>
   emailPrefs: { txEmails: boolean }
@@ -1246,6 +1247,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // lockout) and sets the REAL Firebase password, so it works on any device.
   // Returns 'account_not_on_server' verbatim so Auth can fall back to the
   // local-only reset for accounts that never reached the server.
+  // Step 1 of the two-page PIN reset: verify email + PIN only.
+  const verifyResetPin: Ctx['verifyResetPin'] = async (email, pin) => {
+    try {
+      await publicPost('/v1/password/verify-pin', { email: email.trim().toLowerCase(), pin })
+      return null
+    } catch (e: any) {
+      if (errCode(e) !== 'account_not_on_server') return e.message || 'Verification failed.'
+    }
+    // Pre-server local account: verify against the on-device PIN hash.
+    const u = dbRef.current.users.find(x => x.email === email.trim().toLowerCase())
+    if (!u) return 'Account not found. Check the email address and try again.'
+    const lk = lockError(u.id); if (lk) return lk
+    if (!u.pinHash) return 'Your PIN cannot be verified on this device. Please use the email code method, or contact support.'
+    if (u.pinHash !== hashSecret(pin)) return recordFail(u.id, 'Incorrect transaction PIN — identity could not be verified.')
+    return null
+  }
   const resetPasswordByPin: Ctx['resetPasswordByPin'] = async (email, pin, newPassword) => {
     try {
       await publicPost('/v1/password/reset-by-pin', { email: email.trim().toLowerCase(), pin, newPassword })
@@ -2186,7 +2203,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
     publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,
-    locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,
+    locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, resetPassword, requestPasswordOtp, verifyPasswordOtp, resetPasswordWithOtp, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,
   }
   return (
     <AppCtx.Provider value={value}>

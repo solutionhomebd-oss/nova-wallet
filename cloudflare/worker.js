@@ -4632,6 +4632,20 @@ async function handlePasswordRequestOtp(request, env, body) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(request, { error: "Enter a valid email address." }, 400);
   const smtpReady = !!(env.SMTP_USER && env.SMTP_PASS);
   const user = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    // Owner's rule: say so plainly instead of a fake "code sent". No code
+    // is created or sent. IP probe cap keeps enumeration bounded.
+    try {
+      const ip = clientIp(request);
+      await db.prepare("INSERT INTO email_log (user_id, to_email, kind, subject, status, error, ip, created_at) VALUES (NULL, ?, 'otp_probe', 'Password reset unknown email', 'attempt', NULL, ?, ?)")
+        .bind(email, ip || null, Date.now()).run();
+      if (ip) {
+        const perIp = await db.prepare("SELECT COUNT(*) AS c FROM email_log WHERE kind = 'otp_probe' AND status = 'attempt' AND ip = ? AND created_at > ?").bind(ip, Date.now() - 3600000).first();
+        if (Number(perIp?.c || 0) > 30) return json(request, { error: "Too many attempts. Please wait an hour and try again." }, 429);
+      }
+    } catch { /* probe logging must not block the answer */ }
+    return json(request, { error: "Account not found. Check the email address and try again.", code: "account_not_found" }, 404);
+  }
   if (user && smtpReady) {
     const gate = await otpRateGate(db, email, clientIp(request), "otp");
     if (gate > 0) return json(request, { ok: true, emailed: true, waitSeconds: gate });
@@ -4671,15 +4685,12 @@ async function handlePasswordRequestOtp(request, env, body) {
 // Forgot password, method 2: verify the transaction PIN server-side (the
 // PBKDF2 verifier + lockout live in checkPin) and set the real Firebase
 // password — the PIN method now works from any device, not just locally.
-async function handlePasswordResetByPin(request, env, body) {
+// IP+email rate limit shared by PIN verify + PIN reset: the attempt is
+// logged first and counted (including this one) — max 10/hour per email,
+// 20/hour per IP. Fails closed on DB error. Returns an error Response or
+// null. (PIN lockout in checkPin still applies on top.)
+async function pinResetRateGate(request, env, email) {
   const db = env.DB;
-  const email = String(body.email || "").trim().toLowerCase();
-  const pin = String(body.pin || "");
-  const newPassword = String(body.newPassword || "");
-  if (newPassword.length < 6) return json(request, { error: "Password must be at least 6 characters." }, 400);
-  // IP+email rate limit: the attempt is logged first and counted
-  // (including this one) — max 10/hour per email, 20/hour per IP.
-  // Fails closed on DB error. (PIN lockout in checkPin still applies.)
   try {
     const ip = clientIp(request);
     await db.prepare("INSERT INTO email_log (user_id, to_email, kind, subject, status, error, ip, created_at) VALUES (NULL, ?, 'pin_reset', 'Password reset by PIN attempt', 'attempt', NULL, ?, ?)")
@@ -4692,6 +4703,32 @@ async function handlePasswordResetByPin(request, env, body) {
       if (Number(perIp?.c || 0) > 20) return json(request, { error: "Too many attempts. Please wait an hour and try again, or use the email code." }, 429);
     }
   } catch { return json(request, { error: "Password reset is temporarily unavailable. Please try again in a moment." }, 503); }
+  return null;
+}
+// Forgot password by PIN, step 1 of 2: verify email + PIN only (owner's
+// two-page flow). Same rate limit + atomic PIN lockout as the reset itself;
+// a wrong PIN here counts toward lockout exactly like a wrong reset.
+async function handlePasswordVerifyPin(request, env, body) {
+  const db = env.DB;
+  const email = String(body.email || "").trim().toLowerCase();
+  const pin = String(body.pin || "");
+  const gate = await pinResetRateGate(request, env, email);
+  if (gate) return gate;
+  const user = await db.prepare("SELECT id, role FROM users WHERE email = ?").bind(email).first();
+  if (!user) return json(request, { error: "account_not_on_server" }, 404);
+  if (user.role === "admin") return json(request, { error: "Admin accounts must reset their password with the email code." }, 403);
+  const pinErr = await checkPin(db, user.id, pin);
+  if (pinErr) return json(request, { error: pinErr }, 400);
+  return json(request, { ok: true });
+}
+async function handlePasswordResetByPin(request, env, body) {
+  const db = env.DB;
+  const email = String(body.email || "").trim().toLowerCase();
+  const pin = String(body.pin || "");
+  const newPassword = String(body.newPassword || "");
+  if (newPassword.length < 6) return json(request, { error: "Password must be at least 6 characters." }, 400);
+  const gate = await pinResetRateGate(request, env, email);
+  if (gate) return gate;
   const user = await db.prepare("SELECT id, role FROM users WHERE email = ?").bind(email).first();
   if (!user) return json(request, { error: "account_not_on_server" }, 404);
   if (user.role === "admin") return json(request, { error: "Admin accounts must reset their password with the email code." }, 403);
@@ -4863,6 +4900,7 @@ export default {
       if (path === "/v1/password/request-otp") return await handlePasswordRequestOtp(request, env, b);
       if (path === "/v1/password/verify-otp") return await handlePasswordVerifyOtp(request, env, b);
       if (path === "/v1/password/reset") return await handlePasswordResetByOtp(request, env, b);
+      if (path === "/v1/password/verify-pin") return await handlePasswordVerifyPin(request, env, b);
       if (path === "/v1/password/reset-by-pin") return await handlePasswordResetByPin(request, env, b);
       if (path === "/v1/verify-email/request") return await handleVerifyEmailRequest(request, env, b);
       if (path === "/v1/username/check") return await handleUsernameCheck(request, env, b);

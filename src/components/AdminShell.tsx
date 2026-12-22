@@ -131,7 +131,7 @@ export default function AdminShell() {
     levels: db.levelRequests.filter(r => r.status === 'pending').length,
     support: db.tickets.filter(t => t.status === 'pending').length,
   }
-  const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   const myNotifs = byDateDesc(db.notifications.filter(n => n.userId === user.id))
   const myUnread = myNotifs.filter(n => !n.read).length
   const goTab = (id: string) => { setMenuOpen(false); navigate('/admin?tab=' + id) }

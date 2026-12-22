@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Banknote, Bitcoin, ChevronRight, Coins, Download, Eye, EyeOff, Gift, HandCoins, Lock, PiggyBank, QrCode, Send, TrendingDown, TrendingUp, Wallet } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { COIN_META, useMarket } from '../lib/market'
-import { fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { byNewest, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
 import { Badge, Card, Modal, SkeletonRows, TxDirIcon, statusTone } from '../components/ui'
 
 const ACTIONS_RAW: { to: string; labelKey: string; icon: any; g: string; soon?: boolean }[] = [
@@ -57,7 +57,7 @@ export default function Home() {
   const cryptoBdt = useMemo(() => w ? Object.entries(w.holdings).filter(([s]) => s !== 'USDT').reduce((sum, [s, amt]) => sum + amt * priceOf(s) * db.settings.bdtPerUsd, 0) : 0, [w, coins, db.settings.bdtPerUsd])
   if (!user || !w) return null
   const total = w.available + w.locked + usdtBdt + cryptoBdt
-  const myTxs = [...db.txs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).filter(t => t.userId === user.id).slice(0, 5)
+  const myTxs = byNewest(db.txs).filter(t => t.userId === user.id).slice(0, 5)
   // Server-authoritative referral counters (profile.referralCount /
   // referralEarningsBdt) — the local directory has no referredBy links and
   // db.referralEarnings is never populated, so computing from those always

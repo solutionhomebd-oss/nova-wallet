@@ -4,7 +4,7 @@ import { Award, CheckCircle2, ChevronLeft, ChevronRight, Copy, Download, Landmar
 import { QRCodeSVG } from 'qrcode.react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, CopyBtn, Empty, FeatureOff, Input, Modal, PinField, Select, StepBar, StepUpField, WizardNav, statusTone , MaxBtn } from '../components/ui'
-import { fileToScaledDataUrl, fmtDateTime, fmtUSDT, isRasterImage, RASTER_IMAGE_ACCEPT } from '../lib/utils'
+import { byNewest, fileToScaledDataUrl, fmtDateTime, fmtUSDT, isRasterImage, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { apiGet, floorFee } from '../lib/api'
 import { usePushedHistory, useStepParam } from '../lib/stepNav'
 import type { PayMethod } from '../lib/types'
@@ -59,6 +59,20 @@ const BinanceLogo = ({ size = 30 }: { size?: number }) => (
 )
 /** Send-money recipient as resolved locally or via /v1/lookup — never carries an email. */
 type Recipient = { id: string; username: string; name: string; photo?: string; level: number; kyc: string; novaAddress?: string; status?: string }
+
+/** Quick amount chips (10 / 50 / 100 / Max USDT) under amount inputs. */
+function AmountChips({ onPick, maxUsdt }: { onPick: (v: string) => void; maxUsdt?: number }) {
+  const chip = 'flex-1 rounded-xl border border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 py-2 text-sm font-extrabold text-violet-700 dark:text-violet-300 active:scale-95 transition'
+  return (
+    <div className="flex gap-2 -mt-1">
+      {[10, 50, 100].map(v => <button key={v} type="button" className={chip} onClick={() => onPick(String(v))}>{v} USDT</button>)}
+      {maxUsdt !== undefined && <button type="button" className={chip} onClick={() => onPick(String(Math.max(Math.floor(maxUsdt * 100) / 100, 0)))}>Max</button>}
+    </div>
+  )
+}
+const LevelBadge = ({ level }: { level: number }) => (
+  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-extrabold ${level >= 2 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'}`}>Level {level}</span>
+)
 
 const MFS_BG: Record<string, string> = { bkash: 'bg-[#E2136E]', nagad: 'bg-[#F6921E]', rocket: 'bg-[#8C3494]', upay: 'bg-[#00A651]', cellfin: 'bg-[#0054A6]' }
 
@@ -119,7 +133,7 @@ export function AddMoney() {
   // changing any of them (incl. picking another method) clears it.
   useEffect(() => { setAck(false) }, [methodParam, channel])
   const fileRef = useRef<HTMLInputElement>(null)
-  const mine = db.deposits.filter(d => d.userId === user?.id)
+  const mine = byNewest(db.deposits.filter(d => d.userId === user?.id))
   const bonusPct = db.settings.firstDepositBonusPct ?? 100
   const firstDep = bonusPct > 0 && !mine.some(d => d.status === 'approved')
   const depMethods = chanMethods
@@ -381,16 +395,18 @@ export function CashOut() {
   const destLabel = activeNetwork === 'Binance Pay' ? 'Binance Pay ID / email' : 'Your USDT wallet address'
   const amt = Number(amount) || 0
   const amtBDT = Math.round(amt * db.settings.bdtPerUsd)
+  const minCashUsdt = db.settings.minCashoutUsdt ?? 10
+  const minCashBDT = Math.round(minCashUsdt * db.settings.bdtPerUsd)
   // Step in ?step= so back returns to the previous step; review/confirm
   // need a valid amount + destination (also blocks back-after-submit).
-  const [cstep, goCstep, backCstep, resetCstep] = useStepParam(2, () => amtBDT >= 50 && !!dest.trim())
+  const [cstep, goCstep, backCstep, resetCstep] = useStepParam(2, () => amtBDT >= minCashBDT && !!dest.trim())
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPct = db.settings.cashoutFeePct * (1 - disc / 100)
   const fee = floorFee(Math.round(amtBDT * effPct / 100)) // server floors any non-zero fee at ৳1
-  const mine = db.withdrawals.filter(d => d.userId === user?.id)
+  const mine = byNewest(db.withdrawals.filter(d => d.userId === user?.id))
   const w = user ? walletOf(user.id) : null
   const submit = async () => {
-    if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
+    if (!amtBDT || amtBDT < minCashBDT) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(minCashUsdt) })
     if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
     if (user && user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Cash out unlocks at Level 2 — reach ' + fmtUSDT(10000 / db.settings.bdtPerUsd) + ' in deposits or refer 50 friends.' })
     const suThC = db.settings.stepUpThresholdBdt ?? 0
@@ -425,12 +441,23 @@ export function CashOut() {
           <div className="space-y-4 anim-fade-up">
             <Select label="Network" value={activeNetwork} onChange={(e: any) => { setNetwork(e.target.value); setPin(''); setStepPw('') }}>{networks.map(n => <option key={n}>{n}</option>)}</Select>
             <div className="relative">
-              <Input label="Amount (USDT)" type="number" value={amount} onChange={e => { setAmount(e.target.value); setPin(''); setStepPw('') }} />
+              <Input label="Amount (USDT)" type="number" inputMode="decimal" placeholder={'Minimum ' + minCashUsdt + ' USDT'} value={amount} onChange={e => { setAmount(e.target.value); setPin(''); setStepPw('') }} />
               <MaxBtn onClick={() => { setAmount(String(Math.floor((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100)); setPin(''); setStepPw('') }} />
             </div>
+            <AmountChips maxUsdt={(w?.available ?? 0) / db.settings.bdtPerUsd} onPick={v => { setAmount(v); setPin(''); setStepPw('') }} />
+            {amount !== '' && amtBDT < minCashBDT && <p className="-mt-2 text-xs font-semibold text-rose-500">Minimum cash out is {fmtUSDT(minCashUsdt)}.</p>}
+            {amount !== '' && amtBDT > (w?.available ?? 0) && <p className="-mt-2 text-xs font-semibold text-rose-500">More than your available balance of {fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd)}.</p>}
             <Input label={destLabel} value={dest} onChange={e => { setDest(e.target.value); setPin(''); setStepPw('') }} />
+            {dest.trim() && dest.trim().length < 6 && <p className="-mt-2 text-xs font-semibold text-amber-600">That destination looks too short — double-check it before continuing.</p>}
+            {amtBDT >= minCashBDT && (
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
+                <div className="flex justify-between"><span className="text-slate-500">Cash out amount</span><span className="font-extrabold">{fmtUSDT(amt)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-500">Fee ({Number(effPct.toFixed(2))}%)</span><span className="font-bold">{fmtUSDT(fee / db.settings.bdtPerUsd)}</span></div>
+                <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">You will receive</span><span className="font-extrabold text-emerald-600">{fmtUSDT(Math.max(amtBDT - fee, 0) / db.settings.bdtPerUsd)}</span></div>
+              </div>
+            )}
             <WizardNav nextLabel="Review cash out" onNext={() => {
-              if (!amtBDT || amtBDT < 50) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(50 / db.settings.bdtPerUsd) })
+              if (!amtBDT || amtBDT < minCashBDT) return toast({ kind: 'error', title: 'Minimum cash out is ' + fmtUSDT(minCashUsdt) })
               if (!dest.trim()) return toast({ kind: 'error', title: 'Enter the destination account' })
               goCstep(1)
             }} />
@@ -520,18 +547,20 @@ export function SendMoney() {
   useEffect(() => { setTo(match) }, [match])
   const amt = Number(amount) || 0
   const amtBDT = Math.round(toBDT(amt))
+  const minSendUsdt = db.settings.minSendUsdt ?? 10
+  const minSendBDT = Math.round(minSendUsdt * db.settings.bdtPerUsd)
   const discS = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const effPctS = db.settings.sendFeePct * (1 - discS / 100)
   const fee = floorFee(Math.round(amtBDT * effPctS / 100 * 100) / 100) // server floors any non-zero fee at ৳1
   const w = user ? walletOf(user.id) : null
   // Step in ?step= so back returns to the previous step; review/confirm
   // need a recipient + valid amount (also blocks back-after-submit).
-  const [sstep, goSstep, backSstep, resetSstep] = useStepParam(2, () => !!to && amtBDT >= 10)
+  const [sstep, goSstep, backSstep, resetSstep] = useStepParam(2, () => !!to && amtBDT >= minSendBDT)
   const submit = async () => {
     if (!to) return toast({ kind: 'error', title: 'Select a recipient first' })
-    if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Minimum send amount is ' + fmtMoney(10) })
+    if (!amtBDT || amtBDT < minSendBDT) return toast({ kind: 'error', title: 'Minimum send amount is ' + fmtUSDT(minSendUsdt) })
     if (to.status === 'suspended' || to.status === 'frozen') return setErrMsg('This account is ' + to.status + ' and cannot receive money. Please contact support if you think this is a mistake.')
-    if (to.level < 2) return setErrMsg("This account cannot receive money yet — the receiving account must be Level 2 or higher.")
+    if (to.level < 2) return setErrMsg('This is a Level ' + to.level + ' account — money can only be transferred to Level 2 or higher accounts.')
     const r = await sendMoney({ toUserId: to.id, amount: amtBDT, note: note || undefined })
     if (typeof r === 'string') return setErrMsg(r)
     setReceipt(r); setAmount(''); setNote(''); setQ(''); resetSstep()
@@ -559,7 +588,7 @@ export function SendMoney() {
             {to && (
               <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 p-4 flex items-center gap-3">
                 <Avatar name={to.name} size={44} photo={to.photo} />
-                <div className="flex-1"><p className="font-bold">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500">@{to.username} · Level {to.level} · {to.id}</p></div>
+                <div className="flex-1 min-w-0"><p className="font-bold truncate">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">@{to.username} <LevelBadge level={to.level} /> <span className="truncate">{to.id}</span></p></div>
                 <button onClick={() => setQ('')} className="text-xs font-bold text-violet-600">Change</button>
               </div>
             )}
@@ -567,9 +596,12 @@ export function SendMoney() {
               <p className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/25 px-4 py-3 text-xs font-semibold text-rose-700 dark:text-rose-200">⛔ This account is {to.status} — it cannot receive money.</p>
             )}
             {to && to.level < 2 && (
-              <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-xs font-semibold text-amber-700 dark:text-amber-200">⚠️ This account is Level {to.level} — it can't receive money yet. The receiving account must be Level 2 or higher.</p>
+              <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-xs font-semibold text-amber-700 dark:text-amber-200">⚠️ This is a Level {to.level} account — money can only be transferred to Level 2 or higher accounts.</p>
             )}
-            <Input label={`Amount (${currency})`} type="number" placeholder="e.g. 10" value={amount} onChange={e => setAmount(e.target.value)} />
+            <Input label={`Amount (${currency})`} type="number" inputMode="decimal" placeholder={'Minimum ' + minSendUsdt + ' USDT'} value={amount} onChange={e => setAmount(e.target.value)} />
+            <AmountChips maxUsdt={(w?.available ?? 0) / db.settings.bdtPerUsd} onPick={setAmount} />
+            {amount !== '' && amtBDT < minSendBDT && <p className="-mt-2 text-xs font-semibold text-rose-500">Minimum send amount is {fmtUSDT(minSendUsdt)}.</p>}
+            {amount !== '' && amtBDT + fee > (w?.available ?? 0) && <p className="-mt-2 text-xs font-semibold text-rose-500">Amount + fee is more than your available balance of {fmtMoney(w?.available ?? 0)}.</p>}
             <Input label="Note (optional)" placeholder="What's it for?" value={note} onChange={e => setNote(e.target.value)} />
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Transfer fee</span><span className="font-bold">{fmtMoney(fee)}</span></div>
@@ -578,10 +610,10 @@ export function SendMoney() {
             </div>
             <WizardNav nextLabel="Review transfer" nextDisabled={!to} onNext={() => {
               if (!to) return toast({ kind: 'error', title: 'Select a recipient first' })
-              if (!amtBDT || amtBDT < 10) return toast({ kind: 'error', title: 'Minimum send amount is ' + fmtMoney(10) })
+              if (!amtBDT || amtBDT < minSendBDT) return toast({ kind: 'error', title: 'Minimum send amount is ' + fmtUSDT(minSendUsdt) })
               if (amtBDT + fee > (w?.available ?? 0)) return toast({ kind: 'error', title: 'Insufficient balance (amount + fee exceeds available balance)' })
               if (to.status === 'suspended' || to.status === 'frozen') return toast({ kind: 'error', title: 'This account is ' + to.status, body: 'It cannot receive money.' })
-              if (to.level < 2) return toast({ kind: 'error', title: "This account can't receive money yet", body: 'The receiving account must be Level 2 or higher.' })
+              if (to.level < 2) return toast({ kind: 'error', title: 'This is a Level ' + to.level + ' account', body: 'Money can only be transferred to Level 2 or higher accounts.' })
               goSstep(1)
             }} />
           </div>
@@ -590,7 +622,7 @@ export function SendMoney() {
           <div className="space-y-4 anim-fade-up">
             <div className="rounded-3xl bg-gradient-to-b from-violet-50 to-white dark:from-violet-500/10 dark:to-slate-900 border border-violet-100 dark:border-violet-500/20 p-4 flex items-center gap-3">
               <Avatar name={to.name} size={52} photo={to.photo} />
-              <div><p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">You are sending to</p><p className="font-extrabold text-lg leading-tight">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500">@{to.username} · {to.id}</p></div>
+              <div><p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">You are sending to</p><p className="font-extrabold text-lg leading-tight">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">@{to.username} <LevelBadge level={to.level} /> {to.id}</p></div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-extrabold">{fmtMoney(amtBDT)}</span></div>
@@ -610,11 +642,22 @@ export function SendMoney() {
         )}
         {sstep === 2 && (
           <div className="space-y-4 anim-fade-up">
+            {to && (
+              <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 p-4 flex items-center gap-3">
+                <Avatar name={to.name} size={44} photo={to.photo} />
+                <div className="flex-1 min-w-0"><p className="font-bold truncate">{to.name} {to.kyc === 'verified' && '✅'}</p><p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">@{to.username} <LevelBadge level={to.level} /></p></div>
+              </div>
+            )}
+            {to && to.level < 2 && (
+              <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-sm font-semibold text-amber-700 dark:text-amber-200">⚠️ This is a Level {to.level} account — money can only be transferred to Level 2 or higher accounts. Ask {to.name.split(' ')[0]} to reach Level 2 first, then try again.</p>
+            )}
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 text-sm space-y-1.5">
-              <div className="flex justify-between"><span className="text-slate-500">To</span><span className="font-bold">{to?.name}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Total debit</span><span className="font-extrabold">{fmtMoney(amtBDT + fee)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Amount</span><span className="font-extrabold">{fmtMoney(amtBDT)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Transfer fee</span><span className="font-bold">{fmtMoney(fee)}</span></div>
+              <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">Total debit</span><span className="font-extrabold">{fmtMoney(amtBDT + fee)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">{to?.name.split(' ')[0]} receives</span><span className="font-bold text-emerald-600">{fmtMoney(amtBDT)}</span></div>
             </div>
-            <Btn className="w-full py-3.5" onClick={submit}>Confirm &amp; Send {fmtMoney(amtBDT)}</Btn>
+            <Btn className="w-full py-3.5" disabled={!to || to.level < 2} onClick={submit}>Confirm &amp; Send {fmtMoney(amtBDT)}</Btn>
             <button onClick={backSstep} className="w-full text-center text-sm font-bold text-slate-500">Back to review</button>
             <p className="text-[11px] text-center text-slate-400">No PIN needed — sends are instant. The receiving account must be Level 2 or higher; this is enforced server-side.</p>
           </div>
@@ -631,7 +674,7 @@ export function ReceiveMoney() {
   const { user, db, toast, t } = useApp()
   if (!user) return null
   const payload = user.novaAddress || user.id
-  const incoming = db.txs.filter(t => t.userId === user.id && t.category === 'receive')
+  const incoming = byNewest(db.txs.filter(t => t.userId === user.id && t.category === 'receive'))
   const copy = (text: string, label: string) => { navigator.clipboard?.writeText(text); toast({ kind: 'success', title: label + ' copied' }) }
   return (
     <div>

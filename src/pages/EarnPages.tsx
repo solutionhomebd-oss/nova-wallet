@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
 import { PageHead } from './Services'
-import { fmtUSDT, fmtDateTime, fmtUsdtBdt } from '../lib/utils'
+import { byNewest, fmtUSDT, fmtDateTime, fmtUsdtBdt } from '../lib/utils'
 import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES, type QuizQ } from '../lib/earn'
 import { apiGet } from '../lib/api'
 
@@ -35,7 +35,7 @@ export function EarnHistory() {
   const { db, user } = useApp()
   if (!user) return null
   const rate = db.settings.bdtPerUsd
-  const rows = db.txs.filter(x => x.userId === user.id && isRewardTx(x)).slice(0, 5)
+  const rows = byNewest(db.txs.filter(x => x.userId === user.id && isRewardTx(x))).slice(0, 5)
   if (!rows.length) return null
   return (
     <>

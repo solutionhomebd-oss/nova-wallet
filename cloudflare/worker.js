@@ -518,6 +518,9 @@ async function getSettings(db) {
   const out = {
     sendPct: m.fees?.send_pct ?? 0.5,
     cashoutPct: m.fees?.cashout_pct ?? 1.5,
+    // Owner rule (2026-12-22): Send Money and Cash Out minimum 10 USDT.
+    minSendUsdt: Math.min(10000, Math.max(0, Number(m.fees?.min_send_usdt ?? 10) || 0)),
+    minCashoutUsdt: Math.min(10000, Math.max(0, Number(m.fees?.min_cashout_usdt ?? 10) || 0)),
     referralPct: m.referral?.commission_pct ?? 5,
     loanRatePct: m.loan?.rate_pct ?? 12,
     minLoan: m.loan?.min ?? 1000,
@@ -849,8 +852,8 @@ async function loadState(db, uid, lite = false, forOverview = false) {
   // can never fall out of the user's own screens.
   const lim = forOverview ? 50 : 100;
   const ownSlice = (table, openStatuses) => forOverview
-    ? db.prepare("SELECT * FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all()
-    : db.prepare("SELECT * FROM " + table + " WHERE user_id = ? AND (status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim + ")) ORDER BY created_at DESC").bind(uid, uid).all();
+    ? db.prepare("SELECT * FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT " + lim).bind(uid).all()
+    : db.prepare("SELECT * FROM " + table + " WHERE user_id = ? AND (status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT " + lim + ")) ORDER BY created_at DESC, rowid DESC").bind(uid, uid).all();
   const walletP = (async () => {
     const wallet = await getWallet(db, uid);
     return wallet ? getBalances(db, wallet.id) : new Map();
@@ -1018,7 +1021,7 @@ async function loadDirectory(db, view = "public") {
 // however old it is; transactions are the 500 most recent globally.
 async function loadOverview(db, lite = false, auth = null) {
   const recentOrOpen = (table, openStatuses) =>
-    "SELECT * FROM " + table + " WHERE status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " ORDER BY created_at DESC LIMIT 300) ORDER BY created_at DESC";
+    "SELECT * FROM " + table + " WHERE status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " ORDER BY created_at DESC, rowid DESC LIMIT 300) ORDER BY created_at DESC, rowid DESC";
   const [
     users, walletRows, nameRows, txRows, depRows, wdrRows, loanRows, stkRows,
     errRows, auditRows, emailRows, tickets, levelRequests, content, wishlistRows, cannedReplies,
@@ -1026,7 +1029,7 @@ async function loadOverview(db, lite = false, auth = null) {
     loadDirectory(db, auth?.scope === "full" ? "full" : "finance"),
     db.prepare("SELECT w.user_id AS user_id, b.currency AS currency, b.available AS available, b.locked AS locked FROM wallets w LEFT JOIN wallet_balances b ON b.wallet_id = w.id ORDER BY w.user_id, b.currency").all(),
     db.prepare("SELECT u.id AS id, p.full_name AS full_name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id").all(),
-    db.prepare("SELECT * FROM transactions ORDER BY created_at DESC LIMIT 500").all(),
+    db.prepare("SELECT * FROM transactions ORDER BY created_at DESC, rowid DESC LIMIT 500").all(),
     db.prepare(recentOrOpen("deposits", "'pending'")).all(),
     db.prepare(recentOrOpen("withdrawals", "'pending'")).all(),
     db.prepare(recentOrOpen("loans", "'pending', 'active'")).all(),
@@ -1507,7 +1510,8 @@ async function handleSend(request, env, auth, body) {
   const note = body.note == null ? undefined : String(body.note);
   if (note && note.length > 200) return apiErr(request, "invalid_request", "Note is too long — please keep it under 200 characters.", 400);
   if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
-  if (amount < 10) return apiErr(request, "below_minimum", "Minimum send amount is " + fmtUsdtW(10) + ".", 400);
+  const settings = await getSettings(db);
+  if (amount < Math.round(settings.minSendUsdt * settings.bdtPerUsd)) return apiErr(request, "below_minimum", "Minimum send amount is " + settings.minSendUsdt.toFixed(2) + " USDT.", 400);
   if (!toUserId || toUserId === auth.uid) return apiErr(request, "invalid_request", "You cannot send money to yourself.", 400);
   if (await dupTx(db, auth.uid, "send", amount)) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
   const sender = await getUserRow(db, auth.uid);
@@ -1516,8 +1520,7 @@ async function handleSend(request, env, auth, body) {
   if (sender.status === "suspended") return apiErr(request, "account_suspended", "Your account is suspended.", 400);
   const recipient = await getUserRow(db, toUserId);
   if (!recipient) return apiErr(request, "recipient_not_found", "Recipient not found.", 404);
-  if (Number(recipient.level) < 2) return apiErr(request, "level_required", "This account can't receive money yet \u2014 the receiving account must be Level 2 or higher.", 400);
-  const settings = await getSettings(db);
+  if (Number(recipient.level) < 2) return apiErr(request, "level_required", "This is a Level " + Number(recipient.level) + " account \u2014 money can only be transferred to Level 2 or higher accounts.", 400);
   const disc = await feeDiscount(db, Number(sender.level));
   const fee = Math.max(1, round2(amount * (settings.sendPct * (1 - disc / 100)) / 100));
   const limitErr = await outflowLimitError(db, auth.uid, Number(sender.level), amount + fee);
@@ -1656,7 +1659,8 @@ async function handleWithdraw(request, env, auth, body) {
   if (await featureOff(db, "withdrawals")) return apiErr(request, "temporarily_unavailable", "Withdrawals are temporarily unavailable. Please try again later.", 403);
   const { method, amount, destination, pin } = body;
   if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
-  if (amount < 50) return apiErr(request, "below_minimum", "Minimum cash out amount is " + fmtUsdtW(50) + ".", 400);
+  const settings = await getSettings(db);
+  if (amount < Math.round(settings.minCashoutUsdt * settings.bdtPerUsd)) return apiErr(request, "below_minimum", "Minimum cash out amount is " + settings.minCashoutUsdt.toFixed(2) + " USDT.", 400);
   const pinErr = await checkPin(db, auth.uid, pin);
   if (pinErr) return apiErr(request, "pin_error", pinErr, 400);
   const suErr = await stepUpGate(db, auth.uid, amount);
@@ -1667,7 +1671,6 @@ async function handleWithdraw(request, env, auth, body) {
   if (me.status === "frozen") return apiErr(request, "account_frozen", "Your wallet is frozen. Contact support.", 400);
   if (me.status === "suspended") return apiErr(request, "account_suspended", "Your account is suspended. Contact support.", 400);
   if (Number(me.level) < 2) return apiErr(request, "level_required", "Cash out needs a Level 2 account. Reach " + await level2UsdtText(db) + " USDT in total deposits or refer 50 friends to unlock Level 2.", 400);
-  const settings = await getSettings(db);
   const disc = await feeDiscount(db, Number(me.level));
   const fee = Math.max(1, Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100));
   const limitErr = await outflowLimitError(db, auth.uid, Number(me.level), amount + fee);
@@ -2485,6 +2488,7 @@ async function loadContent(db, newsLimit = 50) {
   return {
     settings: {
       sendFeePct: s.sendPct, cashoutFeePct: s.cashoutPct, referralPct: s.referralPct,
+      minSendUsdt: s.minSendUsdt, minCashoutUsdt: s.minCashoutUsdt,
       loanRatePct: s.loanRatePct, minLoan: s.minLoan, maxLoan: s.maxLoan, loanLimit: s.loanLimit,
       bdtPerUsd: s.bdtPerUsd, maintenance: !!maint.enabled, platformName: plat.name || "NovaWallet",
       features, payMethods,
@@ -3196,6 +3200,17 @@ async function handleCardWishlistJoin(request, env, auth, body) {
   return json(request, { ok: true, joined: true });
 }
 
+// Remove self from the Cards wishlist (owner order 2026-12-22). No KYC
+// gate on leaving; idempotent — removing when not listed still succeeds.
+async function handleCardWishlistRemove(request, env, auth, body) {
+  const db = env.DB;
+  const r = await db.prepare("DELETE FROM card_wishlist WHERE user_id = ?").bind(auth.uid).run();
+  if (r?.meta?.changes) {
+    await notifyServer(db, auth.uid, "info", "Removed from the Cards wishlist", "You have been removed from the NovaWallet Cards wishlist. You can join again any time from the Cards page.", "/cards");
+  }
+  return json(request, { ok: true, removed: !!r?.meta?.changes });
+}
+
 async function handleTicketPinReveal(request, env, auth, body) {
   const db = env.DB;
   const ticketId = String(body.ticketId || "");
@@ -3361,7 +3376,9 @@ async function handleAdminDeleteUser(request, env, auth, body) {
     d("DELETE FROM email_log WHERE user_id = ? OR to_email = ?", U, E),
     d("DELETE FROM password_otps WHERE user_id = ? OR email = ?", U, E),
     d("DELETE FROM email_verifications WHERE email = ?", E),
+    d("UPDATE transactions SET counterparty = NULL WHERE counterparty = ?", U),
     d("DELETE FROM transactions WHERE user_id = ?", U),
+    d("DELETE FROM platform_settings WHERE key IN (?, ?, ?)", "authchg:" + U, "pinreset:" + U, "sessrevoke:" + U),
     d("DELETE FROM wallet_balances WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id = ?)", U),
     d("DELETE FROM wallets WHERE user_id = ?", U),
     d("DELETE FROM user_profiles WHERE user_id = ?", U),
@@ -3523,7 +3540,7 @@ async function handleAdminUserView(request, env, auth, targetUid) {
   for (const [cur, b] of bals) if (cur !== "BDT" && b.available > 0) holdings[cur] = b.available;
   const stkRows = await db.prepare("SELECT * FROM stakes WHERE user_id = ? ORDER BY created_at DESC").bind(targetUid).all();
   const loanRows = await db.prepare("SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC").bind(targetUid).all();
-  const txRows = await db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20").bind(targetUid).all();
+  const txRows = await db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20").bind(targetUid).all();
   await auditLog(db, auth, "user.view_read", targetUid + " \u00B7 scope=" + (auth.scope || "full"));
   return json(request, { ok: true, view: {
     user: {
@@ -3757,6 +3774,8 @@ async function handleAdminSettings(request, env, auth, body) {
   };
   for (const e of [
     range("sendFeePct", "Send fee percent", 0, 100),
+    range("minSendUsdt", "Minimum send (USDT)", 0, 10000),
+    range("minCashoutUsdt", "Minimum cash out (USDT)", 0, 10000),
     range("cashoutFeePct", "Cash out fee percent", 0, 100),
     range("referralPct", "Referral commission percent", 0, 100),
     range("loanRatePct", "Loan rate percent", 0, 100),
@@ -3846,11 +3865,13 @@ async function handleAdminSettings(request, env, auth, body) {
       changes.push(label + ": " + JSON.stringify(oldV ?? null) + " -> " + JSON.stringify(newV ?? null));
     }
   };
-  if (s.sendFeePct != null || s.cashoutFeePct != null) {
-    const v = { send_pct: s.sendFeePct ?? curFees.send_pct ?? 0.5, cashout_pct: s.cashoutFeePct ?? curFees.cashout_pct ?? 1.5 };
+  if (s.sendFeePct != null || s.cashoutFeePct != null || s.minSendUsdt != null || s.minCashoutUsdt != null) {
+    const v = { send_pct: s.sendFeePct ?? curFees.send_pct ?? 0.5, cashout_pct: s.cashoutFeePct ?? curFees.cashout_pct ?? 1.5, min_send_usdt: s.minSendUsdt ?? curFees.min_send_usdt ?? 10, min_cashout_usdt: s.minCashoutUsdt ?? curFees.min_cashout_usdt ?? 10 };
     writes.push(["fees", v]);
     note("sendFeePct", curFees.send_pct ?? 0.5, v.send_pct);
     note("cashoutFeePct", curFees.cashout_pct ?? 1.5, v.cashout_pct);
+    note("minSendUsdt", curFees.min_send_usdt ?? 10, v.min_send_usdt);
+    note("minCashoutUsdt", curFees.min_cashout_usdt ?? 10, v.min_cashout_usdt);
   }
   if (s.referralPct != null) {
     writes.push(["referral", { commission_pct: s.referralPct }]);
@@ -5992,7 +6013,7 @@ async function dispatchFetch(request, env, ctx) {
         "/v1/loan/apply", "/v1/loan/repay", "/v1/loan/fee", "/v1/earn/claim",
         "/v1/app-bonus/claim", "/v1/kyc/submit", "/v1/profile/pin", "/v1/pin/verify",
         "/v1/stepup", "/v1/paymethods/save", "/v1/paymethods/delete",
-        "/v1/cards/wishlist", "/v1/email-change/start", "/v1/email-change/verify-current",
+        "/v1/cards/wishlist", "/v1/cards/wishlist/remove", "/v1/email-change/start", "/v1/email-change/verify-current",
         "/v1/email-change/request-new", "/v1/email-change/confirm",
         "/v1/security/password-changed", "/v1/tickets/pin-reveal",
         "/v1/tickets/delete", "/v1/tickets/resolve",
@@ -6101,6 +6122,7 @@ async function dispatchFetch(request, env, ctx) {
           case "/v1/tickets/reply": return await handleTicketReply(request, env, auth, body);
           case "/v1/tickets/pin-reveal": return await handleTicketPinReveal(request, env, auth, body);
           case "/v1/cards/wishlist": return await handleCardWishlistJoin(request, env, auth, body);
+          case "/v1/cards/wishlist/remove": return await handleCardWishlistRemove(request, env, auth, body);
           case "/v1/admin/user-notes": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserNotes(request, env, auth, body);
           case "/v1/admin/user-message": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserMessage(request, env, auth, body);
           case "/v1/admin/delete-user": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminDeleteUser(request, env, auth, body);

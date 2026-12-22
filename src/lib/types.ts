@@ -115,6 +115,8 @@ export interface Banner { id: string; title: string; subtitle: string; gradient:
 export interface Notif { id: string; userId: string; title: string; body: string; kind: string; read: boolean; createdAt: string; /** Exact deep link (route, may carry ?tab= / ?user= for Admin) — wins over the kind-based route when set. */ link?: string }
 export interface Settings {
   sendFeePct: number; cashoutFeePct: number; referralPct: number
+  /** Minimum Send Money / Cash Out in USDT (owner rule: 10 each). */
+  minSendUsdt?: number; minCashoutUsdt?: number
   loanRatePct: number; minLoan: number; maxLoan: number; loanLimit: number
   bdtPerUsd: number; maintenance: boolean; platformName: string
   payMethods: PayMethod[]

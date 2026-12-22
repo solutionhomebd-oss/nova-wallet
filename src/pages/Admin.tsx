@@ -84,7 +84,7 @@ function AutoCheckChips({ c, loan }: { c?: AutoChecks; loan?: boolean }) {
 export default function Admin() {
   const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer } = useApp()
   const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
-  const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   useMarket(30_000)
   const navigate = useNavigate()
   const [tab, setTab] = useState<string>('overview')
@@ -394,7 +394,7 @@ export default function Admin() {
         {(() => {
           const sq = searchQ.trim().toLowerCase()
           const sUsers = sq ? db.users.filter(u => (u.name + ' ' + u.email + ' ' + u.username + ' ' + u.id).toLowerCase().includes(sq)).slice(0, 5) : []
-          const sTxs = sq ? db.txs.filter(t => (t.id + ' ' + t.title + ' ' + (t.method ?? '') + ' ' + (t.counterparty ?? '')).toLowerCase().includes(sq)).slice(0, 5) : []
+          const sTxs = sq ? byDateDesc(db.txs.filter(t => (t.id + ' ' + t.title + ' ' + (t.method ?? '') + ' ' + (t.counterparty ?? '')).toLowerCase().includes(sq))).slice(0, 5) : []
           return (
             <div className="space-y-4">
               <Input placeholder="Name, email, username, transaction ID…" value={searchQ} onChange={e => setSearchQ(e.target.value)} />
@@ -489,7 +489,7 @@ export default function Admin() {
           <div className="space-y-6 anim-fade-up">
                         <section>
               <h3 className="font-extrabold mb-3">Deposit requests</h3>
-              {db.deposits.length === 0 ? <Card><Empty title="No deposit requests" /></Card> : db.deposits.map(d => (
+              {db.deposits.length === 0 ? <Card><Empty title="No deposit requests" /></Card> : byDateDesc(db.deposits).map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
                   <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} · TrxID {d.trxId}{d.receipt && !d.receipt.startsWith('data:image') ? ' · 📎 ' + d.receipt : ''} · {fmtDateTime(d.createdAt)}</p>
                   {(() => { const rc = d.receipt?.startsWith('data:image') ? d.receipt : blobCache['dep:' + d.id]; return rc ? <a href={rc} target="_blank" rel="noreferrer" className="inline-block mt-1.5"><img loading="lazy" decoding="async" src={rc} alt="Payment receipt" className="h-20 w-auto max-w-[220px] rounded-xl border border-slate-200 dark:border-slate-700 object-cover" /><span className="block text-[11px] font-bold text-violet-600 mt-1">📎 View receipt</span></a> : d.hasReceipt ? <button onClick={() => void loadReceipt(d.id)} className="mt-1.5 text-[11px] font-bold text-violet-600">📎 Load receipt</button> : null })()}<p className="mt-1 flex gap-1.5 flex-wrap"><span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${d.verification === 'auto' ? 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'}`}>{d.verification === 'auto' ? '⚡ AUTO-VERIFY (tagged — admin-reviewed for now)' : '👤 MANUAL REVIEW'}</span>{d.providerRef && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">PROVIDER {d.providerRef}</span>}</p></div>
@@ -511,7 +511,7 @@ export default function Admin() {
           <div className="space-y-6 anim-fade-up">
             <section>
               <h3 className="font-extrabold mb-3">Withdrawal requests</h3>
-              {db.withdrawals.length === 0 ? <Card><Empty title="No withdrawal requests" /></Card> : db.withdrawals.map(d => (
+              {db.withdrawals.length === 0 ? <Card><Empty title="No withdrawal requests" /></Card> : byDateDesc(db.withdrawals).map(d => (
                 <Card key={d.id} className="p-4 mb-2 flex flex-wrap items-center gap-3">
                   <div className="basis-full sm:basis-auto sm:flex-1 min-w-0"><p className="font-bold break-words">{usdt(d.amount)} · {d.method} — {nameOf(d.userId)}</p><p className="text-xs text-slate-400 break-all">{d.id} → {d.destination} · fee {usdt(d.fee)} · payable {usdt(d.amount - d.fee)} · {fmtDateTime(d.createdAt)}</p></div>
                   <Badge tone={statusTone(d.status)}>{d.status}</Badge>
@@ -643,7 +643,7 @@ export default function Admin() {
 
         {tab === 'loans' && (
           <div className="anim-fade-up space-y-2">
-            {db.loans.length === 0 ? <Card><Empty title="No loan applications" /></Card> : db.loans.map(l => (
+            {db.loans.length === 0 ? <Card><Empty title="No loan applications" /></Card> : byDateDesc(db.loans).map(l => (
               <Card key={l.id} className="p-4">
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex-1 min-w-[190px]"><p className="font-bold">{l.id} · {usdt(l.amount)} — {nameOf(l.userId)}</p><p className="text-xs text-slate-400">{l.months} mo · {l.ratePct}% · EMI {usdt(l.emi)} · Total {usdt(l.totalPayable)} · Paid {usdt(l.paid)} · {fmtDateTime(l.createdAt)}</p>
@@ -988,10 +988,10 @@ export default function Admin() {
                 <h3 className="font-extrabold flex items-center gap-2"><Download size={17} className="text-violet-500" /> Export data (CSV)</h3>
                 <p className="text-xs text-slate-400 mt-1 mb-4">Downloads open in Excel or Google Sheets — handy for accounting and tax records.</p>
                 <div className="grid sm:grid-cols-2 gap-2">
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-transactions.csv', db.txs.map(t => ({ id: t.id, date: t.createdAt, user: db.users.find(u => u.id === t.userId)?.email ?? t.userId, category: t.category, title: t.title, amount_usdt: Math.round(t.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round((t.fee || 0) / db.settings.bdtPerUsd * 1e6) / 1e6, status: t.status })))}>Transactions ({db.txs.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-transactions.csv', byDateDesc(db.txs).map(t => ({ id: t.id, date: t.createdAt, user: db.users.find(u => u.id === t.userId)?.email ?? t.userId, category: t.category, title: t.title, amount_usdt: Math.round(t.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round((t.fee || 0) / db.settings.bdtPerUsd * 1e6) / 1e6, status: t.status })))}>Transactions ({db.txs.length})</Btn>
                   <Btn variant="outline" onClick={() => downloadCsv('novawallet-users.csv', db.users.map(u => ({ id: u.id, name: u.name, username: u.username, email: u.email, role: u.role, level: u.level, kyc: u.kyc, status: u.status, joined: u.createdAt })))}>Users ({db.users.length})</Btn>
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-deposits.csv', db.deposits.map(d => ({ id: d.id, date: d.createdAt, user: db.users.find(u => u.id === d.userId)?.email ?? d.userId, method: d.method, amount_usdt: Math.round(d.amount / db.settings.bdtPerUsd * 1e6) / 1e6, trx_id: d.trxId, status: d.status })))}>Deposits ({db.deposits.length})</Btn>
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-withdrawals.csv', db.withdrawals.map(w => ({ id: w.id, date: w.createdAt, user: db.users.find(u => u.id === w.userId)?.email ?? w.userId, method: w.method, amount_usdt: Math.round(w.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round(w.fee / db.settings.bdtPerUsd * 1e6) / 1e6, destination: w.destination, status: w.status })))}>Withdrawals ({db.withdrawals.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-deposits.csv', byDateDesc(db.deposits).map(d => ({ id: d.id, date: d.createdAt, user: db.users.find(u => u.id === d.userId)?.email ?? d.userId, method: d.method, amount_usdt: Math.round(d.amount / db.settings.bdtPerUsd * 1e6) / 1e6, trx_id: d.trxId, status: d.status })))}>Deposits ({db.deposits.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-withdrawals.csv', byDateDesc(db.withdrawals).map(w => ({ id: w.id, date: w.createdAt, user: db.users.find(u => u.id === w.userId)?.email ?? w.userId, method: w.method, amount_usdt: Math.round(w.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round(w.fee / db.settings.bdtPerUsd * 1e6) / 1e6, destination: w.destination, status: w.status })))}>Withdrawals ({db.withdrawals.length})</Btn>
                 </div>
               </Card>
             </div>
@@ -1075,6 +1075,8 @@ export default function Admin() {
                 <Input label="BDT per USDT" type="number" value={setForm.bdtPerUsd} onChange={e => setSetForm(s => ({ ...s, bdtPerUsd: Number(e.target.value) }))} />
                 <Input label="Send fee %" type="number" step="0.1" value={setForm.sendFeePct} onChange={e => setSetForm(s => ({ ...s, sendFeePct: Number(e.target.value) }))} />
                 <Input label="Cash out fee %" type="number" step="0.1" value={setForm.cashoutFeePct} onChange={e => setSetForm(s => ({ ...s, cashoutFeePct: Number(e.target.value) }))} />
+                <Input label="Minimum send (USDT)" type="number" step="1" min="0" value={setForm.minSendUsdt ?? 10} onChange={e => setSetForm(s => ({ ...s, minSendUsdt: Number(e.target.value) }))} />
+                <Input label="Minimum cash out (USDT)" type="number" step="1" min="0" value={setForm.minCashoutUsdt ?? 10} onChange={e => setSetForm(s => ({ ...s, minCashoutUsdt: Number(e.target.value) }))} />
                 <Input label="Step-up verification above (USDT)" type="number" step="10" value={Math.round((setForm.stepUpThresholdBdt ?? 25000) / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, stepUpThresholdBdt: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
                 <Input label="First deposit bonus (%)" type="number" step="10" value={setForm.firstDepositBonusPct ?? 100} onChange={e => setSetForm(s => ({ ...s, firstDepositBonusPct: Number(e.target.value) }))} />
                 <div><Input label="Referral commission %" type="number" value={setForm.referralPct} onChange={e => setSetForm(s => ({ ...s, referralPct: Number(e.target.value) }))} /><p className="text-[11px] text-slate-400 mt-1">Users actually receive this × 0.1 = <b>{Number(((setForm.referralPct || 0) * 0.1).toFixed(2))}%</b> of each referred deposit — that effective rate is what the Referral page shows.</p></div>
@@ -1279,7 +1281,7 @@ const USER_SECTION_GROUPS = [
     { id: 'viewas', label: 'View as user', icon: Eye },
   ] },
   { label: 'Control', items: [
-    { id: 'control', label: 'Delete user', icon: Trash2 },
+    { id: 'control', label: 'Remove user', icon: Trash2 },
   ] },
 ] as const
 
@@ -1294,7 +1296,7 @@ export function AdminUserPage() {
   const navigate = useNavigate()
   const { user, db, decideUpgrade, setUserLevel, setUserStatus, adjustBalance, adminResetPin, setUserLoanLimit, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked, setAdminScope, setAdminRole, txUnhold, decideDeposit, decideWithdraw, decideLoan, toast } = useApp()
   const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
-  const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   const { coins } = useMarket(30_000)
   const priceOfA = (sym: string) => sym === 'USDT' ? 1 : coins.find(c => c.symbol === sym)?.priceUsd ?? 0
   const [section, setSection] = useState<string>('overview')
@@ -1992,11 +1994,12 @@ export function AdminUserPage() {
             )}
             {section === 'control' && (
               <div className="rounded-3xl border border-red-200 dark:border-red-500/30 bg-red-50/60 dark:bg-red-500/5 p-5">
-                <p className="font-extrabold text-red-600 flex items-center gap-2"><Trash2 size={17} /> Delete this user</p>
+                <p className="font-extrabold text-red-600 flex items-center gap-2"><Trash2 size={17} /> Permanently remove this user</p>
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-red-500 mt-1">Super admin only</p>
                 <p className="text-sm text-slate-500 mt-2 leading-relaxed">This permanently deletes the account everywhere: the login (Firebase Auth), profile, wallet and balances, all transactions, deposits and withdrawals, loans and stakes, KYC documents, support chats, referrals, sessions and logs. <b>This cannot be undone.</b></p>
                 {u.role === 'admin' ? <p className="text-sm font-bold text-red-600 mt-3">Admin accounts cannot be deleted.</p>
                 : u.id === user.id ? <p className="text-sm font-bold text-red-600 mt-3">You cannot delete your own account.</p>
-                : myScope !== 'full' ? <p className="text-sm font-bold text-red-600 mt-3">Only the full admin can delete users.</p>
+                : myScope !== 'full' ? <p className="text-sm font-bold text-red-600 mt-3">Only the super admin can permanently remove users.</p>
                 : (<>
                   <p className="text-sm font-bold mt-4">Type the username <span className="font-mono">{u.username}</span> to confirm:</p>
                   <input value={delText} onChange={e => setDelText(e.target.value)} placeholder={u.username} className="mt-2 w-full rounded-2xl border border-red-200 dark:border-red-500/30 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold outline-none focus:ring-2 ring-red-400" />

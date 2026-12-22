@@ -8,7 +8,7 @@ import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
 import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
-import { fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt } from '../lib/utils'
+import { byNewest, fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt } from '../lib/utils'
 import { PageHead, ResultModal, SuccessModal } from './Services'
 import { useStepParam } from '../lib/stepNav'
 import { promptInstall } from '../lib/install'
@@ -48,7 +48,7 @@ export function DirectWithdraw() {
   const disc = db.levels.find(l => l.level === user?.level)?.feeDiscountPct ?? 0
   const fee = floorFee(Math.round(amtBDT * db.settings.cashoutFeePct * (1 - disc / 100) / 100)) // server floors any non-zero fee at ৳1
   const w = user ? walletOf(user.id) : null
-  const mine = db.txs.filter(x => x.userId === user?.id && x.category === 'direct_withdraw')
+  const mine = byNewest(db.txs.filter(x => x.userId === user?.id && x.category === 'direct_withdraw'))
   const activeOut = outMethods.includes(method) ? method : outMethods[0]
   const isCrypto = activeOut === 'Crypto Wallet'
   const activeNetwork = CRYPTO_NETWORK_LABELS.includes(network) ? network : CRYPTO_NETWORK_LABELS[0]
@@ -215,7 +215,7 @@ export function StakingPage() {
   const availUsd = w.available / db.settings.bdtPerUsd + (w.holdings.USDT ?? 0)
   const amt = Number(amount) || 0
   const amtBDT = Math.round(amt * db.settings.bdtPerUsd)
-  const myStakes = db.stakes.filter(s => s.userId === user.id)
+  const myStakes = byNewest(db.stakes.filter(s => s.userId === user.id))
   const accrued = (s: typeof myStakes[number]) => Math.round(s.amount * s.apy / 100 * Math.max(0, (Date.now() - new Date(s.startAt).getTime()) / 86_400_000) / 365)
   const unlockAt = (s: typeof myStakes[number]) => new Date(s.startAt).getTime() + s.termDays * 86_400_000
   const isLocked = (s: typeof myStakes[number]) => s.termDays > 0 && Date.now() < unlockAt(s)
@@ -376,9 +376,10 @@ export function SwapPage() {
  * verify-first toast — and joining sends the user a confirmation email
  * and lists them in Admin → Users → Cards Wishlist. */
 export function CardsPage() {
-  const { user, t, toast, joinCardWishlist } = useApp()
+  const { user, t, toast, joinCardWishlist, leaveCardWishlist } = useApp()
   const [flipped, setFlipped] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const chipId = useId().replace(/[^a-zA-Z0-9]/g, '')
   if (!user) return null
   const joined = !!user.cardWishlistJoined
@@ -390,6 +391,13 @@ export function CardsPage() {
     if (err === 'kyc_required') return toast({ kind: 'error', title: t('cards_verify_first'), body: t('cards_verify_body') })
     if (err) return toast({ kind: 'error', title: err })
     toast({ kind: 'success', title: t('cards_notified') })
+  }
+  const remove = async () => {
+    setBusy(true)
+    const err = await leaveCardWishlist()
+    setBusy(false); setConfirmRemove(false)
+    if (err) return toast({ kind: 'error', title: err })
+    toast({ kind: 'success', title: t('cards_removed') })
   }
   return (
     <div>
@@ -455,7 +463,17 @@ export function CardsPage() {
             <li className="flex items-center gap-3"><span className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300"><BadgePercent size={16} /></span>{t('cards_feat_fee')}</li>
           </ul>
           <Btn className="w-full" disabled={joined || busy} onClick={notify}>{joined ? '✓ ' + t('cards_notified') : busy ? '…' : t('cards_notify')}</Btn>
+          {joined && (
+            <button type="button" disabled={busy} onClick={() => setConfirmRemove(true)} className="w-full text-center text-sm font-bold text-rose-500 py-1 disabled:opacity-50">{t('cards_remove')}</button>
+          )}
         </Card>
+        <Modal open={confirmRemove} onClose={() => setConfirmRemove(false)} title={t('cards_remove_title')}>
+          <p className="text-sm text-slate-500 leading-relaxed">{t('cards_remove_body')}</p>
+          <div className="flex gap-2.5 mt-5">
+            <Btn variant="outline" className="flex-1 py-3.5" onClick={() => setConfirmRemove(false)}>Cancel</Btn>
+            <Btn variant="danger" className="flex-1 py-3.5" disabled={busy} onClick={remove}>{busy ? '…' : t('cards_remove')}</Btn>
+          </div>
+        </Modal>
       </div>
     </div>
   )

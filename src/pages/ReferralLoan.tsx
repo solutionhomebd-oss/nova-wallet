@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Award, CheckCircle2, Coins, Copy, FilePlus2, Gift, HandCoins, History as HistoryIcon, Share2, Trophy, Wallet, XCircle } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Btn, Card, CheckLine, Empty, FeatureOff, Input, Modal, ModalDesc, ModalRow, PinField, Select, StepBar, WizardNav } from '../components/ui'
-import { emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl, RASTER_IMAGE_ACCEPT } from '../lib/utils'
+import { byNewest, emiCalc, fmtDate, fmtDateTime, fmtUSDT, fileToScaledDataUrl, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { depositMethods, payMethodTitle, payMethodValue } from '../lib/localPayments'
 import { PageHead, ResultModal, SuccessModal } from './Services'
 import { useStepParam } from '../lib/stepNav'
@@ -24,7 +24,7 @@ export function Referral() {
     : db.users.filter(u => u.referredBy === user.id)
   const totalReferred = user.referralTotal ?? refs.length
   const activeRefs = user.referralCount ?? refs.filter(r => r.kyc === 'verified').length
-  const txEarnings = db.txs.filter(x => x.userId === user.id && x.category === 'referral' && x.status === 'completed').map(x => ({ id: x.id, userId: user.id, fromUser: 'a referred user', amount: x.amount, createdAt: x.createdAt }))
+  const txEarnings = byNewest(db.txs.filter(x => x.userId === user.id && x.category === 'referral' && x.status === 'completed')).map(x => ({ id: x.id, userId: user.id, fromUser: 'a referred user', amount: x.amount, createdAt: x.createdAt }))
   const earnings = txEarnings.length ? txEarnings : db.referralEarnings.filter(r => r.userId === user.id)
   const totalEarned = user.referralEarningsBdt ?? earnings.reduce((s, r) => s + r.amount, 0)
   const localLeaderboard = useMemo(() => {
@@ -127,7 +127,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
   const amt = Number(amount) || 0; const mo = Number(months) || 12
   const amtBDT = Math.round(toBDT(amt))
   const calc = emiCalc(amtBDT, s.loanRatePct, mo)
-  const myLoans = db.loans.filter(l => l.userId === user.id)
+  const myLoans = byNewest(db.loans.filter(l => l.userId === user.id))
   const active = myLoans.find(l => l.status === 'active')
   const outstanding = active ? active.totalPayable - active.paid : 0
   const repaidLoans = myLoans.filter(l => l.status === 'repaid')

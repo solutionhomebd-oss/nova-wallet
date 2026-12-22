@@ -214,6 +214,7 @@ interface Ctx {
   stepUp: (password: string) => Promise<string | null>
   revokeSession: (id: string) => Promise<string | null>
   joinCardWishlist: () => Promise<string | null>
+  leaveCardWishlist: () => Promise<string | null>
   markTicketRead: (ticketId: string, asAdmin: boolean) => Promise<void>
   toggleWatch: (symbol: string) => void
   markAllRead: () => void; markRead: (id: string) => void
@@ -1918,6 +1919,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const requestWithdraw: Ctx['requestWithdraw'] = async (p) => {
     if (!user) return 'Not signed in'
     if (badAmount(p.amount)) return 'Enter a valid amount.'
+    const minCashUsdt = dbRef.current.settings.minCashoutUsdt ?? 10
+    if (p.amount < Math.round(minCashUsdt * dbRef.current.settings.bdtPerUsd)) return 'Minimum cash out amount is ' + minCashUsdt.toFixed(2) + ' USDT.'
     if (user.status === 'frozen') return 'Your wallet is frozen. Contact support.'
     const lim = limitError(user, p.amount); if (lim) return lim
     try {
@@ -2005,6 +2008,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const sendMoney: Ctx['sendMoney'] = async (p) => {
     if (!user) return 'Not signed in'
     if (badAmount(p.amount)) return 'Enter a valid amount.'
+    const minSendUsdt = dbRef.current.settings.minSendUsdt ?? 10
+    if (p.amount < Math.round(minSendUsdt * dbRef.current.settings.bdtPerUsd)) return 'Minimum send amount is ' + minSendUsdt.toFixed(2) + ' USDT.'
     if (p.toUserId === user.id) return 'You cannot send money to yourself.'
     if (user.status === 'frozen') return 'Your wallet is frozen.'
     const limS = limitError(user, p.amount); if (limS) return limS
@@ -2446,6 +2451,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return null
     } catch (e: any) { return errCode(e) === 'kyc_required' ? 'kyc_required' : (e?.message || 'Could not join the wishlist.') }
   }
+  const leaveCardWishlist: Ctx['leaveCardWishlist'] = async () => {
+    if (!user) return 'Not signed in'
+    try {
+      await apiPost('/v1/cards/wishlist/remove', {})
+      mutate(d => { const lu = d.users.find(x => x.id === user.id); if (lu) lu.cardWishlistJoined = false; d.wishlist = (d.wishlist ?? []).filter((w: any) => w.userId !== user.id) })
+      return null
+    } catch (e: any) { return e?.message || 'Could not leave the wishlist.' }
+  }
   const markTicketRead: Ctx['markTicketRead'] = async (ticketId, asAdmin) => {
     try {
       const r = await apiPost('/v1/tickets/read', { ticketId, asAdmin })
@@ -2668,7 +2681,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
     applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
-    updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
+    updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, leaveCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
     publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer, hydrated, ensureDirectory,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,
     locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,

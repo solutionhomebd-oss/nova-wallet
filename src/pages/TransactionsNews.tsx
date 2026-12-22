@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router-dom'
 import { Bell, Copy, FileText, Search, X , CheckCheck, ChevronRight } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Badge, Btn, Card, Empty, Modal, NewsLogo, TxDirIcon, statusTone } from '../components/ui'
-import { escapeHtml, fmtDate, fmtDateTime, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { byNewest, escapeHtml, fmtDate, fmtDateTime, txAmountCls, txDirection, txSign } from '../lib/utils'
 import { PageHead } from './Services'
 import type { Tx } from '../lib/types'
 
@@ -24,7 +24,7 @@ export function Transactions() {
     if (hit) setSel(hit)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deepTx, db.txs])
-  const mine = useMemo(() => [...db.txs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).filter(t => t.userId === user?.id)
+  const mine = useMemo(() => byNewest(db.txs).filter(t => t.userId === user?.id)
     .filter(t => cat === 'all' || t.category === cat)
     .filter(t => status === 'all' || t.status === status)
     .filter(t => !q || t.id.toLowerCase().includes(q.toLowerCase()) || t.title.toLowerCase().includes(q.toLowerCase()))

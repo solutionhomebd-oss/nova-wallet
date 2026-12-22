@@ -24,7 +24,7 @@ export function seedDB(): DB {
       { id: 'b3', title: 'Zero-fee USDT deposits', subtitle: 'Deposit crypto directly to your NovaWallet address.', gradient: 'from-emerald-600 via-teal-600 to-cyan-700', active: true },
     ],
     notifications: [],
-    settings: { sendFeePct: 0.5, cashoutFeePct: 1.5, referralPct: 5, loanRatePct: 12, minLoan: 1000, maxLoan: 100000, loanLimit: 100000, bdtPerUsd: 121, maintenance: false, platformName: 'NovaWallet', payMethods: [] },
+    settings: { sendFeePct: 0.5, cashoutFeePct: 1.5, minSendUsdt: 10, minCashoutUsdt: 10, referralPct: 5, loanRatePct: 12, minLoan: 1000, maxLoan: 100000, loanLimit: 100000, bdtPerUsd: 121, maintenance: false, platformName: 'NovaWallet', payMethods: [] },
     audit: [], tickets: [], sessions: [],
     levels: DEFAULT_LEVELS,
     levelRequests: [], stakes: [], earnStates: [],

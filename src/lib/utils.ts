@@ -41,6 +41,10 @@ export const txAmountCls = (dir: 'in' | 'out' | 'neutral') => dir === 'in' ? 'te
 export const txSign = (dir: 'in' | 'out' | 'neutral') => dir === 'in' ? '+' : dir === 'out' ? '-' : ''
 export const fmtCrypto = (n: number, sym: string) =>
   n.toLocaleString('en-US', { maximumFractionDigits: sym === 'BTC' ? 6 : sym === 'ETH' ? 5 : 2 }) + ' ' + sym
+/** Newest first, stable tiebreak on id (owner rule: every transaction /
+ * history list shows the newest at the top). */
+export const byNewest = <T extends { createdAt?: string; id?: string }>(arr: T[]): T[] =>
+  [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
 export const fmtDate = (iso: string) =>
   new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 export const fmtDateTime = (iso: string) =>

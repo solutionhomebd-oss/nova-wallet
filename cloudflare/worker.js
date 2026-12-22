@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 106;
+const LATEST_APP_VERSION = 107;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -2228,10 +2228,16 @@ async function getEarnCfg(db) {
     quizMaxWrong: Math.round(num(p.quizMaxWrong, 3, 1, 10)),
   };
 }
-let _earnSchemaReady = null;
-function ensureEarnSchema(db) {
-  if (!_earnSchemaReady) {
-    _earnSchemaReady = (async () => {
+let _earnSchemaDone = false;
+async function ensureEarnSchema(db) {
+  // NEVER cache a promise across requests: Workers module state persists
+  // between requests, and a promise created by an ended request can
+  // never settle in a later one (owner bug 2026-12-23, cross-request
+  // promise error on /v1/earn/session). Cache only a boolean flag;
+  // concurrent first requests simply both run the idempotent DDL.
+  if (_earnSchemaDone) return;
+  {
+    await (async () => {
       // NEVER all-or-nothing: a live table created by an older deploy may
       // lack columns the indexes reference (e.g. earn_ledger.ip). In one
       // db.batch() that single CREATE INDEX rejected the whole batch, the
@@ -2290,9 +2296,9 @@ function ensureEarnSchema(db) {
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_claim_key ON earn_ledger(claim_key)",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_idem_key ON earn_ledger(idempotency_key)",
       ]) await run(idx);
-    })().catch((e) => { _earnSchemaReady = null; try { console.error("earn schema failed", String(e?.message || e)); } catch { /* ignore */ } });
+    })().catch((e) => { try { console.error("earn schema failed", String(e?.message || e)); } catch { /* ignore */ } });
+    _earnSchemaDone = true;
   }
-  return _earnSchemaReady;
 }
 // Legacy BDT reward -> points at current rate (value parity: 1000 pts = $1).
 const bdtToPts = (bdt, cfg, rate) => Math.max(0, Math.round(bdt * cfg.pointsPerUsd / (Number(rate) || 121)));

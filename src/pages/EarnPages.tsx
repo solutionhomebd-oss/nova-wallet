@@ -105,41 +105,54 @@ async function adBaitHidden(): Promise<boolean> {
 async function adDomainReachable(snippet: string): Promise<boolean> {
   // Probe the ad network domain itself: DNS-level blockers (AdGuard
   // Private DNS etc.) make this fetch reject even though the page loads.
-  let url = AD_INVOKE_URL
+  const urls = [AD_INVOKE_URL]
   if (snippet) {
-    const m = snippet.match(/src\s*=\s*["'](https?:\/\/[^"']+)["']/i)
-    if (m) url = m[1]
+    const m = snippet.match(/src\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/i)
+    if (m) urls.unshift(m[1].startsWith('//') ? 'https:' + m[1] : m[1])
   }
-  // Slow networks (weak 4G) can take many seconds: generous timeout and
-  // one retry, so a slow-but-genuine user is never read as "blocked".
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const ctrl = new AbortController()
-      const t = setTimeout(() => ctrl.abort(), 12000)
-      await fetch(url + (url.includes('?') ? '&' : '?') + 'nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
-      clearTimeout(t)
-      return true
-    } catch { /* retry once before giving up */ }
+  // Slow networks (weak 4G) can take many seconds: generous timeout, one
+  // retry, and a second ad domain as fallback — any success means the ad
+  // network is reachable, so a slow-but-genuine user is never read as
+  // "blocked" while a DNS blocker (which kills every ad domain) is.
+  for (const url of urls) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const ctrl = new AbortController()
+        const t = setTimeout(() => ctrl.abort(), 12000)
+        await fetch(url + (url.includes('?') ? '&' : '?') + 'nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
+        clearTimeout(t)
+        return true
+      } catch { /* retry / next domain before giving up */ }
+    }
   }
   return false
 }
-function adRenderedIn(container: HTMLElement | null, snippetMode: boolean, iframeLoaded: boolean): boolean {
+function adRenderedIn(container: HTMLElement | null, _snippetMode: boolean, iframeLoaded: boolean): boolean {
   if (!container) return false
-  if (snippetMode) {
-    // Admin snippet runs in a sandboxed srcDoc iframe (opaque origin):
-    // require its load event + real size; domain probe covers DNS blocks.
-    const f = container.querySelector('iframe')
-    return !!f && iframeLoaded && f.offsetWidth >= 100 && f.offsetHeight >= 50
-  }
-  // Built-in unit: Adsterra's script injects an iframe with a real src.
-  // Blocked script/DNS => no iframe; cosmetic filter => zero size/hidden.
+  // Any iframe inside the ad container (incl. nested) with real rendered
+  // size that is actually visible counts as rendered. Do NOT require an
+  // http(s) src attribute: Adsterra's injected banner iframe may carry a
+  // protocol-relative src, about:blank (content written in), or a src
+  // set only as a property — the old src-regex check left a visibly
+  // rendered banner stuck on "Loading ad…" forever (owner bug
+  // 2026-12-23). Blocked script/DNS => no iframe is ever injected;
+  // cosmetic filters => zero size / display:none. The one exception is
+  // our own snippet srcDoc shell, which always loads at full size even
+  // when the network inside it is DNS-blocked — that one still needs its
+  // load event plus the domain probe (see useAdRender).
   const frames = container.querySelectorAll('iframe')
   for (const f of frames) {
-    const src = f.getAttribute('src') || ''
-    if (/^https?:\/\//.test(src) && f.offsetWidth >= 100 && f.offsetHeight >= 50) {
-      const cs = getComputedStyle(f)
-      if (cs.display !== 'none' && cs.visibility !== 'hidden') return true
+    const rect = f.getBoundingClientRect()
+    const w = Math.max(rect.width, f.offsetWidth)
+    const h = Math.max(rect.height, f.offsetHeight)
+    if (w < 100 || h < 50) continue
+    const cs = getComputedStyle(f)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
+    if (f.hasAttribute('srcdoc')) {
+      if (iframeLoaded || f.dataset.nwLoaded) return true
+      continue
     }
+    return true
   }
   return false
 }
@@ -161,7 +174,7 @@ function useAdRender(active: boolean, cycle: number, snippet: string, token: str
     void adDomainReachable(snippet).then(ok => { probeDone = true; probeOk = ok })
     void adBaitHidden().then(h => { baitDone = true; baitBad = h })
     const beat = () => { if (alive && rendered) hbRef.current(token) }
-    const poll = setInterval(() => {
+    const check = () => {
       if (!alive || rendered) return
       const el = containerRef.current
       const loaded = !!el?.querySelector('iframe')?.dataset.nwLoaded
@@ -193,9 +206,20 @@ function useAdRender(active: boolean, cycle: number, snippet: string, token: str
       // reachable this is no-fill (network had no ad / slow fill), not
       // a blocker — say so honestly instead of accusing the user.
       if (elapsed > 30000) { clearInterval(poll); setPhase(probeDone && probeOk ? 'nofill' : 'blocked') }
-    }, 400)
+    }
+    const poll = setInterval(check, 250)
+    check()
+    // React the instant Adsterra injects its iframe instead of waiting
+    // for the next poll tick — countdown starts immediately on render.
+    let mo: MutationObserver | null = null
+    try {
+      if (containerRef.current && typeof MutationObserver !== 'undefined') {
+        mo = new MutationObserver(() => check())
+        mo.observe(containerRef.current, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style', 'class'] })
+      }
+    } catch { /* poll still covers it */ }
     const beats = setInterval(beat, 2000)
-    return () => { alive = false; clearInterval(poll); clearInterval(beats) }
+    return () => { alive = false; clearInterval(poll); clearInterval(beats); mo?.disconnect() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, cycle, token])
   const markIframeLoaded = () => { /* dataset flag read by the poll */ }
@@ -230,7 +254,7 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
       if (r.err) { setErr(r.err); return }
       if (!r.adEnabled) { onDone(undefined); return }
       setToken(r.sessionToken); setSnippet(r.adSnippet ?? '')
-      setMinSeconds(r.adMinSeconds ?? 8); setCycle(c => c + 1)
+      setMinSeconds(r.adMinSeconds ?? 8); setWait(r.adMinSeconds ?? 8); setCycle(c => c + 1)
     })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -269,8 +293,8 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
           <Btn className="w-full py-3.5 mt-4" onClick={() => setAttempt(a => a + 1)}>{t('earn_ad_try_again')}</Btn>
         </>
       ) : (
-        <Btn className="w-full py-3.5 mt-4" disabled={!token || phase !== 'rendered' || wait > 0} onClick={() => onDone(token)}>
-          {phase !== 'rendered' ? t('earn_ad_checking') : wait > 0 ? t('earn_ad_wait') + ' ' + wait + 's' : t('earn_ad_ready')}
+        <Btn className="w-full py-3.5 mt-4 tabular-nums" disabled={!token || phase !== 'rendered' || wait > 0} onClick={() => onDone(token)}>
+          {phase !== 'rendered' ? t('earn_ad_checking') + ' ' + Math.max(wait, minSeconds) + 's' : wait > 0 ? '⏳ ' + wait + 's' : t('earn_ad_ready')}
         </Btn>
       )}
       {err && <p className="text-sm font-bold text-rose-500 mt-3">{err}</p>}
@@ -452,7 +476,7 @@ export function AdsPage() {
     setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
     refreshServer() // points balance straight from the database
   }
-  const secondsLeft = Math.ceil((100 - progress) / 100 * Math.max(10, watchSeconds))
+  const secondsLeft = Math.max(0, Math.floor((100 - progress) / 100 * Math.max(10, watchSeconds)))
   return (
     <div>
       <BackLink />
@@ -472,7 +496,11 @@ export function AdsPage() {
         {phase === 'watching' && adPhase === 'loading' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">{t('earn_ad_checking')}</p>}
         {phase === 'watching' && adPhase === 'rendered' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">Your ad is playing — keep this page open…</p>}
         <div className="mt-4"><Pips total={adsPerDay} used={Math.min(info.ads, adsPerDay)} /><p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5">{info.ads} of {adsPerDay} ads watched today</p></div>
-        {phase === 'watching' && adPhase === 'rendered' && <p className="text-center text-sm font-bold text-slate-500 dark:text-slate-400 mt-4">Watching ad… {secondsLeft}s</p>}
+        {phase === 'watching' && (
+          <Btn className="w-full py-3.5 mt-4 tabular-nums" disabled>
+            {adPhase === 'rendered' ? '⏳ ' + secondsLeft + 's' : t('earn_ad_checking') + ' ' + Math.max(10, watchSeconds) + 's'}
+          </Btn>
+        )}
         {phase === 'idle' && <Btn className="w-full py-3.5 mt-4" busy={checking} disabled={left <= 0 || checking} onClick={watch}>{left <= 0 ? 'No ads left today' : checking ? 'Checking…' : '▶ Watch ad (' + Math.max(10, watchSeconds) + 's)'}</Btn>}
         {phase === 'done' && <Btn className="w-full py-3.5 mt-4" busy={claiming} disabled={claiming} onClick={claim}>{claiming ? 'Claiming…' : 'Claim reward'}</Btn>}
         {phase === 'done' && <p className="text-xs font-bold text-amber-600 dark:text-amber-400 text-center mt-2">Claim this reward to unlock the next ad.</p>}

@@ -110,7 +110,7 @@ export default function Home() {
           <div className="mt-4 flex items-center justify-between gap-2">
             <p className="text-[11px] font-semibold text-white/85 min-w-0"><span className="truncate block">{user.id}</span></p>
             {user.level < 4
-              ? <button onClick={() => navigate('/profile')} className="rounded-full bg-white text-violet-700 pl-3 pr-2.5 min-h-11 inline-flex items-center gap-1.5 text-[11px] font-extrabold shadow whitespace-nowrap shrink-0"><Award size={12} aria-hidden /> {tr('level')} {user.level} <span aria-hidden className="opacity-40">·</span> {tr('upgrade')} <ArrowUp size={12} aria-hidden /></button>
+              ? <button onClick={() => navigate('/profile')} className="rounded-full bg-white/95 text-violet-700 px-2.5 py-1 inline-flex items-center gap-1 text-[10px] font-extrabold shadow whitespace-nowrap shrink-0"><Award size={10} aria-hidden /> {tr('level')} {user.level} <span aria-hidden className="opacity-40">·</span> {tr('upgrade')} <ArrowUp size={10} aria-hidden /></button>
               : <span className="rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap shrink-0"><Award size={12} aria-hidden className="inline -mt-0.5" /> {tr('level')} {user.level}</span>}
           </div>
         </div>

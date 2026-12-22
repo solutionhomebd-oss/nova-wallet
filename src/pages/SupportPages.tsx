@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, BookOpen, Check, Info, KeyRound, Loader2, Lock, Mail, MoreVertical, ShieldCheck, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Headset, Plus, Check, Info, KeyRound, Loader2, Lock, Mail, MoreVertical, ShieldCheck, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost } from '../lib/api'
 import { Avatar, Badge, Btn, Card, Empty, MsgTicks, OtpBoxes } from '../components/ui'
@@ -170,6 +170,7 @@ export function SupportListPage() {
   const navigate = useNavigate()
   const [form, setForm] = useState({ subject: '', message: '' })
   const [starting, setStarting] = useState(false)
+  const [showNew, setShowNew] = useState(false)
   if (!user) return null
   const mine = db.tickets.filter(x => x.userId === user.id).slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const start = async () => {
@@ -177,55 +178,76 @@ export function SupportListPage() {
     if (!form.subject) return toast({ kind: 'error', title: 'Select a subject' })
     if (!form.message.trim()) return toast({ kind: 'error', title: 'Write your message' })
     setStarting(true)
+    const before = new Set(mine.map(x => x.id))
     const err = await addTicket(form.subject.trim(), form.message.trim())
     setStarting(false)
     if (err) return toast({ kind: 'error', title: err })
-    setForm({ subject: '', message: '' })
+    setForm({ subject: '', message: '' }); setShowNew(false)
     toast({ kind: 'success', title: 'Support chat started', body: 'Status: Pending — we usually reply within 1 hour.' })
+    // Jump straight into the new conversation when it lands in state.
+    window.setTimeout(() => {
+      const fresh = db.tickets.filter(x => x.userId === user.id && !before.has(x.id)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+      if (fresh) navigate('/support/' + fresh.id)
+    }, 600)
   }
+  const unreadOf = (x: SupportTicket) => x.messages.filter(m => m.from === 'admin' && m.at > (x.userReadAt ?? '')).length
   return (
     <div>
       <div className="flex items-center gap-3 mb-4">
-        <button onClick={() => navigate('/profile')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
-        <div>
+        <button onClick={() => navigate('/profile')} aria-label={t('back_word')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
+        <div className="flex-1 min-w-0">
           <h1 className="font-extrabold text-lg leading-tight">{t('p_support')}</h1>
           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">{t('support_reply_time')}</p>
         </div>
+        <Btn className="min-h-11 px-4 shrink-0" onClick={() => setShowNew(v => !v)}><Plus size={16} aria-hidden /> {t('chat_new')}</Btn>
       </div>
-      <Card className="p-5 mb-5">
-        <p className="font-extrabold text-sm mb-3">{t('chat_new')}</p>
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('subject_word')}</label>
-            <select value={form.subject} aria-label={t('subject_word')} onChange={e => setForm(x => ({ ...x, subject: e.target.value }))} className="w-full min-h-11 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-base font-medium outline-none focus:border-violet-400">
-              <option value="" disabled>{t('select_subject')}</option>
-              {SUPPORT_SUBJECTS.map(x => <option key={x} value={x}>{x}</option>)}
-            </select>
+      {showNew && (
+        <Card className="p-5 mb-5 anim-fade-up">
+          <p className="font-extrabold text-sm mb-3">{t('chat_new')}</p>
+          <div className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('subject_word')}</label>
+              <select value={form.subject} aria-label={t('subject_word')} onChange={e => setForm(x => ({ ...x, subject: e.target.value }))} className="w-full min-h-11 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-base font-medium outline-none focus:border-violet-400">
+                <option value="" disabled>{t('select_subject')}</option>
+                {SUPPORT_SUBJECTS.map(x => <option key={x} value={x}>{x}</option>)}
+              </select>
+            </div>
+            <div><span className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('message_word')}</span><Composer value={form.message} onChange={v => setForm(x => ({ ...x, message: v }))} placeholder={t('chat_placeholder')} label={t('message_word')} /></div>
+            <Btn className="w-full py-3.5 min-h-11" busy={starting} disabled={starting} onClick={start}>{t('chat_start')}</Btn>
           </div>
-          <div><span className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('message_word')}</span><Composer value={form.message} onChange={v => setForm(x => ({ ...x, message: v }))} placeholder={t('chat_placeholder')} label={t('message_word')} /></div>
-          <Btn className="w-full py-3.5 min-h-11" busy={starting} disabled={starting} onClick={start}>{t('chat_start')}</Btn>
-        </div>
-      </Card>
-      {mine.length > 0 && (
-        <>
-          <p className="font-extrabold text-sm mb-2.5">{t('chat_history')}</p>
-          <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-2 lg:space-y-0">
-            {mine.map(x => (
-              <button key={x.id} onClick={() => navigate('/support/' + x.id)} className="w-full text-left">
-                <Card className="p-4">
-                  <div className="flex items-center gap-2">
-                    <span className="flex-1 min-w-0">
-                      <span className="block font-bold text-sm truncate">{x.subject}</span>
-                      <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">{fmtDateLocale(x.updatedAt, lang, true)}{x.messages.length > 0 ? ' · ' + x.messages[x.messages.length - 1].text.replace(/\s+/g, ' ') : ''}</span>
+        </Card>
+      )}
+      {mine.length === 0 ? (
+        <Card className="p-6 text-center">
+          <span className="mx-auto mb-3 w-14 h-14 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center justify-center"><Headset size={26} aria-hidden /></span>
+          <Empty title={t('support_empty_title')} body={t('support_empty_body')} />
+          {!showNew && <Btn className="mt-4 min-h-11 px-5" onClick={() => setShowNew(true)}><Plus size={16} aria-hidden /> {t('chat_new')}</Btn>}
+        </Card>
+      ) : (
+        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {mine.map(x => {
+            const last = x.messages[x.messages.length - 1]
+            const unread = unreadOf(x)
+            return (
+              <button key={x.id} onClick={() => navigate('/support/' + x.id)} className="w-full text-left flex items-center gap-3 px-4 py-3.5 min-h-11 hover:bg-slate-50 dark:hover:bg-slate-800/60 active:bg-slate-100 dark:active:bg-slate-800">
+                <span className="w-11 h-11 rounded-full bg-violet-600 text-white flex items-center justify-center shrink-0"><Headset size={19} aria-hidden /></span>
+                <span className="flex-1 min-w-0">
+                  <span className="flex items-center gap-2">
+                    <span className={`flex-1 min-w-0 truncate text-sm ${unread ? 'font-extrabold' : 'font-bold'}`}>{x.subject}</span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">{fmtDateLocale(x.updatedAt, lang, true)}</span>
+                  </span>
+                  <span className="flex items-center gap-2 mt-0.5">
+                    <span className={`flex-1 min-w-0 truncate text-xs ${unread ? 'font-bold text-slate-700 dark:text-slate-200' : 'font-semibold text-slate-500 dark:text-slate-400'}`}>
+                      {last ? (last.from === 'user' ? t('you_word') + ': ' : last.from === 'admin' ? t('chat_team') + ': ' : '') + last.text.replace(/\s+/g, ' ') : ''}
                     </span>
-                    {x.messages[x.messages.length - 1]?.from === 'admin' && (x.userReadAt ?? '') < x.updatedAt && <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />}
+                    {unread > 0 && <span className="min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[11px] font-extrabold flex items-center justify-center shrink-0">{unread}</span>}
                     {statusBadge(t, x.status)}
-                  </div>
-                </Card>
+                  </span>
+                </span>
               </button>
-            ))}
-          </div>
-        </>
+            )
+          })}
+        </div>
       )}
     </div>
   )
@@ -252,8 +274,12 @@ export function SupportChatPage() {
   return (
     <div className="flex flex-col h-[calc(100dvh-11rem)] lg:h-[calc(100dvh-9rem)] min-h-[340px]">
       <div className="flex items-center gap-3 mb-3 shrink-0">
-        <button onClick={() => navigate('/support')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
-        <h1 className="font-extrabold text-sm flex-1 truncate">{tk?.subject ?? t('support_chat')}</h1>
+        <button onClick={() => navigate('/support')} aria-label={t('back_word')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
+        <span className="w-10 h-10 rounded-full bg-violet-600 text-white flex items-center justify-center shrink-0"><Headset size={18} aria-hidden /></span>
+        <div className="flex-1 min-w-0">
+          <h1 className="font-extrabold text-sm truncate">{tk?.subject ?? t('support_chat')}</h1>
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">{t('chat_team')} · {t('support_reply_time')}</p>
+        </div>
         {tk?.verifyStatus === 'verified' && <Badge tone="green"><Check size={12} aria-hidden /> {t('verified')}</Badge>}
         {tk && statusBadge(t, tk.status)}
       </div>

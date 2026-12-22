@@ -64,10 +64,10 @@ type Recipient = { id: string; username: string; name: string; photo?: string; l
 
 /** Quick amount chips (10 / 50 / 100 / Max USDT) under amount inputs. */
 function AmountChips({ onPick, maxUsdt, value }: { onPick: (v: string) => void; maxUsdt?: number; value?: string }) {
-  const chip = (sel: boolean) => `flex-1 min-h-[44px] rounded-xl border py-2 text-sm font-extrabold tabular-nums active:scale-95 transition ${sel ? 'border-violet-600 bg-violet-600 text-white dark:bg-violet-500' : 'border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300'}`
+  const chip = (sel: boolean) => `flex-1 min-w-0 min-h-[44px] rounded-xl border px-0.5 py-2 whitespace-nowrap text-[clamp(0.6875rem,3.4vw,0.875rem)] font-extrabold tabular-nums active:scale-95 transition ${sel ? 'border-violet-600 bg-violet-600 text-white dark:bg-violet-500' : 'border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300'}`
   const maxStr = maxUsdt !== undefined ? String(Math.max(Math.floor(maxUsdt * 100) / 100, 0)) : ''
   return (
-    <div className="flex gap-2 -mt-1">
+    <div className="flex gap-1.5 sm:gap-2 -mt-1">
       {[10, 50, 100].map(v => <button key={v} type="button" aria-pressed={value === String(v)} className={chip(value === String(v))} onClick={() => onPick(String(v))}>{v} USDT</button>)}
       {maxUsdt !== undefined && <button type="button" aria-pressed={value === maxStr && maxStr !== ''} className={chip(value === maxStr && maxStr !== '')} onClick={() => onPick(maxStr)}>Max</button>}
     </div>
@@ -466,7 +466,7 @@ export function CashOut() {
           <div className="space-y-4 anim-fade-up">
             <Select label="Network" value={activeNetwork} onChange={(e: any) => { setNetwork(e.target.value); setPin(''); setStepPw('') }}>{networks.map(n => <option key={n}>{n}</option>)}</Select>
             <div className="relative">
-              <Input label="Amount (USDT)" type="number" inputMode="decimal" placeholder={'Minimum ' + minCashUsdt + ' USDT'} value={amount} onChange={e => { setAmount(e.target.value); setPin(''); setStepPw('') }} />
+              <Input label="Amount (USDT)" type="number" inputMode="decimal" className="pr-20" placeholder={'Minimum ' + minCashUsdt + ' USDT'} value={amount} onChange={e => { setAmount(e.target.value); setPin(''); setStepPw('') }} />
               <MaxBtn onClick={() => { setAmount(String(Math.floor((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100)); setPin(''); setStepPw('') }} />
             </div>
             <AmountChips value={amount} maxUsdt={(w?.available ?? 0) / db.settings.bdtPerUsd} onPick={v => { setAmount(v); setPin(''); setStepPw('') }} />
@@ -786,15 +786,15 @@ export function ReceiveMoney() {
     } finally { setSavingQr(false) }
   }
   return (
-    <div>
+    <div className="flex flex-col min-h-[calc(100dvh-12.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-13rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:min-h-0">
       <PageHead title={t('receive_title')} sub={t('receive_sub')} />
-      <Card className="p-6 text-center lg:max-w-xl lg:mx-auto">
-        <div ref={qrRef} className="inline-block rounded-3xl bg-white p-4 shadow-lg border border-slate-100">
+      <Card className="p-6 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col">
+        <div ref={qrRef} className="mx-auto w-[clamp(170px,25dvh,220px)] max-w-full rounded-3xl bg-white p-4 shadow-lg border border-slate-100 [&>svg]:block [&>svg]:w-full [&>svg]:h-auto">
           <QRCodeSVG value={payload} size={190} />
         </div>
         <p className="mt-4 font-extrabold text-lg">{user.name}</p>
         <p className="text-sm text-slate-500 dark:text-slate-400">@{user.username}</p>
-        <div className="mt-4 space-y-2 text-left">
+        <div className="mt-4 flex-1 flex flex-col justify-center gap-2 text-left">
           {[['NovaWallet address', user.novaAddress || '—'], ['Payment ID (User ID)', user.id], ['Phone', user.phone]].map(([k, v]) => (
             <div key={k} className="flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-4 py-3">
               <div className="flex-1 min-w-0"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">{k}</p><p className="font-mono text-sm break-all">{v}</p></div>

@@ -8,6 +8,12 @@
 
 html { scroll-behavior: smooth; }
 body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+/* Global horizontal-overflow guard (20): `clip` (unlike `hidden`) does
+   not create a scroll container, so position:sticky headers/sidebars
+   keep working. No fallback to hidden on purpose — that is the variant
+   that breaks sticky in some engines; clip is supported by all
+   browsers this PWA targets (Chrome 90+, Safari 16+). */
+html, body, #root { overflow-x: clip; }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
@@ -42,6 +48,94 @@ input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
 .nw-safe-x {
   padding-left: max(1rem, env(safe-area-inset-left));
   padding-right: max(1rem, env(safe-area-inset-right));
+}
+/* Safe-area only, no minimum gutter (bottom nav: items already pad). */
+.nw-safe-x-only {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* ---- Shared shell container (13/14/17) ----
+   ONE width for header + main (+ skeletons) so their edges always
+   align. Steps: phone full-bleed w/ 1rem gutter -> tablet 56rem ->
+   lg 64rem (sidebar eats 16rem, so this is still full at 1024) ->
+   xl 72rem -> 2xl 80rem, instead of the old flat 48rem cap that
+   wasted half a 1920 screen. Gutter grows with width and never drops
+   below the landscape-notch safe area. */
+.nw-shell {
+  width: 100%;
+  margin-inline: auto;
+  max-width: 48rem;
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+@media (min-width: 768px) {
+  .nw-shell {
+    max-width: 56rem;
+    padding-left: max(1.5rem, env(safe-area-inset-left));
+    padding-right: max(1.5rem, env(safe-area-inset-right));
+  }
+}
+@media (min-width: 1024px) { .nw-shell { max-width: 64rem; } }
+@media (min-width: 1280px) {
+  .nw-shell {
+    max-width: 72rem;
+    padding-left: max(2rem, env(safe-area-inset-left));
+    padding-right: max(2rem, env(safe-area-inset-right));
+  }
+}
+@media (min-width: 1536px) { .nw-shell { max-width: 80rem; } }
+
+/* ---- Form/history column (17) ----
+   A form card and the history list under/beside it must share ONE
+   width or their edges visibly misalign on tablet/desktop (form was
+   lg:max-w-xl = 36rem, history full shell width). Pages: put
+   formColCls on the form AND historyColCls on its history (same
+   class, exported under both names in ui.tsx). 36rem matches the
+   existing lg:max-w-xl forms, so adopting it is a no-op for them. */
+.nw-form-col {
+  width: 100%;
+  margin-inline: auto;
+  max-width: 36rem;
+}
+@media (min-width: 768px) { .nw-form-col { max-width: 42rem; } }
+@media (min-width: 1280px) { .nw-form-col { max-width: 48rem; } }
+
+/* ---- Admin shell (14) ----
+   Header inner and the sidebar+content wrapper share this cap, and
+   header/main/sidebar share .nw-admin-gutter, so all three left
+   edges line up (before: header capped 64rem centred, wrapper
+   90rem — title floated right of the sidebar on wide screens). */
+.nw-admin-wrap { width: 100%; margin-inline: auto; }
+@media (min-width: 1024px) { .nw-admin-wrap { max-width: 90rem; } }
+.nw-admin-gutter {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+@media (min-width: 768px) {
+  .nw-admin-gutter {
+    padding-left: max(1.5rem, env(safe-area-inset-left));
+    padding-right: max(1.5rem, env(safe-area-inset-right));
+  }
+}
+
+/* ---- Landscape phones (21): short viewport, compact chrome ----
+   Height-based, so portrait phones and desktop windows are
+   untouched. Unlayered CSS beats Tailwind's layered utilities. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .nw-header-inner { height: 3.25rem; }
+  .nw-bottomnav a { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+  .nw-bottomnav svg { width: 20px; height: 20px; }
+  .nw-main { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
+  .nw-modal-panel { max-height: 94dvh; }
+}
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 1023.98px) {
+  /* Install banner must clear the (compact) bottom nav / md pill. */
+  .nw-install-banner { bottom: calc(5rem + env(safe-area-inset-bottom)); }
+}
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 1024px) {
+  /* Admin sidebar sticks under the compacted 3.25rem header. */
+  .nw-admin-sidebar { top: 3.25rem; height: calc(100dvh - 3.25rem); }
 }
 
 /* 16px form controls so iOS Safari never auto-zooms on focus.

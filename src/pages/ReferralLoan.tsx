@@ -240,10 +240,10 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
           <Btn variant="outline" onClick={() => navigate('/level')}>Unlock</Btn>
         </div>
       )}
-      <div className="grid grid-cols-3 gap-3 mb-4">
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Loan limit (USDT)</p><p className={statCls}>{statMoney(effLoanLimit)}</p>{user?.loanLimitOverride ? <p className="text-[11px] text-violet-600 dark:text-violet-300 font-bold mt-0.5">Custom limit by admin</p> : null}</Card>
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Outstanding (USDT)</p><p className={statCls + ' text-rose-600 dark:text-rose-400'}>{statMoney(outstanding)}</p></Card>
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Account level</p><p className={statCls}>{t('level')} {user.level}</p></Card>
+      <div className="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Loan limit (USDT)</p><p className={statCls}>{statMoney(effLoanLimit)}</p>{user?.loanLimitOverride ? <p className="text-[11px] text-violet-600 dark:text-violet-300 font-bold mt-0.5">Custom limit by admin</p> : null}</Card>
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Outstanding (USDT)</p><p className={statCls + ' text-rose-600 dark:text-rose-400'}>{statMoney(outstanding)}</p></Card>
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Account level</p><p className={statCls}>{t('level')} {user.level}</p></Card>
       </div>
       <div className="grid grid-cols-3 lg:grid-cols-6 gap-3">
         {([
@@ -433,8 +433,8 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                 <div className="rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 space-y-4">
                   <p className="font-extrabold text-sm">Applicant &amp; guarantor information <span className="text-slate-500 dark:text-slate-400 font-semibold">(required at any account level)</span></p>
                   <Input label="Full name" autoComplete="name" value={appName} onChange={e => setAppName(e.target.value)} />
-                  <div className="flex gap-2">
-                    <div className="w-[118px] shrink-0">
+                  <div className="flex flex-col min-[380px]:flex-row gap-2">
+                    <div className="w-full min-[380px]:w-[118px] shrink-0">
                       <Select label="Code" value={code} onChange={(e: any) => setCode(e.target.value)}>
                         {['+880', '+91', '+92', '+1', '+44', '+971', '+966', '+60'].map(c => <option key={c} value={c}>{c}</option>)}
                       </Select>

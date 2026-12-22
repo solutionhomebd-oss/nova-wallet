@@ -98,7 +98,7 @@ export function DirectWithdraw() {
         <Select label="Payment method" value={activeOut} onChange={(e: any) => setMethod(e.target.value)}>{outMethods.map(m => <option key={m}>{m}</option>)}</Select>
         {isCrypto && <Select label="Crypto network / transfer system" value={activeNetwork} onChange={(e: any) => setNetwork(e.target.value)}>{CRYPTO_NETWORK_LABELS.map(n => <option key={n}>{n}</option>)}</Select>}
         <div className="relative">
-          <Input label={`Amount (${currency})`} type="number" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />
+          <Input label={`Amount (${currency})`} type="number" inputMode="decimal" className="pr-20" value={amount} onChange={e => setAmount(e.target.value)} />
           <MaxBtn onClick={() => setAmount(String(Math.round(fromBDT(w?.available ?? 0) * 100) / 100))} />
         </div>
         <Input label={destLabel} value={dest} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" onChange={e => setDest(e.target.value)} />
@@ -332,10 +332,10 @@ export function StakingPage() {
   return (
     <div>
       <PageHead title="Staking" sub="Stake USDT and earn daily interest. Unstake anytime (flexible) or at term." />
-      <div className="grid grid-cols-3 gap-3 mb-4 lg:max-w-xl lg:mx-auto">
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Available (USDT)</p><p className={statCls}>{statUsd(availUsd)}</p></Card>
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Staked (USDT)</p><p className={statCls + ' text-violet-600 dark:text-violet-300'}>{statUsd(totalStaked / db.settings.bdtPerUsd)}</p></Card>
-        <Card className="p-4 text-center"><p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-bold">Earned (USDT)</p><p className={statCls + ' text-emerald-600 dark:text-emerald-400'}>{statUsd(totalEarned / db.settings.bdtPerUsd)}</p></Card>
+      <div className="grid grid-cols-3 gap-2 sm:gap-3 mb-4 lg:max-w-xl lg:mx-auto">
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Available (USDT)</p><p className={statCls}>{statUsd(availUsd)}</p></Card>
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Staked (USDT)</p><p className={statCls + ' text-violet-600 dark:text-violet-300'}>{statUsd(totalStaked / db.settings.bdtPerUsd)}</p></Card>
+        <Card className="p-3 sm:p-4 text-center min-w-0"><p className="text-[10px] sm:text-[11px] leading-tight break-words text-slate-500 dark:text-slate-400 uppercase font-bold">Earned (USDT)</p><p className={statCls + ' text-emerald-600 dark:text-emerald-400'}>{statUsd(totalEarned / db.settings.bdtPerUsd)}</p></Card>
       </div>
       <Card className="p-5 space-y-4 lg:max-w-xl lg:mx-auto">
         <h3 className="font-extrabold">Choose a plan</h3>
@@ -348,7 +348,7 @@ export function StakingPage() {
           ))}
         </div>
         <div className="relative">
-          <Input label="Amount (USDT)" type="number" inputMode="decimal" autoComplete="off" placeholder="e.g. 100" value={amount} onChange={e => setAmount(e.target.value)} />
+          <Input label="Amount (USDT)" type="number" inputMode="decimal" autoComplete="off" className="pr-20" placeholder="e.g. 100" value={amount} onChange={e => setAmount(e.target.value)} />
           <MaxBtn onClick={() => setAmount(String(Math.floor(availUsd * 100) / 100))} />
         </div>
         {amt > availUsd && <p className="-mt-2 text-xs font-semibold text-rose-600 dark:text-rose-400">More than your available balance of {fmtUSDT(availUsd)}.</p>}
@@ -451,7 +451,7 @@ export function SwapPage() {
         <div>
           <Select label="From" value={from} onChange={(e: any) => { setFrom(e.target.value); if (e.target.value === to) setTo(from); setAmount(''); setReceiveAmt('') }}>{assets.map(a => <option key={a} value={a}>{a} — balance {fmtAmt(a, balanceOf(a))}</option>)}</Select>
           <div className="relative">
-            <Input className="mt-3" type="number" inputMode="decimal" placeholder="0.00" value={amount} onChange={e => onFromAmt(e.target.value)} />
+            <Input className="mt-3 pr-20" type="number" inputMode="decimal" placeholder="0.00" value={amount} onChange={e => onFromAmt(e.target.value)} />
             <MaxBtn onClick={() => onFromAmt(fmtIn(balanceOf(from), from))} />
           </div>
           {from === 'USDT' && w.available > 0 && <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Includes {fmtUSDT(w.available / db.settings.bdtPerUsd)} from your added-money balance — it converts automatically when you swap.</p>}
@@ -508,33 +508,33 @@ export function CardsPage() {
     toast({ kind: 'success', title: t('cards_notified') })
   }
   return (
-    <div>
+    <div className="flex flex-col min-h-[calc(100dvh-12.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-13rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:min-h-0">
       <PageHead title={t('nav_cards')} sub={t('cards_soon_title')} />
-      <div className="max-w-md lg:max-w-xl lg:mx-auto space-y-5">
+      <div className="max-w-md lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col gap-5">
         <div>
           <div className="@container [perspective:1400px] cursor-pointer select-none rounded-[28px] outline-none focus-visible:ring-4 focus-visible:ring-violet-500/50" onClick={() => setFlipped(f => !f)} role="button" tabIndex={0} aria-pressed={flipped} aria-label={t('cards_flip_hint')} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFlipped(f => !f) } }}>
             <div className={`relative aspect-[8/5] transition-transform duration-700 [transform-style:preserve-3d] ${flipped ? '[transform:rotateY(180deg)]' : ''}`}>
               <div className="absolute inset-0 [backface-visibility:hidden] overflow-hidden rounded-[28px] bg-gradient-to-br from-violet-600 via-purple-600 to-cyan-500 text-white shadow-2xl shadow-violet-600/30">
                 <div className="absolute -top-16 -right-16 w-56 h-56 rounded-full bg-white/10" />
                 <div className="absolute -bottom-24 -left-10 w-56 h-56 rounded-full bg-black/10" />
-                <div className="relative p-5 sm:p-6 h-full flex flex-col">
-                  <div className="flex items-start justify-between">
-                    <LogoMark size={44} />
-                    <span className="text-[11px] font-extrabold tracking-[0.25em] uppercase bg-white/20 rounded-full px-3 py-1.5">{t('cards_virtual')}</span>
+                <div className="relative h-full flex flex-col" style={{ padding: 'min(1.5rem, 5.5cqw)' }}>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="block shrink-0" style={{ width: 'min(44px, 13cqw)' }}><LogoMark size={44} className="block w-full h-auto" /></span>
+                    <span className="font-extrabold tracking-[0.25em] uppercase bg-white/20 rounded-full whitespace-nowrap" style={{ fontSize: 'min(11px, 3.4cqw)', padding: 'min(0.375rem, 1.4cqw) min(0.75rem, 3cqw)' }}>{t('cards_virtual')}</span>
                   </div>
-                  <div className="mt-4 flex items-center gap-3">
-                    <svg width="46" height="34" viewBox="0 0 46 34" aria-hidden="true">
+                  <div className="flex items-center gap-3" style={{ marginTop: 'min(1rem, 4cqw)' }}>
+                    <svg width="46" height="34" viewBox="0 0 46 34" aria-hidden="true" className="h-auto shrink-0" style={{ width: 'min(46px, 15cqw)' }}>
                       <defs><linearGradient id={'nwchip' + chipId} x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#fde68a" /><stop offset="100%" stopColor="#f59e0b" /></linearGradient></defs>
                       <rect x="0.6" y="0.6" width="44.8" height="32.8" rx="5" fill={`url(#nwchip${chipId})`} stroke="#92400e" strokeOpacity="0.45" />
                       <path d="M1 12 H15 M1 22 H15 M45 12 H31 M45 22 H31 M15 7 V27 M31 7 V27" stroke="#92400e" strokeOpacity="0.55" strokeWidth="1.1" fill="none" />
                       <rect x="15" y="12" width="16" height="10" rx="2" fill="none" stroke="#92400e" strokeOpacity="0.55" strokeWidth="1.1" />
                     </svg>
-                    <Nfc size={22} className="opacity-80" />
+                    <Nfc size={22} className="opacity-80 h-auto shrink-0" style={{ width: 'min(22px, 7cqw)' }} />
                   </div>
-                  <p className="mt-3 flex justify-between font-mono text-[13px] sm:text-sm">{(user.novaAddress ?? '').match(/.{1,4}/g)?.map((g, i) => <span key={i}>{g}</span>)}</p>
-                  <div className="mt-auto flex items-end justify-between gap-3">
-                    <p className="font-bold uppercase truncate text-sm">{user.name}</p>
-                    <span className="font-extrabold text-xl tracking-tight text-white drop-shadow-md shrink-0">Nova<span className="text-violet-200">Wallet</span></span>
+                  <p className="flex justify-between gap-1 font-mono" style={{ marginTop: 'min(0.75rem, 3cqw)', fontSize: 'min(14px, 4.2cqw)' }}>{(user.novaAddress ?? '').match(/.{1,4}/g)?.map((g, i) => <span key={i}>{g}</span>)}</p>
+                  <div className="mt-auto flex items-end justify-between gap-3 min-w-0" style={{ paddingTop: 'min(0.75rem, 3cqw)' }}>
+                    <p className="font-bold uppercase truncate min-w-0" style={{ fontSize: 'min(14px, 4.3cqw)' }}>{user.name}</p>
+                    <span className="font-extrabold tracking-tight text-white drop-shadow-md shrink-0 whitespace-nowrap" style={{ fontSize: 'min(20px, 6.2cqw)' }}>Nova<span className="text-violet-200">Wallet</span></span>
                   </div>
                 </div>
               </div>
@@ -560,10 +560,10 @@ export function CardsPage() {
           </div>
           <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-2.5">{t('cards_flip_hint')}</p>
         </div>
-        <Card className="p-6 space-y-4">
+        <Card className="p-6 flex-1 flex flex-col gap-4">
           <h3 className="font-extrabold text-lg flex items-center gap-2.5 flex-wrap"><span className="text-[11px] font-extrabold uppercase tracking-wider bg-emerald-500 text-white rounded-full px-2.5 py-1 shadow-lg shadow-emerald-500/40">{t('cards_free')}</span>{t('cards_soon_title')}</h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">{t('cards_soon_body')}</p>
-          <ul className="space-y-3 text-sm font-semibold">
+          <ul className="flex-1 flex flex-col justify-evenly gap-3 text-sm font-semibold">
             <li className="flex items-center gap-3"><span className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300"><Sparkles size={16} /></span>{t('cards_feat_issuance')}</li>
             <li className="flex items-center gap-3"><span className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300"><Coins size={16} /></span>{t('cards_feat_cashback')}</li>
             <li className="flex items-center gap-3"><span className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300"><Globe size={16} /></span>{t('cards_feat_online')}</li>

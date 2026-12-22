@@ -14,6 +14,17 @@ export const accentTextCls = 'text-violet-600 dark:text-violet-400'
 export const focusRingCls = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950'
 /** 44×44 minimum hit area for icon-only buttons. */
 export const iconBtnCls = `inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${focusRingCls}`
+/** Shared widths (index.css): shellContainerCls is the ONE header+main
+ *  container (tablet/desktop steps included) — pages normally inherit
+ *  it from Layout and must not re-cap themselves. formColCls /
+ *  historyColCls are deliberately the SAME class: put formColCls on a
+ *  form card and historyColCls on the history list under/beside it so
+ *  their edges align at every width instead of a 36rem form floating
+ *  over a full-width history. Wide lists/tables use pageWideCls. */
+export const shellContainerCls = 'nw-shell'
+export const formColCls = 'nw-form-col'
+export const historyColCls = 'nw-form-col'
+export const pageWideCls = 'w-full min-w-0'
 /** Selectable pill/chip with a 44px hit area (visual padding included). */
 export const chipCls = `inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-[.98] ${focusRingCls}`
 
@@ -169,11 +180,19 @@ export const statusTone = (s: string) =>
  *  Escape/backdrop dismiss (disable both with dismissible={false} for
  *  forced flows like PIN entry), focus is trapped inside and returned
  *  to the opener on close. Bottom-sheet on phones, centred card on
- *  sm+, capped at 88dvh with safe-area bottom padding. */
-export function Modal({ open, onClose, title, children, dismissible = true, closeLabel = 'Close' }: {
+ *  sm+, capped at 88dvh with safe-area bottom padding.
+ *  size: 'md' (default, unchanged sm:max-w-md) | 'sm' | 'lg'
+ *  (sm:max-w-lg md:max-w-2xl) | 'xl' (sm:max-w-xl md:max-w-3xl
+ *  lg:max-w-4xl) for tables/detail views on tablet/desktop.
+ *  footer: pinned below a scrolling body (sticky-footer support) —
+ *  pass actions there instead of at the end of children when they
+ *  must stay visible; without footer the layout is exactly as before. */
+export function Modal({ open, onClose, title, children, footer, size = 'md', dismissible = true, closeLabel = 'Close' }: {
   open: boolean; onClose: () => void; title: React.ReactNode; children: React.ReactNode
+  footer?: React.ReactNode; size?: 'sm' | 'md' | 'lg' | 'xl'
   dismissible?: boolean; closeLabel?: string
 }) {
+  const sizeCls = { sm: 'sm:max-w-sm', md: 'sm:max-w-md', lg: 'sm:max-w-lg md:max-w-2xl', xl: 'sm:max-w-xl md:max-w-3xl lg:max-w-4xl' }[size]
   const panelRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
   const closeRef = useRef(onClose)
@@ -216,14 +235,19 @@ export function Modal({ open, onClose, title, children, dismissible = true, clos
     <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center sm:p-4">
       <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm" onClick={dismissible ? onClose : undefined} aria-hidden="true" />
       <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="anim-pop relative w-full sm:max-w-md max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl outline-none">
-        <div className="flex items-center justify-between gap-3 mb-4">
+        className={`nw-modal-panel anim-pop relative w-full ${sizeCls} max-h-[88dvh] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl outline-none ${footer ? 'flex flex-col overflow-hidden' : 'overflow-y-auto overscroll-contain px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5'}`}>
+        <div className={`flex items-center justify-between gap-3 ${footer ? 'shrink-0 px-5 pt-5 pb-3' : 'mb-4'}`}>
           <h3 id={titleId} className="text-lg font-bold text-slate-900 dark:text-white min-w-0">{title}</h3>
           {dismissible && (
             <button type="button" onClick={onClose} aria-label={closeLabel} className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200`}><X size={18} /></button>
           )}
         </div>
-        {children}
+        {footer ? (
+          <>
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">{children}</div>
+            <div className="shrink-0 border-t border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4">{footer}</div>
+          </>
+        ) : children}
       </div>
     </div>, document.body)
 }
@@ -246,8 +270,13 @@ export const ModalRow = ({ children, active = false, onClick }: { children: Reac
     ? <button type="button" onClick={onClick} aria-pressed={active} className={`${cls} block w-full text-left transition active:scale-[.99] ${focusRingCls}`}>{children}</button>
     : <div className={cls}>{children}</div>
 }
-export const ModalActions = ({ children }: { children: React.ReactNode }) => (
-  <div className="flex flex-col gap-2 mt-5">{children}</div>
+/** Modal action stack. sticky pins it to the panel bottom while the
+ *  body scrolls (prefer Modal's footer prop for new code; this is for
+ *  existing children-embedded actions). Default unchanged. */
+export const ModalActions = ({ children, sticky = false }: { children: React.ReactNode; sticky?: boolean }) => (
+  <div className={sticky
+    ? 'sticky bottom-0 z-10 -mx-5 mt-5 flex flex-col gap-2 border-t border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4 -mb-[max(1.25rem,env(safe-area-inset-bottom))] sm:-mb-5'
+    : 'flex flex-col gap-2 mt-5'}>{children}</div>
 )
 /** Confirmation dialog. variant="danger" (or danger) renders a rose
  *  icon + danger confirm button for destructive actions. If onConfirm
@@ -357,14 +386,14 @@ export const Avatar = ({ name, size = 40, photo }: { name: string; size?: number
     : <div className={`shrink-0 rounded-full bg-gradient-to-br ${gradientFor(name)} text-white flex items-center justify-center font-bold`} style={{ width: size, height: size, fontSize: size * 0.36 }}>{initials(name)}</div>
 )
 export const Empty = ({ title, body }: { title: string; body?: string }) => (
-  <div className="py-10 text-center">
+  <div className="py-10 md:py-14 text-center">
     <div className="text-4xl mb-2">🗂️</div>
     <p className="font-semibold text-slate-700 dark:text-slate-200">{title}</p>
     {body && <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{body}</p>}
   </div>
 )
 export const SkeletonRows = ({ n = 4 }: { n?: number }) => (
-  <div className="space-y-3" role="status" aria-busy="true" aria-label="Loading">
+  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="status" aria-busy="true" aria-label="Loading">
     {Array.from({ length: n }).map((_, i) => <div key={i} aria-hidden="true" className="skeleton h-16 rounded-2xl" />)}
   </div>
 )
@@ -375,7 +404,7 @@ export function Toasts() {
   const { toasts, dismissToast } = useApp()
   return (
     <div aria-live="polite" aria-atomic="false"
-      className="fixed top-[calc(env(safe-area-inset-top)+4.75rem)] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-4 z-[100] w-[calc(100%-2rem)] sm:w-96 max-w-[calc(100vw-2rem)] space-y-2 pointer-events-none">
+      className="fixed top-[calc(env(safe-area-inset-top)+4.75rem)] md:top-[calc(env(safe-area-inset-top)+5.5rem)] left-1/2 -translate-x-1/2 sm:left-auto sm:translate-x-0 sm:right-4 md:right-6 z-[100] w-[calc(100%-2rem)] sm:w-96 md:w-[26rem] max-w-[calc(100vw-2rem)] space-y-2 pointer-events-none">
       {toasts.map(t => (
         <div key={t.id} role={t.kind === 'error' ? 'alert' : 'status'} className="anim-fade-up pointer-events-auto flex gap-3 rounded-2xl bg-slate-900/85 dark:bg-white/90 text-white dark:text-slate-900 p-3.5 shadow-2xl backdrop-blur-md border border-white/15 dark:border-slate-900/10">
           {t.kind === 'success' ? <CheckCircle2 className="text-emerald-400 dark:text-emerald-600 shrink-0 mt-0.5" size={20} /> : t.kind === 'error' ? <XCircle className="text-rose-400 dark:text-rose-600 shrink-0 mt-0.5" size={20} /> : <Info className="text-cyan-400 dark:text-cyan-600 shrink-0 mt-0.5" size={20} />}
@@ -399,11 +428,11 @@ export function useConfirm() {
 export function StepBar({ steps, current }: { steps: string[]; current: number }) {
   return (
     <div className="mb-5">
-      <div className="flex items-start gap-1.5">
+      <div className="flex items-start gap-1.5 md:gap-3">
         {steps.map((label, i) => (
           <div key={label} className="flex-1 min-w-0">
             <div className={`h-1.5 rounded-full ${i <= current ? 'bg-gradient-to-r from-violet-500 to-cyan-500' : 'bg-slate-200 dark:bg-slate-800'}`} />
-            <p className={`text-[11px] font-bold mt-1.5 truncate ${i === current ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'}`}>{i < current ? '✓ ' : ''}{label}</p>
+            <p className={`text-[11px] md:text-xs font-bold mt-1.5 truncate ${i === current ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'}`}>{i < current ? '✓ ' : ''}{label}</p>
           </div>
         ))}
       </div>
@@ -413,7 +442,7 @@ export function StepBar({ steps, current }: { steps: string[]; current: number }
 }
 export function WizardNav({ onBack, onNext, nextLabel = 'Continue', nextDisabled, nextBusy = false, backLabel = 'Back' }: { onBack?: () => void; onNext: () => void; nextLabel?: string; nextDisabled?: boolean; nextBusy?: boolean; backLabel?: string }) {
   return (
-    <div className="flex gap-2 pt-1">
+    <div className="nw-form-col flex gap-2 pt-1">
       {onBack && <Btn variant="outline" size="lg" className="px-5" disabled={nextBusy} onClick={onBack}>{backLabel}</Btn>}
       <Btn size="lg" className="flex-1" disabled={nextDisabled} busy={nextBusy} onClick={onNext}>{nextLabel}</Btn>
     </div>

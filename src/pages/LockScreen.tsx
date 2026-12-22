@@ -104,7 +104,7 @@ export default function LockScreen() {
               <Input label="Account password" type="password" placeholder="••••••••" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && tryPw()} />
               <Btn className="w-full py-3.5" disabled={busy} onClick={tryPw}><KeyRound size={16} /> Unlock with password</Btn>
               {fingerprintSet && <Btn variant="outline" className="w-full py-3" onClick={tryFp}><Fingerprint size={17} /> Unlock with fingerprint</Btn>}
-              {hasQuick && <button onClick={() => { setShowPw(false); setErr('') }} className="w-full text-center text-sm font-bold text-violet-600 py-1">← Back to PIN</button>}
+              {hasQuick && <button onClick={() => { setShowPw(false); setErr('') }} className="w-full min-h-11 flex items-center justify-center text-center text-sm font-bold text-violet-600 dark:text-violet-400">← Back to PIN</button>}
             </div>
           )}
 

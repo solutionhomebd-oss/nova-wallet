@@ -97,10 +97,10 @@ export default function Home() {
           {showBalanceSkeleton
             ? <p className="mt-1 text-4xl font-extrabold tracking-tight" role="status" aria-label={tr('loading_balance')}><span aria-hidden className="skeleton block h-10 w-44 max-w-full rounded-xl" /></p>
             : <p className="mt-1 font-extrabold tracking-tight tabular-nums whitespace-nowrap text-[clamp(1.7rem,8.5vw,2.5rem)] leading-tight">{hide ? '••••••' : fmtAmount(Math.round(w.available + usdtBdt))} <span className="text-[0.55em] font-extrabold text-white/85 align-middle">{currency}</span></p>}
-          <div className="grid grid-cols-3 gap-3 mt-5">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 mt-5">
             {[{ k: 'total' as const, l: tr('total'), v: Math.round(total), lock: false }, { k: 'locked' as const, l: tr('locked'), v: w.locked, lock: true }, { k: 'crypto' as const, l: tr('in_crypto'), v: Math.round(cryptoBdt), lock: false }].map(x => (
-              <button key={x.l} disabled={showBalanceSkeleton} onClick={() => setBd(x.k)} className="rounded-2xl bg-white/12 backdrop-blur px-3 py-2.5 min-w-0 text-left active:scale-[.97] transition hover:bg-white/20">
-                <p className="text-[11px] font-semibold text-white/85 flex items-center gap-1">{x.lock && <Lock size={10} />}{x.l}<ChevronRight size={10} className="ml-auto opacity-70" /></p>
+              <button key={x.l} disabled={showBalanceSkeleton} onClick={() => setBd(x.k)} className="rounded-2xl bg-white/12 backdrop-blur px-2.5 sm:px-3 py-2.5 min-w-0 text-left active:scale-[.97] transition hover:bg-white/20">
+                <p className="text-[10px] sm:text-[11px] leading-tight font-semibold text-white/85 flex items-center gap-1">{x.lock && <Lock size={10} className="shrink-0" />}<span className="min-w-0 break-words">{x.l}</span><ChevronRight size={10} className="ml-auto opacity-70 shrink-0" /></p>
                 {showBalanceSkeleton
                   ? <p className="font-bold text-[15px]" aria-hidden><span className="skeleton block h-[22px] w-16 max-w-full rounded-md" /></p>
                   : <p className="font-bold tabular-nums whitespace-nowrap text-[clamp(12px,3.8vw,15px)]" title={hide ? undefined : fmtUSDT(x.v / db.settings.bdtPerUsd)}>{hide ? '••••' : fmtStat(x.v / db.settings.bdtPerUsd)}</p>}

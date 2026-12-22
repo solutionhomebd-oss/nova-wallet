@@ -1,7 +1,7 @@
 // NovaWallet service worker — enables app install + fast repeat loads.
 // Strategy: navigations are network-first (a new deploy is never masked by a
 // stale page), hashed /assets/ files are cache-first (they are immutable).
-const CACHE = 'novawallet-pwa-v116'
+const CACHE = 'novawallet-pwa-v117'
 const INDEX = new URL('index.html', self.registration.scope)
 
 // Precache the app shell on install so a first offline open (or a slow

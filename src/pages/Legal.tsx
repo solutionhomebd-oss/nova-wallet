@@ -15,7 +15,7 @@ function Shell({ icon, title, intro, children }: { icon: React.ReactNode; title:
       <div className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-gradient-to-b from-violet-600/12 to-transparent" />
       <header className="relative max-w-3xl mx-auto px-4 pt-6 flex items-center justify-between">
         <Logo size={32} />
-        <button onClick={goBack} className="inline-flex items-center gap-1.5 text-sm font-bold text-violet-600 dark:text-violet-400"><ArrowLeft size={16} /> Back</button>
+        <button onClick={goBack} className="inline-flex items-center gap-1.5 min-h-11 min-w-11 justify-center px-2 -mr-2 text-sm font-bold text-violet-600 dark:text-violet-400"><ArrowLeft size={16} /> Back</button>
       </header>
       <main className="relative max-w-3xl mx-auto px-4 py-8 pb-16">
         <div className="flex items-center gap-3.5">

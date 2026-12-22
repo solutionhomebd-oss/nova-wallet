@@ -122,7 +122,7 @@ export default function Market() {
             {mode === 'buy' && selected.symbol !== 'USDT' ? (
               <>
                 <div className="relative">
-                  <Input label="Amount in USDT" type="number" inputMode="decimal" placeholder="e.g. 100" value={amount} onChange={e => setUsdt(e.target.value)} />
+                  <Input label="Amount in USDT" type="number" inputMode="decimal" className="pr-20" placeholder="e.g. 100" value={amount} onChange={e => setUsdt(e.target.value)} />
                   <MaxBtn onClick={() => setUsdt(String(Math.round(spendableUSDT * 100) / 100))} />
                 </div>
                 <Input label={`Amount in ${selected.symbol}`} type="number" inputMode="decimal" placeholder="e.g. 0.01" value={coinAmt} onChange={e => setCoin(e.target.value)} />
@@ -130,14 +130,14 @@ export default function Market() {
             ) : mode === 'sell' && selected.symbol !== 'USDT' ? (
               <>
                 <div className="relative">
-                  <Input label={`Amount in ${selected.symbol}`} type="number" inputMode="decimal" placeholder="e.g. 0.01" value={amount} onChange={e => setCoinSell(e.target.value)} />
+                  <Input label={`Amount in ${selected.symbol}`} type="number" inputMode="decimal" className="pr-20" placeholder="e.g. 0.01" value={amount} onChange={e => setCoinSell(e.target.value)} />
                   <MaxBtn onClick={() => setCoinSell(String(w?.holdings[selected.symbol] ?? 0))} />
                 </div>
                 <Input label="Value in USDT" type="number" inputMode="decimal" placeholder="e.g. 100" value={usdtVal} onChange={e => setUsdtSell(e.target.value)} />
               </>
             ) : (
               <div className="relative">
-                <Input label={mode === 'buy' ? 'Amount in USDT' : `Amount in ${selected.symbol}`} type="number" inputMode="decimal" placeholder={mode === 'buy' ? 'e.g. 50' : 'e.g. 0.01'} value={amount} onChange={e => setAmount(e.target.value)} />
+                <Input label={mode === 'buy' ? 'Amount in USDT' : `Amount in ${selected.symbol}`} type="number" inputMode="decimal" className="pr-20" placeholder={mode === 'buy' ? 'e.g. 50' : 'e.g. 0.01'} value={amount} onChange={e => setAmount(e.target.value)} />
                 <MaxBtn onClick={() => setAmount(String(mode === 'buy' ? Math.round((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100 : (w?.holdings[selected.symbol] ?? 0)))} />
               </div>
             )}

@@ -253,10 +253,10 @@ export default function Profile() {
           <Badge tone={user.status === 'active' ? 'green' : 'red'}>{humanLabel(t, 'st', user.status)}</Badge>
           <Badge tone="violet"><span className="tabular-nums whitespace-nowrap">{fmtMoney(totalBdtP)}</span> {t('wallet')}</Badge>
         </div>
-        <div className="grid grid-cols-3 gap-2.5 mt-4 text-left">
+        <div className="grid grid-cols-3 gap-2 sm:gap-2.5 mt-4 text-left">
           {[[t('available'), w.available + usdtBdtP], [t('locked'), w.locked], [t('in_crypto'), cryptoBdtP]].map(([l, v]) => (
-            <div key={l as string} className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-3 py-2.5 min-w-0">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{l}</p>
+            <div key={l as string} className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-2.5 sm:px-3 py-2.5 min-w-0">
+              <p className="text-[10px] sm:text-[11px] leading-tight break-words font-semibold text-slate-500 dark:text-slate-400">{l}</p>
               <p className="font-extrabold tabular-nums whitespace-nowrap text-[clamp(12px,3.8vw,14px)]" title={fmtUSDT((v as number) / db.settings.bdtPerUsd)}>{fmtStat((v as number) / db.settings.bdtPerUsd)}</p>
             </div>
           ))}
@@ -652,7 +652,7 @@ export default function Profile() {
               <p className="text-center text-sm font-bold text-emerald-600">✓ Current email verified — step 2 of 2.</p>
               <Input label="New email address" type="email" placeholder="you@email.com" value={ecEmail} onChange={e => setEcEmail(e.target.value)} />
               <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={!ecEmail.trim() || ecBusy} onClick={sendEcNew}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Send code to new email'}</Btn>
-              <button onClick={() => { setEcStep('current'); setEcSent(false) }} className="w-full text-center text-sm font-bold text-slate-500">← Start over</button>
+              <button onClick={() => { setEcStep('current'); setEcSent(false) }} className="w-full min-h-11 flex items-center justify-center text-center text-sm font-bold text-slate-500 dark:text-slate-400">← Start over</button>
             </>
           )}
           {ecStep === 'newcode' && (
@@ -663,7 +663,7 @@ export default function Profile() {
               <PinBoxes label={t('enter_code_6')} length={6} showDigits value={ecCode} onChange={setEcCode} />
               <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={ecCode.length !== 6 || ecBusy} onClick={confirmEc}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Confirm new email'}</Btn>
               <button onClick={sendEcNew} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
-              <button onClick={() => setEcStep('new')} className="w-full text-center text-sm font-bold text-slate-500">← Different email</button>
+              <button onClick={() => setEcStep('new')} className="w-full min-h-11 flex items-center justify-center text-center text-sm font-bold text-slate-500 dark:text-slate-400">← Different email</button>
             </>
           )}
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Transaction emails

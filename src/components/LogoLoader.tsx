@@ -66,12 +66,12 @@ export function LockLoader() {
  * already on screen) pass chrome={false} for content blocks only. */
 export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
   const content = (
-    <div className={chrome ? "max-w-3xl mx-auto px-4 pt-5 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10 w-full" : "w-full"} aria-busy="true" aria-label="Loading">
+    <div className={chrome ? "nw-shell nw-main pt-5 md:pt-6 lg:pt-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10" : "w-full"} aria-busy="true" aria-label="Loading">
       <div className="skeleton h-40 rounded-3xl" />
-      <div className="mt-5 grid grid-cols-4 gap-3">
+      <div className="mt-5 grid grid-cols-4 gap-3 md:gap-4 md:max-w-xl md:mx-auto">
         {[0, 1, 2, 3].map(i => (
           <div key={i} className="flex flex-col items-center gap-2">
-            <div className="skeleton h-14 w-14 rounded-2xl" />
+            <div className="skeleton h-14 w-14 md:h-16 md:w-16 rounded-2xl" />
             <div className="skeleton h-3 w-12 rounded-full" />
           </div>
         ))}
@@ -85,7 +85,7 @@ export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
       <header className="sticky top-0 z-30 backdrop-blur-xl bg-white/80 dark:bg-slate-950/80 border-b border-slate-200/60 dark:border-slate-800/60">
-        <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+        <div className="nw-shell nw-header-inner h-16 md:h-[4.5rem] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="skeleton h-8 w-8 rounded-xl" />
             <div className="skeleton h-4 w-28 rounded-full" />
@@ -97,7 +97,7 @@ export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
         </div>
       </header>
       {content}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]" aria-hidden="true">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-[min(36rem,calc(100%-3rem))] md:bottom-[max(1rem,env(safe-area-inset-bottom))] md:pb-0 md:rounded-full md:border md:shadow-xl" aria-hidden="true">
         <div className="flex px-2">
           {[0, 1, 2, 3, 4].map(i => (
             <div key={i} className="flex-1 flex flex-col items-center gap-1.5 py-2.5">
@@ -127,7 +127,7 @@ export function HomeSkeleton() {
   return (
     <SkelWrap>
       <Skel className="h-40 rounded-3xl" />
-      <div className="mt-5 grid grid-cols-4 gap-3">
+      <div className="mt-5 grid grid-cols-4 gap-3 md:gap-4 md:max-w-xl md:mx-auto">
         {[0, 1, 2, 3].map(i => (
           <div key={i} className="flex flex-col items-center gap-2">
             <Skel className="h-14 w-14 rounded-2xl" />
@@ -149,7 +149,7 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
     <SkelWrap>
       <Skel className="h-8 w-44 max-w-full rounded-xl" />
       <Skel className="mt-4 h-11 rounded-2xl" />
-      <div className="mt-5 space-y-3">
+      <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: rows }).map((_, i) => (
           <div key={i} className="flex items-center gap-3 rounded-3xl border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
             <Skel className="h-11 w-11 shrink-0 rounded-full" />
@@ -172,7 +172,7 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
  *  title + amount card + labelled fields + primary button. */
 export function FormSkeleton({ fields = 3 }: { fields?: number }) {
   return (
-    <SkelWrap>
+    <div className="nw-form-col" role="status" aria-busy="true" aria-label="Loading">
       <Skel className="h-8 w-40 max-w-full rounded-xl" />
       <Skel className="mt-2 h-4 w-64 max-w-full rounded-md" />
       <Skel className="mt-5 h-32 rounded-3xl" />
@@ -185,7 +185,7 @@ export function FormSkeleton({ fields = 3 }: { fields?: number }) {
         ))}
       </div>
       <Skel className="mt-6 h-12 rounded-2xl" />
-    </SkelWrap>
+    </div>
   )
 }
 
@@ -206,7 +206,7 @@ export function DetailSkeleton() {
       <div className="mt-4 grid grid-cols-3 gap-3">
         {[0, 1, 2].map(i => <Skel key={i} className="h-20 rounded-3xl" />)}
       </div>
-      <div className="mt-4 space-y-3">
+      <div className="mt-4 grid gap-3 md:grid-cols-2">
         {[0, 1, 2, 3].map(i => <Skel key={i} className="h-14 rounded-2xl" />)}
       </div>
     </SkelWrap>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
@@ -66,7 +66,7 @@ function Pips({ total, used, color = 'bg-violet-500' }: { total: number; used: n
 
 function BackLink() {
   const { t } = useApp()
-  return <Link to="/earn" className="inline-flex items-center gap-1 min-h-[44px] text-sm font-bold text-violet-600 dark:text-violet-300 mb-3">← {t('earn_back')}</Link>
+  return <Link to="/earn" className="inline-flex items-center gap-1 min-h-[44px] min-w-11 pr-2 text-sm font-bold text-violet-600 dark:text-violet-300 mb-3">← {t('earn_back')}</Link>
 }
 
 export const fmtPts = (n: number) => Math.round(n).toLocaleString('en-US') + ' pts'
@@ -226,6 +226,33 @@ function useAdRender(active: boolean, cycle: number, snippet: string, token: str
   return { containerRef, phase, markIframeLoaded }
 }
 
+/* Fixed 300x250 ad unit, scaled down (never up) to fit narrow screens
+   (<=360px phones, the AdStep modal) instead of clipping. The ad itself
+   still lays out at 300x250 — only the visual box shrinks — so render
+   detection (iframe size/visibility) and heartbeats are unaffected:
+   offsetWidth stays 300 and the scaled rect stays well above the
+   100x50 rendered threshold. */
+function ScaledAd({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [w, setW] = useState(300)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => { const cw = el.clientWidth; if (cw > 0) setW(prev => (Math.abs(prev - cw) > 0.5 ? cw : prev)) }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const scale = Math.min(1, w / 300)
+  return (
+    <div ref={ref} className="w-full max-w-[300px] mx-auto overflow-hidden" style={{ height: 250 * scale }}>
+      <div className="shrink-0" style={{ width: 300, height: 250, transform: `scale(${scale})`, transformOrigin: 'top left' }}>{children}</div>
+    </div>
+  )
+}
+
 /* Ad step modal: mints a server earn session, shows the ad (admin
    snippet in a sandboxed iframe, or the built-in Adsterra unit), and
    only starts the minimum-watch countdown once the ad verifiably
@@ -273,12 +300,14 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
   return (
     <Modal open={open} onClose={onCancel} title={t('earn_ad_title')}>
       <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">{t('earn_ad_sub')}</p>
-      <div ref={containerRef} className="relative rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
-        {phase === 'loading' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none"><span className="skeleton block h-10 w-40 rounded-xl" /><p className="text-xs font-bold text-slate-500 dark:text-slate-400">{t('earn_ad_checking')}</p></div>}
-        {!token ? null : snippet
-          ? <iframe key={cycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
-              onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
-          : <AdsterraBanner key={cycle} cycle={cycle} />}
+      <div ref={containerRef} className="relative rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 w-full">
+        {phase === 'loading' && <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 pointer-events-none"><span className="skeleton block h-10 w-40 max-w-[80%] rounded-xl" /><p className="text-xs font-bold text-slate-500 dark:text-slate-400">{t('earn_ad_checking')}</p></div>}
+        <ScaledAd>
+          {!token ? null : snippet
+            ? <iframe key={cycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="block w-[300px] h-[250px] border-0"
+                onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
+            : <AdsterraBanner key={cycle} cycle={cycle} />}
+        </ScaledAd>
       </div>
       {nofill ? (
         <>
@@ -325,17 +354,17 @@ export function CheckinPage() {
       <BackLink />
       <PageHead title="Daily Check-in" sub="Check in every day to build your streak — longer streaks pay more." />
       <EarnSummary />
-      <Card className="p-5 lg:max-w-xl lg:mx-auto">
+      <Card className="p-4 sm:p-5 lg:max-w-xl lg:mx-auto">
         <div className="flex items-center justify-between gap-3 mb-4">
           <div><p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase">Current streak</p><p className="text-2xl font-extrabold">🔥 {info.streak} day{info.streak === 1 ? '' : 's'}</p></div>
           <div className="text-right min-w-0"><p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase">{claimed ? "Tomorrow's reward" : "Today's reward"}</p><p className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums break-words leading-tight text-[clamp(1.1rem,6vw,1.5rem)]">{fmtPts(bdtToPtsDisplay(nextReward, db.settings.bdtPerUsd, info.pointsPerUsd))}</p></div>
         </div>
-        <div className="grid grid-cols-7 gap-1.5 mb-5">
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5 mb-5">
           {CHECKIN_REWARDS.map((r, i) => (
-            <div key={i} className={`rounded-xl py-2.5 text-center border-2 ${i < filled ? 'bg-emerald-500 border-emerald-500 text-white' : i === filled && !claimed ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
-              <p className="text-sm">{i < filled ? '✓' : '🎁'}</p>
-              <p className="text-[11px] font-extrabold mt-0.5 tabular-nums break-words leading-tight">{bdtToPtsDisplay(r, db.settings.bdtPerUsd, info.pointsPerUsd)}</p>
-              <p className="text-[10px] opacity-80 font-bold">Day {i + 1}</p>
+            <div key={i} className={`rounded-xl px-0.5 py-2 sm:py-2.5 text-center border-2 min-w-0 ${i < filled ? 'bg-emerald-500 border-emerald-500 text-white' : i === filled && !claimed ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200 dark:border-slate-700'}`}>
+              <p className="text-sm leading-tight">{i < filled ? '✓' : '🎁'}</p>
+              <p className="text-[10px] sm:text-[11px] font-extrabold mt-0.5 tabular-nums whitespace-nowrap leading-tight">{bdtToPtsDisplay(r, db.settings.bdtPerUsd, info.pointsPerUsd)}</p>
+              <p className="text-[10px] opacity-80 font-bold whitespace-nowrap">Day {i + 1}</p>
             </div>
           ))}
         </div>
@@ -372,7 +401,7 @@ function AdsterraBanner({ cycle }: { cycle: number }) {
     el.appendChild(s)
     return () => { el.innerHTML = '' }
   }, [cycle])
-  return <div ref={ref} className="w-[300px] max-w-full min-h-[250px]" />
+  return <div ref={ref} className="w-[300px] h-[250px] shrink-0" />
 }
 export function AdsPage() {
   const { earnInfo, watchAdReward, startEarnSession, earnSessionHeartbeat, toast, user, t, refreshServer } = useApp()
@@ -484,13 +513,13 @@ export function AdsPage() {
       <EarnSummary />
       <Card className="p-5 lg:max-w-xl lg:mx-auto">
         <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 text-center">Advertisement</p>
-        <div ref={containerRef} className="relative mt-3 rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
+        <div ref={containerRef} className="relative mt-3 rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 w-full">
           {phase === 'idle'
-            ? <div className="flex flex-col items-center justify-center gap-2 py-10 text-center px-6"><span className="text-4xl">📺</span><p className="text-sm font-bold text-slate-500 dark:text-slate-400">Tap “Watch ad” and a fresh ad will start here.</p></div>
-            : snippet
-            ? <iframe key={adCycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
-                onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
-            : <AdsterraBanner key={adCycle} cycle={adCycle} />}
+            ? <div className="flex flex-col items-center justify-center gap-2 py-10 text-center px-6 min-h-[250px]"><span className="text-4xl">📺</span><p className="text-sm font-bold text-slate-500 dark:text-slate-400">Tap “Watch ad” and a fresh ad will start here.</p></div>
+            : <ScaledAd>{snippet
+              ? <iframe key={adCycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="block w-[300px] h-[250px] border-0"
+                  onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
+              : <AdsterraBanner key={adCycle} cycle={adCycle} />}</ScaledAd>}
           {phase === 'watching' && <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25"><div className="h-full bg-violet-500 transition-all" style={{ width: progress + '%' }} /></div>}
         </div>
         {phase === 'watching' && adPhase === 'loading' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">{t('earn_ad_checking')}</p>}
@@ -551,8 +580,8 @@ export function SpinPage() {
       <BackLink />
       <PageHead title="Spin Wheel" sub={`Spin the wheel and win up to ${fmtPts(bdtToPtsDisplay(50, db.settings.bdtPerUsd, info.pointsPerUsd))}. ${left} of ${SPINS_PER_DAY} free spins left today.`} />
       <EarnSummary />
-      <Card className="p-5 flex flex-col items-center lg:max-w-xl lg:mx-auto">
-        <div className="relative w-64 h-64 sm:w-72 sm:h-72">
+      <Card className="p-4 sm:p-5 flex flex-col items-center lg:max-w-xl lg:mx-auto overflow-hidden">
+        <div className="relative w-64 max-w-full aspect-square sm:w-72">
           <div className="absolute left-1/2 -translate-x-1/2 -top-1 z-10 text-2xl">▼</div>
           <div className="w-full h-full rounded-full border-8 border-white dark:border-slate-700 shadow-xl relative overflow-hidden" style={{ background: gradient, transform: `rotate(${rot}deg)`, transition: spinning ? 'transform 4.2s cubic-bezier(0.12, 0.8, 0.08, 1)' : 'none' }}>
             {WHEEL_PRIZES.map((p, i) => (
@@ -624,47 +653,47 @@ export function TasksPage() {
       {sectionHead(t('earn_verified_title') + ' · ' + verifiedDone + '/' + promo.length, t('earn_verified_sub'))}
       <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
         {promo.map(task => (
-          <Card key={task.id} className="p-4 flex items-center gap-3">
+          <Card key={task.id} className="p-4 flex items-center gap-3 flex-wrap">
             <span className="text-2xl w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center shrink-0">🏆</span>
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[9rem]">
               <p className="font-bold text-sm">{task.title}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
               <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
             </div>
-            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
-              : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'promo', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
-              : task.id === 'install_app' ? <Btn className="shrink-0" onClick={() => navigate('/install')}>{t('earn_go')}</Btn>
-              : <span className="font-bold text-slate-400 text-sm shrink-0">🔒 {t('earn_locked')}</span>}
+            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0 ml-auto">✓ {t('earn_claimed')}</span>
+              : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0 ml-auto whitespace-nowrap" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'promo', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : task.id === 'install_app' ? <Btn className="shrink-0 ml-auto whitespace-nowrap" onClick={() => navigate('/install')}>{t('earn_go')}</Btn>
+              : <span className="font-bold text-slate-400 text-sm shrink-0 ml-auto">🔒 {t('earn_locked')}</span>}
           </Card>
         ))}
       </div>
       {sectionHead(t('earn_daily_tasks_title') + ' · ' + dailyDone + '/' + daily.length, t('earn_daily_tasks_sub'))}
       <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
         {daily.map(task => (
-          <Card key={task.id} className="p-4 flex items-center gap-3">
+          <Card key={task.id} className="p-4 flex items-center gap-3 flex-wrap">
             <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">📅</span>
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[9rem]">
               <p className="font-bold text-sm">{task.title}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{Math.min(task.progress, task.target).toLocaleString('en-US', { maximumFractionDigits: 2 })} / {task.target} {task.unit}</p>
               <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
             </div>
-            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
-              : task.eligible ? <Btn className="shrink-0" busy={claimingId === 'daily:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'daily', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
-              : <Btn className="shrink-0" variant="outline" onClick={() => navigate(task.to)}>{t('earn_go')}</Btn>}
+            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0 ml-auto">✓ {t('earn_claimed')}</span>
+              : task.eligible ? <Btn className="shrink-0 ml-auto whitespace-nowrap" busy={claimingId === 'daily:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'daily', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : <Btn className="shrink-0 ml-auto whitespace-nowrap" variant="outline" onClick={() => navigate(task.to)}>{t('earn_go')}</Btn>}
           </Card>
         ))}
       </div>
       {sectionHead(t('earn_ad_tasks_title') + ' · ' + info.ads + '/' + adPerDay, t('earn_ad_tasks_sub'))}
       <Card className="p-4">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <span className="text-2xl w-11 h-11 rounded-2xl bg-cyan-50 dark:bg-cyan-500/10 flex items-center justify-center shrink-0">📺</span>
           <div className="flex-1 min-w-0">
             <p className="font-bold text-sm">{t('earn_watch_ad')}</p>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{adLeft} {t('earn_left_today')}</p>
             <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(adReward)}</p>
           </div>
-          <Btn className="shrink-0" busy={claimingId === 'ad'} disabled={!!claimingId || adLeft <= 0} onClick={() => setAdOpen(true)}>{adLeft <= 0 ? '✓ ' + t('earn_claimed') : t('earn_watch_ad')}</Btn>
+          <Btn className="shrink-0 ml-auto whitespace-nowrap" busy={claimingId === 'ad'} disabled={!!claimingId || adLeft <= 0} onClick={() => setAdOpen(true)}>{adLeft <= 0 ? '✓ ' + t('earn_claimed') : t('earn_watch_ad')}</Btn>
         </div>
         <div className="mt-3"><Pips total={adPerDay} used={Math.min(info.ads, adPerDay)} /></div>
       </Card>
@@ -851,7 +880,7 @@ export function QuizPage() {
   }
   const lives = quiz ? Math.max(0, quiz.maxWrong - quiz.wrong) : 0
   return (
-    <div>
+    <div className="flex flex-col min-h-[calc(100dvh-12.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-13rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:min-h-0">
       <BackLink />
       <PageHead title={t('quiz_title')} sub={quiz ? `${t('quiz_sub_a')} ${quiz.total} ${t('quiz_sub_b')} ${fmtPts(perCorrectPts)} ${t('quiz_sub_c')}` : t('quiz_loading')} />
       <EarnSummary />
@@ -864,14 +893,14 @@ export function QuizPage() {
       ) : !quiz ? (
         <Card className="p-5 text-center"><p className="font-bold text-slate-500 dark:text-slate-400">{t('quiz_loading')}</p></Card>
       ) : quiz.status === 'ready' ? (
-        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col items-center justify-center">
           <span className="text-5xl">🧠</span>
           <p className="font-extrabold text-lg mt-3">{quiz.total} {t('quiz_sub_b')} {fmtPts(perCorrectPts)}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">{t('quiz_rules').replace('{n}', String(quiz.maxWrong))}</p>
           <Btn className="w-full py-3.5 mt-5" busy={busy} disabled={busy} onClick={() => setAdOpen(true)}>{t('quiz_start')}</Btn>
         </Card>
       ) : quiz.status === 'active' && quiz.question ? (
-        <div className="lg:max-w-xl lg:mx-auto">
+        <div className="lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col">
           <Card className="p-4 mb-3">
             <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
               <span className="tabular-nums">{t('quiz_question_of').replace('{n}', String(quiz.idx + 1)).replace('{total}', String(quiz.total))}</span>
@@ -884,9 +913,9 @@ export function QuizPage() {
               <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all duration-500" style={{ width: (quiz.total ? quiz.idx / quiz.total * 100 : 0) + '%' }} />
             </div>
           </Card>
-          <Card className="p-5">
+          <Card className="p-5 flex-1 flex flex-col">
             <p className="font-extrabold text-base leading-relaxed">{quiz.question.q}</p>
-            <div className="grid gap-2.5 mt-4">
+            <div className="grid gap-2.5 mt-4 flex-1 content-evenly">
               {quiz.question.options.map((opt, oi) => {
                 const isPicked = feedback?.picked === oi || picked === oi
                 const isCorrect = feedback?.correctAnswer === oi
@@ -910,27 +939,27 @@ export function QuizPage() {
           </Card>
         </div>
       ) : quiz.status === 'disqualified' ? (
-        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col items-center justify-center">
           <span className="text-4xl">🚫</span>
           <p className="font-extrabold text-xl mt-2">{t('quiz_disqualified_title')}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{quiz.correct}/{quiz.total} {t('quiz_correct')} · {quiz.wrong} ✗</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_disqualified_body')}</p>
         </Card>
       ) : quiz.status === 'awaiting_claim' ? (
-        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col items-center justify-center">
           <span className="text-4xl">🎉</span>
           <p className="font-extrabold text-xl mt-2">{quiz.correct}/{quiz.total} {t('quiz_correct')}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_points_pending')}</p>
           <Btn className="w-full py-3.5 mt-4" busy={busy} disabled={busy} onClick={claim}>{t('quiz_claim_points')}</Btn>
         </Card>
       ) : quiz.status === 'expired' ? (
-        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col items-center justify-center">
           <span className="text-4xl">⏰</span>
           <p className="font-extrabold text-xl mt-2">{t('quiz_expired_title')}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_expired_body')}</p>
         </Card>
       ) : (
-        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto w-full flex-1 flex flex-col items-center justify-center">
           <span className="text-4xl">{(quiz.points ?? 0) > 0 ? '🎉' : '📚'}</span>
           <p className="font-extrabold text-xl mt-2">{quiz.correct}/{quiz.total} {t('quiz_correct')}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{(quiz.points ?? 0) > 0 ? '+' + fmtPts(quiz.points ?? 0) + ' — ' + t('quiz_earned') + '.' : t('quiz_no_reward')}</p>

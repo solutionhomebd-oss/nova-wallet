@@ -408,12 +408,12 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     </div>
   )
   return (
-    <div className="relative min-h-dvh overflow-hidden bg-gradient-to-b from-violet-50 via-slate-50 to-slate-100 dark:from-slate-950 dark:via-[#0b0722] dark:to-slate-950 flex items-start sm:items-center justify-center p-4 pt-8 sm:pt-4">
+    <div className="relative min-h-dvh overflow-hidden bg-gradient-to-b from-violet-50 via-slate-50 to-slate-100 dark:from-slate-950 dark:via-[#0b0722] dark:to-slate-950 flex justify-center p-4">
       {/* Ambient glow — same drifting blobs as the lock screen */}
       <div className="pointer-events-none absolute -top-28 -left-24 w-80 h-80 rounded-full bg-violet-500/25 blur-3xl animate-[nw-drift_8s_ease-in-out_infinite_alternate]" />
       <div className="pointer-events-none absolute -bottom-32 -right-20 w-96 h-96 rounded-full bg-cyan-400/20 blur-3xl animate-[nw-drift_10s_ease-in-out_infinite_alternate-reverse]" />
       <div className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 w-72 h-72 rounded-full bg-fuchsia-500/10 blur-3xl" />
-      <div className="relative w-full max-w-md lg:max-w-xl anim-fade-up">
+      <div className="relative w-full max-w-md lg:max-w-xl anim-fade-up my-auto">
         <div className="flex flex-col items-center mb-6">
           <div className="rounded-[26px] p-[2px] bg-gradient-to-br from-violet-500 via-fuchsia-500 to-cyan-400 shadow-[0_0_36px_rgba(139,92,246,.45)] mb-3.5">
             <div className="rounded-[24px] bg-white dark:bg-slate-950 px-5 py-3.5"><Logo size={40} /></div>

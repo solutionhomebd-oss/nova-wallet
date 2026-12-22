@@ -144,7 +144,7 @@ export default function Layout() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex fixed inset-y-0 left-0 w-64 flex-col bg-white dark:bg-slate-900 border-r border-slate-200/70 dark:border-slate-800 p-5 z-40" style={{ paddingTop: 'calc(1.25rem + env(safe-area-inset-top))', paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))' }}>
+      <aside className="hidden lg:flex fixed inset-y-0 left-0 w-64 flex-col bg-white dark:bg-slate-900 border-r border-slate-200/70 dark:border-slate-800 p-5 z-40" style={{ paddingTop: 'calc(1.25rem + env(safe-area-inset-top))', paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))', paddingLeft: 'calc(1.25rem + env(safe-area-inset-left))' }}>
         <Logo />
         <nav className="mt-8 space-y-1.5 flex-1">
           {NAV.map(n => (
@@ -168,7 +168,7 @@ export default function Layout() {
 
       <div className="lg:pl-64">
         <header className="sticky top-0 z-30 backdrop-blur-xl bg-white/80 dark:bg-slate-950/80 border-b border-slate-200/60 dark:border-slate-800/60" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-          <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="nw-shell nw-header-inner h-16 md:h-[4.5rem] flex items-center justify-between">
             <div className="lg:hidden"><Logo size={30} /></div>
             <div className="hidden lg:block text-sm text-slate-500 dark:text-slate-400">{t('welcome_back')}, <span className="font-bold text-slate-800 dark:text-slate-100">{user?.name.split(' ')[0]}</span></div>
             <div className="flex items-center gap-2">
@@ -184,7 +184,7 @@ export default function Layout() {
           </div>
         </header>
 
-        <main className="nw-safe-x max-w-3xl mx-auto px-4 pt-5 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10">
+        <main className="nw-shell nw-main pt-5 md:pt-6 lg:pt-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10">
           <Modal open={showUpdateModal} onClose={() => { setUpdateSnoozedUntil(Date.now() + 10 * 60 * 1000); setUpdateDismissedPath(pathname) }} title={t('update_title')}>
             <div className="rounded-3xl bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 text-white p-6 text-center relative overflow-hidden">
               <div className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-cyan-400/20 blur-2xl" aria-hidden />
@@ -210,10 +210,10 @@ export default function Layout() {
       {confirm.el}
 
       {/* Mobile bottom nav */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]">
-        <div className="flex">
+      <nav className="nw-bottomnav lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] md:inset-x-auto md:left-1/2 md:-translate-x-1/2 md:w-[min(36rem,calc(100%-3rem))] md:bottom-[max(1rem,env(safe-area-inset-bottom))] md:pb-0 md:rounded-full md:border md:shadow-xl md:shadow-slate-900/10">
+        <div className="nw-safe-x-only flex md:px-2">
           {NAV.map(n => (
-            <NavLink key={n.to} to={n.to} end={n.end} onMouseEnter={() => prefetchRoute(n.to)} onTouchStart={() => prefetchRoute(n.to)} className={({ isActive }) => `flex-1 min-w-0 min-h-11 flex flex-col items-center justify-center gap-0.5 px-1 py-2.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500 ${isActive ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'}`}>
+            <NavLink key={n.to} to={n.to} end={n.end} onMouseEnter={() => prefetchRoute(n.to)} onTouchStart={() => prefetchRoute(n.to)} className={({ isActive }) => `flex-1 min-w-0 min-h-11 md:min-h-12 flex flex-col items-center justify-center gap-0.5 px-1 py-2.5 text-[11px] md:text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500 ${isActive ? 'text-violet-600 dark:text-violet-400' : 'text-slate-500 dark:text-slate-400'}`}>
               <n.icon size={22} /> <span className="max-w-full truncate">{t(n.key)}</span>
             </NavLink>
           ))}

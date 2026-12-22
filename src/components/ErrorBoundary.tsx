@@ -38,7 +38,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <h1 style={{ fontSize: 20, fontWeight: 800, margin: '0 0 8px' }}>Something went wrong</h1>
             <p style={{ fontSize: 14, opacity: 0.7, margin: '0 0 20px' }}>The app hit a snag. Your money and data are safe on the server.</p>
             <p style={{ fontSize: 11, opacity: 0.45, margin: '0 0 20px', wordBreak: 'break-word' }}>{String(this.state.err.message || this.state.err)}</p>
-            <button onClick={() => window.location.reload()} style={{ background: '#7c3aed', color: '#fff', border: 0, borderRadius: 14, padding: '12px 22px', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>Reload the app</button>
+            <button onClick={() => window.location.reload()} style={{ background: '#7c3aed', color: '#fff', border: 0, borderRadius: 14, padding: '12px 22px', minHeight: 44, fontSize: 15, fontWeight: 700, cursor: 'pointer' }}>Reload the app</button>
           </div>
         </div>
       )

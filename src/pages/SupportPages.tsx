@@ -253,6 +253,22 @@ export function SupportListPage() {
   )
 }
 
+/* iOS keyboard: 100dvh does not shrink when the keyboard opens (the
+   visual viewport does), so track it and size the chat to what is
+   actually visible; null when no keyboard is up (CSS dvh rules). */
+function useKeyboardViewportH() {
+  const [h, setH] = useState<number | null>(null)
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const on = () => setH(window.innerHeight - vv.height > 80 ? vv.height : null)
+    on()
+    vv.addEventListener('resize', on)
+    return () => vv.removeEventListener('resize', on)
+  }, [])
+  return h
+}
+
 /* ---------------- User: full-page chat ---------------- */
 
 export function SupportChatPage() {
@@ -261,7 +277,8 @@ export function SupportChatPage() {
   const { ticketId } = useParams()
   const tk = user ? db.tickets.find(x => x.id === ticketId && x.userId === user.id) : undefined
   const { text, setText, sending, send } = useChatSend(tk, 'user')
-  const scrollRef = useScrollToBottom((tk?.messages.length ?? 0) + ':' + (tk?.verifyStatus ?? ''))
+  const kbH = useKeyboardViewportH()
+  const scrollRef = useScrollToBottom((tk?.messages.length ?? 0) + ':' + (tk?.verifyStatus ?? '') + ':' + (kbH ?? ''))
   const [code, setCode] = useState('')
   const [codeBusy, setCodeBusy] = useState(false)
   const submitCode = (v: string) => {
@@ -272,7 +289,8 @@ export function SupportChatPage() {
   useEffect(() => { if (ticketId) void markTicketRead(ticketId, false) }, [ticketId])
   if (!user) return null
   return (
-    <div className="flex flex-col h-[calc(100dvh-11rem)] lg:h-[calc(100dvh-9rem)] min-h-[340px]">
+    <div style={kbH ? { height: Math.max(220, kbH - 152) } : undefined}
+      className="flex flex-col h-[calc(100dvh-9.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] -mb-11 md:h-[calc(100dvh-10.75rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:-mb-9 lg:h-[calc(100dvh-9rem-env(safe-area-inset-top))] lg:mb-0 min-h-[220px]">
       <div className="flex items-center gap-3 mb-3 shrink-0">
         <button onClick={() => navigate('/support')} aria-label={t('back_word')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
         <span className="w-10 h-10 rounded-full bg-violet-600 text-white flex items-center justify-center shrink-0"><Headset size={18} aria-hidden /></span>

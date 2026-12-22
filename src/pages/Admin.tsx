@@ -82,7 +82,7 @@ function AutoCheckChips({ c, loan }: { c?: AutoChecks; loan?: boolean }) {
 }
 
 export default function Admin() {
-  const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer } = useApp()
+  const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer, adminRemoveWishlist } = useApp()
   const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   useMarket(30_000)
@@ -122,6 +122,8 @@ export default function Admin() {
   const [restoreConfirm, setRestoreConfirm] = useState('')
   const [restoreBusy, setRestoreBusy] = useState(false)
   const [blobCache, setBlobCache] = useState<Record<string, string>>({})
+  // Cards wishlist removal (finance/full): entry awaiting confirm + busy.
+  const [wlRemove, setWlRemove] = useState<any>(null); const [wlBusy, setWlBusy] = useState(false)
   const loadReceipt = async (id: string) => {
     try { const r = await apiGet('/v1/admin/deposit-receipt/' + encodeURIComponent(id)); if (r?.receipt) setBlobCache(c => ({ ...c, ['dep:' + id]: r.receipt })) }
     catch { toast({ kind: 'error', title: 'Could not load receipt' }) }
@@ -818,8 +820,18 @@ export default function Admin() {
                 <Avatar name={w.name || w.email} />
                 <div className="flex-1 min-w-0"><p className="font-bold truncate">{w.name}</p><p className="text-xs text-slate-400 truncate">{w.email} · @{w.username}</p></div>
                 <span className="text-xs text-slate-400 shrink-0">{fmtDateTime(w.createdAt)}</span>
+                {(myScope === 'full' || myScope === 'finance') && (
+                  <button type="button" title="Remove from wishlist" aria-label={'Remove ' + (w.name || w.username) + ' from the Cards wishlist'} onClick={() => setWlRemove(w)} className="shrink-0 p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10"><Trash2 size={17} /></button>
+                )}
               </Card>
             ))}
+            <Modal open={!!wlRemove} onClose={() => setWlRemove(null)} title="Remove from Cards wishlist?">
+              <p className="text-sm text-slate-500 leading-relaxed"><b>{wlRemove?.name || wlRemove?.username}</b> (@{wlRemove?.username}) will be removed from the Cards wishlist and notified. They can join again any time from the Cards page.</p>
+              <div className="flex gap-2 mt-5">
+                <Btn variant="ghost" className="flex-1" disabled={wlBusy} onClick={() => setWlRemove(null)}>Cancel</Btn>
+                <Btn variant="danger" className="flex-1" disabled={wlBusy} onClick={async () => { if (!wlRemove) return; setWlBusy(true); const err = await adminRemoveWishlist(wlRemove); setWlBusy(false); if (err) { toast({ kind: 'error', title: err }); return } setWlRemove(null); toast({ kind: 'success', title: 'Removed from wishlist', body: (wlRemove.name || wlRemove.username) + ' was removed from the Cards wishlist.' }) }}>{wlBusy ? <Loader2 size={16} className="animate-spin" /> : 'Remove'}</Btn>
+              </div>
+            </Modal>
           </div>
         )}
 
@@ -1294,7 +1306,7 @@ const registrationCountryLabel = (code?: string) => {
 export function AdminUserPage() {
   const { userId } = useParams()
   const navigate = useNavigate()
-  const { user, db, decideUpgrade, setUserLevel, setUserStatus, adjustBalance, adminResetPin, setUserLoanLimit, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked, setAdminScope, setAdminRole, txUnhold, decideDeposit, decideWithdraw, decideLoan, toast } = useApp()
+  const { user, db, decideUpgrade, setUserLevel, setUserStatus, adjustBalance, adminResetPin, setUserLoanLimit, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked, setAdminScope, setAdminRole, txUnhold, decideDeposit, decideWithdraw, decideLoan, toast, adminDeleteUser } = useApp()
   const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   const { coins } = useMarket(30_000)
@@ -2003,7 +2015,7 @@ export function AdminUserPage() {
                 : (<>
                   <p className="text-sm font-bold mt-4">Type the username <span className="font-mono">{u.username}</span> to confirm:</p>
                   <input value={delText} onChange={e => setDelText(e.target.value)} placeholder={u.username} className="mt-2 w-full rounded-2xl border border-red-200 dark:border-red-500/30 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-bold outline-none focus:ring-2 ring-red-400" />
-                  <Btn variant="danger" className="w-full mt-3" disabled={delBusy || delText.trim() !== u.username} onClick={async () => { setDelBusy(true); try { await apiPost('/v1/admin/delete-user', { userId: suidOf(u) }); toast({ kind: 'success', title: 'User deleted', body: u.name + ' (' + u.username + ') and all their data were removed.' }); navigate('/admin?tab=users') } catch (e: any) { toast({ kind: 'error', title: e.message || 'Delete failed' }); setDelBusy(false) } }}>{delBusy ? <Loader2 size={16} className="animate-spin" /> : <><Trash2 size={15} /> Delete user permanently</>}</Btn>
+                  <Btn variant="danger" className="w-full mt-3" disabled={delBusy || delText.trim() !== u.username} onClick={async () => { setDelBusy(true); try { const err = await adminDeleteUser(u); if (err) throw new Error(err); toast({ kind: 'success', title: 'User deleted', body: u.name + ' (' + u.username + ') and all their data were removed.' }); navigate('/admin?tab=users') } catch (e: any) { toast({ kind: 'error', title: e.message || 'Delete failed' }); setDelBusy(false) } }}>{delBusy ? <Loader2 size={16} className="animate-spin" /> : <><Trash2 size={15} /> Delete user permanently</>}</Btn>
                 </>)}
               </div>
             )}

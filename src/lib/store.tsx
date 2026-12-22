@@ -215,6 +215,11 @@ interface Ctx {
   revokeSession: (id: string) => Promise<string | null>
   joinCardWishlist: () => Promise<string | null>
   leaveCardWishlist: () => Promise<string | null>
+  /** Admin (finance/full): remove a user from the Cards wishlist. */
+  adminRemoveWishlist: (entry: { id: string; userId: string }) => Promise<string | null>
+  /** Super admin: permanently delete a user server-side AND prune them
+      from local state immediately so they vanish from the panel at once. */
+  adminDeleteUser: (u: { id: string; fbUid?: string }) => Promise<string | null>
   markTicketRead: (ticketId: string, asAdmin: boolean) => Promise<void>
   toggleWatch: (symbol: string) => void
   markAllRead: () => void; markRead: (id: string) => void
@@ -369,6 +374,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // before the server's own response lands. See applyOverviewInto.
   const recentDecisionsRef = useRef(new Map<string, { status: string; at: number }>())
   const noteDecision = (id: string, status: string) => { recentDecisionsRef.current.set(id, { status, at: Date.now() }) }
+  // Users this admin permanently deleted: a directory/overview payload
+  // generated before the delete landed must never resurrect them.
+  const deletedUsersRef = useRef(new Set<string>())
+  // Wishlist entries removed (self or by admin) in the last 60s, keyed by
+  // entry id AND user id: a stale overview/scoped payload must not bring
+  // the row back before the server's own list catches up.
+  const removedWishlistRef = useRef(new Map<string, number>())
+  const wishlistRemovedRecently = (w: any) => {
+    const now = Date.now()
+    for (const k of [w?.id, w?.userId]) {
+      const at = k ? removedWishlistRef.current.get(k) : undefined
+      if (at && now - at < 60000) return true
+    }
+    return false
+  }
+  // Own wishlist joined-state override: a state poll generated before a
+  // join/leave landed must not flip the Cards button back for 60s.
+  const wishlistOverrideRef = useRef<{ joined: boolean; at: number } | null>(null)
   const withBusy = async <T,>(label: string, fn: () => Promise<T>): Promise<T> => {
     busyRef.current = true; setBusyLabel(label)
     try { return await fn() } finally { busyRef.current = false; setBusyLabel(null) }
@@ -551,8 +574,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...(su.referralEarningsBdt !== undefined ? { referralEarningsBdt: su.referralEarningsBdt } : {}), ...(su.photo ? { photo: su.photo } : {}), ...(su.loanLimitOverride !== undefined && su.loanLimitOverride !== null ? { loanLimitOverride: su.loanLimitOverride } : {}), ...(su.registrationCountry ? { registrationCountry: su.registrationCountry } : {}), ...(su.appBonusAt ? { appBonusAt: su.appBonusAt } : {}), referredBy: su.referredBy ?? null, twoFA: false, level: su.level || 1, language: 'en',
     createdAt: su.createdAt || nowISO(), lastLogin: su.createdAt || nowISO(), sessions: [],
   })
+  // Remove a user and every local row of theirs (deleted account): lists,
+  // counts and queues update in the same render, no logout/login needed.
+  const pruneUserFromDb = (d: DB, ids: Set<string>) => {
+    const mine = (r: any) => ids.has(r?.userId)
+    d.users = d.users.filter(u => !ids.has(u.id) && !(u.fbUid && ids.has(u.fbUid)))
+    d.wallets = d.wallets.filter(r => !mine(r)); d.txs = d.txs.filter(r => !mine(r))
+    d.deposits = d.deposits.filter(r => !mine(r)); d.withdrawals = d.withdrawals.filter(r => !mine(r))
+    d.loans = d.loans.filter(r => !mine(r)); d.stakes = d.stakes.filter(r => !mine(r))
+    d.tickets = d.tickets.filter(r => !mine(r)); d.levelRequests = d.levelRequests.filter(r => !mine(r))
+    d.notifications = d.notifications.filter(r => !mine(r)); d.earnStates = d.earnStates.filter(r => !mine(r))
+    d.wishlist = (d.wishlist ?? []).filter(r => !mine(r))
+    d.referralEarnings = (d.referralEarnings ?? []).filter(r => !mine(r))
+    d.myReferrals = (d.myReferrals ?? []).filter(r => !ids.has(r.id))
+    for (const k of Object.keys(d.watchlist ?? {})) if (ids.has(k)) delete d.watchlist[k]
+    for (const k of Object.keys(d.sec ?? {})) if (ids.has(k)) delete d.sec[k]
+  }
   const mergeDirectoryInto = (d: DB, users: any[]) => {
+    if (!Array.isArray(users) || users.length === 0) return
     for (const su of users) {
+      if (deletedUsersRef.current.has(su.id)) continue
       // Match REAL local records first (by Firebase uid, then email),
       // stubs last (by server id). Matching a stub first was a trap:
       // the refresh landed on the stub, the drop-loop below then deleted
@@ -605,6 +646,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const u = d.users[i]
       if (u.stub && d.users.some(x => !x.stub && x.fbUid === u.id)) d.users.splice(i, 1)
     }
+    // Prune server-known users absent from the full directory roster:
+    // they were permanently deleted (here or on another device) and must
+    // vanish from the panel now, not after logout/login. Never prune the
+    // signed-in user or a local-only record (no fbUid, not a stub — e.g.
+    // a registration whose bootstrap has not landed yet).
+    const roster = new Set(users.map((su: any) => su.id))
+    const gone = new Set<string>()
+    for (const u of d.users) {
+      if (u.id === userIdRef.current) continue
+      const serverId = u.fbUid || (u.stub ? u.id : null)
+      if (serverId && !roster.has(serverId)) { gone.add(u.id); gone.add(serverId) }
+    }
+    if (gone.size) pruneUserFromDb(d, gone)
   }
   const uidResolver = (d: DB) => {
     const m = new Map<string, string>()
@@ -692,7 +746,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (state.profile.novaAddress) lu.novaAddress = state.profile.novaAddress
       if (state.profile.registrationCountry) lu.registrationCountry = state.profile.registrationCountry
       if (state.profile.appBonusAt) lu.appBonusAt = state.profile.appBonusAt
-      if (state.profile.cardWishlistJoined !== undefined) lu.cardWishlistJoined = state.profile.cardWishlistJoined
+      if (state.profile.cardWishlistJoined !== undefined) {
+        const ovr = wishlistOverrideRef.current
+        // A join/leave that just landed wins over a state snapshot
+        // generated before it (60s), so the Cards button never flips
+        // back to 'joined' after leaving — re-join stays available.
+        lu.cardWishlistJoined = ovr && Date.now() - ovr.at < 60000 ? ovr.joined : state.profile.cardWishlistJoined
+      }
       if (state.profile.referralCount !== undefined) { lu.referralCount = state.profile.referralCount; lu.referralTotal = state.profile.referralTotal ?? state.profile.referralCount; lu.referralEarningsBdt = state.profile.referralEarningsBdt ?? 0; lu.hasDeposited = !!state.profile.hasDeposited; lu.depositTotalBdt = state.profile.depositTotalBdt ?? 0 }
       // Photo is server-authoritative including removal: a null/absent
       // photo in a real server state clears the local copy (this only
@@ -800,7 +860,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(ov.content.levels) && ov.content.levels.length) d.levels = ov.content.levels
     }
     if (Array.isArray(ov.audit)) d.audit = ov.audit
-    if (Array.isArray(ov.wishlist)) d.wishlist = fix(mapRows(ov.wishlist))
+    if (Array.isArray(ov.wishlist)) d.wishlist = fix(mapRows(ov.wishlist)).filter((w: any) => !wishlistRemovedRecently(w))
     if (ov.tickets) {
       const merged = mergeTicketMsgs(d.tickets, ov.tickets)
       const serverIds = new Set(merged.map((t: any) => t.id))
@@ -927,7 +987,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       d.tickets = [...mapRows(merged), ...ownLocal]
     }
     const wishlist = sd?.cardWishlist ?? sd?.wishlist
-    if (Array.isArray(wishlist)) d.wishlist = mapRows(wishlist)
+    if (Array.isArray(wishlist)) d.wishlist = mapRows(wishlist).filter((w: any) => !wishlistRemovedRecently(w))
     const auditLogs = sd?.auditLogs ?? sd?.audit
     if (Array.isArray(auditLogs)) d.audit = auditLogs
     if (Array.isArray(sd?.users)) mergeDirectoryInto(d, sd.users)
@@ -2446,7 +2506,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const joinCardWishlist: Ctx['joinCardWishlist'] = async () => {
     if (!user) return 'Not signed in'
     try {
+      // Re-join after leaving (self or admin removal) is a fresh server
+      // insert — the remove deleted the row, nothing blocks joining again.
       await apiPost('/v1/cards/wishlist', {})
+      wishlistOverrideRef.current = { joined: true, at: Date.now() }
+      removedWishlistRef.current.delete(user.id)
+      if (user.fbUid) removedWishlistRef.current.delete(user.fbUid)
       mutate(d => { const lu = d.users.find(x => x.id === user.id); if (lu) lu.cardWishlistJoined = true })
       return null
     } catch (e: any) { return errCode(e) === 'kyc_required' ? 'kyc_required' : (e?.message || 'Could not join the wishlist.') }
@@ -2455,9 +2520,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     try {
       await apiPost('/v1/cards/wishlist/remove', {})
-      mutate(d => { const lu = d.users.find(x => x.id === user.id); if (lu) lu.cardWishlistJoined = false; d.wishlist = (d.wishlist ?? []).filter((w: any) => w.userId !== user.id) })
+      wishlistOverrideRef.current = { joined: false, at: Date.now() }
+      removedWishlistRef.current.set(user.id, Date.now())
+      if (user.fbUid) removedWishlistRef.current.set(user.fbUid, Date.now())
+      mutate(d => { const lu = d.users.find(x => x.id === user.id); if (lu) lu.cardWishlistJoined = false; d.wishlist = (d.wishlist ?? []).filter((w: any) => w.userId !== user.id && w.userId !== user.fbUid) })
       return null
     } catch (e: any) { return e?.message || 'Could not leave the wishlist.' }
+  }
+  const adminRemoveWishlist: Ctx['adminRemoveWishlist'] = async (entry) => {
+    try {
+      // Overview rows may be re-keyed to the local id; the server wants
+      // the account's server uid.
+      const rec = dbRef.current.users.find(x => x.id === entry.userId || (x.fbUid && x.fbUid === entry.userId))
+      const serverUid = rec?.fbUid ?? entry.userId
+      await apiPost('/v1/admin/cards/wishlist/remove', { userId: serverUid })
+      removedWishlistRef.current.set(entry.id, Date.now())
+      removedWishlistRef.current.set(entry.userId, Date.now())
+      removedWishlistRef.current.set(serverUid, Date.now())
+      mutate(d => {
+        d.wishlist = (d.wishlist ?? []).filter((w: any) => w.id !== entry.id && w.userId !== entry.userId && w.userId !== serverUid)
+        const lu = d.users.find(x => x.id === entry.userId || (x.fbUid && x.fbUid === serverUid))
+        if (lu) lu.cardWishlistJoined = false
+      })
+      return null
+    } catch (e: any) { return e?.message || 'Could not remove from the wishlist.' }
+  }
+  const adminDeleteUser: Ctx['adminDeleteUser'] = async (u) => {
+    try {
+      await apiPost('/v1/admin/delete-user', { userId: u.fbUid ?? u.id })
+      // Vanish immediately: prune local state in the same render and
+      // remember the ids so a stale directory/overview payload generated
+      // before the delete cannot resurrect the user on the next poll.
+      deletedUsersRef.current.add(u.id)
+      if (u.fbUid) deletedUsersRef.current.add(u.fbUid)
+      mutate(d => pruneUserFromDb(d, new Set([u.id, ...(u.fbUid ? [u.fbUid] : [])])))
+      return null
+    } catch (e: any) { return e?.message || 'Delete failed' }
   }
   const markTicketRead: Ctx['markTicketRead'] = async (ticketId, asAdmin) => {
     try {
@@ -2681,7 +2779,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
     applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
-    updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, leaveCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
+    updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, leaveCardWishlist, adminRemoveWishlist, adminDeleteUser, markTicketRead, toggleWatch, markAllRead, markRead,
     publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer, hydrated, ensureDirectory,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,
     locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,

@@ -3211,6 +3211,25 @@ async function handleCardWishlistRemove(request, env, auth, body) {
   return json(request, { ok: true, removed: !!r?.meta?.changes });
 }
 
+// Admin removes a user from the Cards wishlist (owner order 2026-12-22).
+// Finance/full scope, consistent with the overview that lists entries;
+// support/content see the list read-only. Audit-logged; user notified and
+// free to join again from the Cards page.
+async function handleAdminCardWishlistRemove(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+  const targetUid = String(body.userId || "");
+  if (!targetUid) return json(request, { error: "userId is required." }, 400);
+  const guard = await adminTargetGuard(request, db, auth, targetUid);
+  if (guard) return guard;
+  const r = await db.prepare("DELETE FROM card_wishlist WHERE user_id = ?").bind(targetUid).run();
+  if (r?.meta?.changes) {
+    await auditLog(db, auth, "cards.wishlist.remove", "user " + targetUid);
+    await notifyServer(db, targetUid, "info", "Removed from the Cards wishlist", "You have been removed from the NovaWallet Cards wishlist. You can join again any time from the Cards page.", "/cards");
+  }
+  return json(request, { ok: true, removed: !!r?.meta?.changes });
+}
+
 async function handleTicketPinReveal(request, env, auth, body) {
   const db = env.DB;
   const ticketId = String(body.ticketId || "");
@@ -6126,6 +6145,7 @@ async function dispatchFetch(request, env, ctx) {
           case "/v1/admin/user-notes": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserNotes(request, env, auth, body);
           case "/v1/admin/user-message": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserMessage(request, env, auth, body);
           case "/v1/admin/delete-user": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminDeleteUser(request, env, auth, body);
+          case "/v1/admin/cards/wishlist/remove": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminCardWishlistRemove(request, env, auth, body);
           case "/v1/admin/sessions/revoke": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminSessionRevoke(request, env, auth, body);
           case "/v1/admin/sessions/revoke-all": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminSessionRevokeAll(request, env, auth, body);
           case "/v1/tickets/delete": return await handleTicketDelete(request, env, auth, body);

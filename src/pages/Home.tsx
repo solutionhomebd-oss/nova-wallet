@@ -21,7 +21,12 @@ const ACTIONS_RAW: { to: string; labelKey: string; icon: any; g: string; soon?: 
   { to: '/install', labelKey: 'act_install', icon: Download, g: 'from-teal-500 to-emerald-600' },
 ]
 export default function Home() {
-  const { user, db, walletOf, t, fmtMoney, fmtAmount, currency, toast } = useApp()
+  const app = useApp()
+  const { user, db, walletOf, t, fmtMoney, fmtAmount, currency, toast } = app
+  // True once the first /v1/state of this session has been applied.
+  // Read defensively: undefined (older store) counts as hydrated so
+  // nothing is ever stuck behind a skeleton.
+  const hydrated = (app as { hydrated?: boolean }).hydrated !== false
   const navigate = useNavigate()
   // Live balance: while the user holds crypto, prices (and therefore the
   // balance card) refresh every 10 seconds; otherwise every 60s is plenty.
@@ -60,6 +65,14 @@ export default function Home() {
   const myRefCount = user.referralTotal ?? user.referralCount ?? (db.myReferrals ?? []).length
   const refEarned = user.referralEarningsBdt ?? db.txs.filter(x => x.userId === user.id && x.category === 'referral' && x.status === 'completed').reduce((s, x) => s + x.amount, 0)
   const ACTIONS = ACTIONS_RAW.map(a => ({ ...a, label: t(a.labelKey) }))
+  // Fresh cross-device login: the local wallet is still empty and the
+  // first server state has not landed — a shimmer skeleton (same box
+  // sizes, so no layout shift) instead of a misleading 0.00. A cached
+  // balance renders instantly, skeleton-free.
+  const localEmpty = w.available === 0 && w.locked === 0 && !Object.values(w.holdings).some(a => a > 0)
+  const showBalanceSkeleton = !hydrated && localEmpty
+  const showReferralSkeleton = showBalanceSkeleton && refEarned === 0 && myRefCount === 0
+  const showTxSkeleton = showBalanceSkeleton && myTxs.length === 0
 
   return (
     <div className="space-y-5 anim-fade-up">
@@ -72,12 +85,16 @@ export default function Home() {
             <p className="text-xs font-semibold uppercase tracking-widest text-white/70 flex items-center gap-1.5"><Wallet size={13} /> {t('available')}</p>
             <button onClick={() => setHide(h => !h)} className="p-2 rounded-full bg-white/15">{hide ? <EyeOff size={16} /> : <Eye size={16} />}</button>
           </div>
-          <p className="mt-1 text-4xl font-extrabold tracking-tight">{hide ? '••••••' : fmtAmount(Math.round(w.available + usdtBdt))} <span className="text-xl font-extrabold text-white/85 align-middle">{currency}</span></p>
+          {showBalanceSkeleton
+            ? <p className="mt-1 text-4xl font-extrabold tracking-tight" role="status" aria-label="Loading balance"><span aria-hidden className="skeleton block h-10 w-44 max-w-full rounded-xl" /></p>
+            : <p className="mt-1 text-4xl font-extrabold tracking-tight">{hide ? '••••••' : fmtAmount(Math.round(w.available + usdtBdt))} <span className="text-xl font-extrabold text-white/85 align-middle">{currency}</span></p>}
           <div className="grid grid-cols-3 gap-3 mt-5">
             {[{ k: 'total' as const, l: t('total'), v: Math.round(total), lock: false }, { k: 'locked' as const, l: t('locked'), v: w.locked, lock: true }, { k: 'crypto' as const, l: t('in_crypto'), v: Math.round(cryptoBdt), lock: false }].map(x => (
-              <button key={x.l} onClick={() => setBd(x.k)} className="rounded-2xl bg-white/12 backdrop-blur px-3 py-2.5 min-w-0 text-left active:scale-[.97] transition hover:bg-white/20">
+              <button key={x.l} disabled={showBalanceSkeleton} onClick={() => setBd(x.k)} className="rounded-2xl bg-white/12 backdrop-blur px-3 py-2.5 min-w-0 text-left active:scale-[.97] transition hover:bg-white/20">
                 <p className="text-[11px] text-white/70 flex items-center gap-1">{x.lock && <Lock size={10} />}{x.l}<ChevronRight size={10} className="ml-auto opacity-70" /></p>
-                <p className="font-bold text-[15px] truncate">{hide ? '••••' : fmtUSDT(x.v / db.settings.bdtPerUsd)}</p>
+                {showBalanceSkeleton
+                  ? <p className="font-bold text-[15px]" aria-hidden><span className="skeleton block h-[22px] w-16 max-w-full rounded-md" /></p>
+                  : <p className="font-bold text-[15px] truncate">{hide ? '••••' : fmtUSDT(x.v / db.settings.bdtPerUsd)}</p>}
               </button>
             ))}
           </div>
@@ -140,8 +157,13 @@ export default function Home() {
       <div className="grid sm:grid-cols-2 gap-4">
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('referral_earnings')}</h3><Link to="/referral" className="text-violet-600"><ChevronRight /></Link></div>
-          <p className="text-3xl font-extrabold text-violet-600">{fmtMoney(refEarned)}</p>
-          <p className="text-sm text-slate-500 mt-1">{myRefCount} {t('friends_joined')} · {Number((db.settings.referralPct * 0.1).toFixed(2))}% {t('commission_rate')}</p>
+          {showReferralSkeleton ? <>
+            <p className="text-3xl font-extrabold" role="status" aria-label="Loading referral earnings"><span aria-hidden className="skeleton block h-9 w-32 max-w-full rounded-xl" /></p>
+            <p className="text-sm mt-1" aria-hidden><span className="skeleton block h-5 w-44 max-w-full rounded-md" /></p>
+          </> : <>
+            <p className="text-3xl font-extrabold text-violet-600">{fmtMoney(refEarned)}</p>
+            <p className="text-sm text-slate-500 mt-1">{myRefCount} {t('friends_joined')} · {Number((db.settings.referralPct * 0.1).toFixed(2))}% {t('commission_rate')}</p>
+          </>}
         </Card>
         <Card className="p-5">
           <div className="flex justify-between items-center mb-2"><h3 className="font-extrabold">{t('latest_news')}</h3><Link to="/news" className="text-violet-600"><ChevronRight /></Link></div>
@@ -155,7 +177,13 @@ export default function Home() {
           <h2 className="font-extrabold text-slate-900 dark:text-white">{t('recent_transactions')}</h2>
           <Link to="/transactions" className="text-sm font-bold text-violet-600 flex items-center">{t('see_all')} <ChevronRight size={15} /></Link>
         </div>
-        {myTxs.length === 0 ? <p className="text-sm text-slate-500 py-4 text-center">{t('no_transactions_yet')}</p> : myTxs.map(t => { const dir = txDirection(t.category, t.amount); return (
+        {showTxSkeleton ? <div role="status" aria-label="Loading recent transactions">{[0, 1, 2].map(i => (
+          <div key={i} aria-hidden className="flex items-center gap-3 py-2.5 border-b border-slate-100 dark:border-slate-800 last:border-0">
+            <span className="skeleton w-9 h-9 rounded-full shrink-0" />
+            <div className="flex-1 min-w-0"><span className="skeleton block h-5 w-36 max-w-full rounded-md" /><span className="skeleton block h-4 w-24 max-w-full rounded-md" /></div>
+            <div className="text-right"><span className="skeleton block h-5 w-16 rounded-md ml-auto" /><span className="skeleton block h-5 w-14 rounded-full ml-auto" /></div>
+          </div>
+        ))}</div> : myTxs.length === 0 ? <p className="text-sm text-slate-500 py-4 text-center">{t('no_transactions_yet')}</p> : myTxs.map(t => { const dir = txDirection(t.category, t.amount); return (
           <div key={t.id} className="flex items-center gap-3 py-2.5 border-b border-slate-100 dark:border-slate-800 last:border-0">
             <TxDirIcon dir={dir} />
             <div className="flex-1 min-w-0"><p className="font-semibold text-sm truncate">{t.title}</p><p className="text-[11px] text-slate-400">{t.id} · {new Date(t.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</p></div>

@@ -1,10 +1,23 @@
 // NovaWallet service worker — enables app install + fast repeat loads.
 // Strategy: navigations are network-first (a new deploy is never masked by a
 // stale page), hashed /assets/ files are cache-first (they are immutable).
-const CACHE = 'novawallet-pwa-v87'
+const CACHE = 'novawallet-pwa-v88'
 const INDEX = new URL('index.html', self.registration.scope)
 
-self.addEventListener('install', () => self.skipWaiting())
+// Precache the app shell on install so a first offline open (or a slow
+// repeat load) still boots: index + manifest + icons, scope-relative so
+// any base path works. Each file is added independently — one missing
+// icon must never fail the whole install/update. Hashed /assets/ stay
+// cache-first at fetch time (below), navigations stay network-first.
+const SHELL = ['index.html', 'manifest.webmanifest', 'favicon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png']
+self.addEventListener('install', (e) => {
+  e.waitUntil(
+    caches.open(CACHE)
+      .then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => {}))))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
+  )
+})
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(

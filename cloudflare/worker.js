@@ -841,8 +841,16 @@ async function loadState(db, uid, lite = false, forOverview = false) {
   if (!me.nova_address) { try { me.nova_address = await genNovaAddress(db); await db.prepare("UPDATE users SET nova_address = ? WHERE id = ?").bind(me.nova_address, uid).run(); } catch { /* best effort */ } }
   // Overview mode (admin panel, every user at once): cap each per-user
   // list at the 50 most recent rows so the payload stays bounded as
-  // history grows. A user's own state pull keeps the wider limits.
-  const lim = forOverview ? 50 : 200;
+  // history grows. A user's own state pull (the 10s poll) caps closed
+  // history at the 100 most recent rows per slice, but every still-open
+  // row (pending deposit/withdrawal/loan, active loan/stake, held or
+  // processing tx) is always included however old it is — the same
+  // recent-or-open rule the admin overview uses — so a pending item
+  // can never fall out of the user's own screens.
+  const lim = forOverview ? 50 : 100;
+  const ownSlice = (table, openStatuses) => forOverview
+    ? db.prepare("SELECT * FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all()
+    : db.prepare("SELECT * FROM " + table + " WHERE user_id = ? AND (status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim + ")) ORDER BY created_at DESC").bind(uid, uid).all();
   const walletP = (async () => {
     const wallet = await getWallet(db, uid);
     return wallet ? getBalances(db, wallet.id) : new Map();
@@ -872,8 +880,12 @@ async function loadState(db, uid, lite = false, forOverview = false) {
   // decision notices) — merged by the client store on every pull.
   // Started now so they overlap the main wave instead of following it.
   const phase3P = lite ? null : Promise.all([
-    loadContent(db),
-    loadTickets(db, uid, "user"),
+    // Own poll: latest 20 news (bodies inline), latest 20 tickets with
+    // the latest 50 messages each. Admin overview keeps 50 news and
+    // 100 tickets x 100 messages via its own loadContent/loadTickets
+    // calls. Notifications already cap at 50, sessions at 10.
+    loadContent(db, 20),
+    loadTickets(db, uid, "user", null, { ticketLimit: 20, msgLimit: 50 }),
     db.prepare("SELECT * FROM user_sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 10").bind(uid, new Date().toISOString()).all(),
     loadLevelRequests(db, uid),
     loadServerNotifications(db, uid),
@@ -884,11 +896,11 @@ async function loadState(db, uid, lite = false, forOverview = false) {
   const [bals, allUsers, txRows, depRows, wdrRows, loanRows, stkRows, kycRow, wlRow, prefRow, pmRows, loanLimits, earn, refStats] = await Promise.all([
     walletP,
     db.prepare("SELECT u.id AS id, p.full_name AS full_name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id").all(),
-    db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
-    db.prepare("SELECT * FROM deposits WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
-    db.prepare("SELECT * FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
-    db.prepare("SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
-    db.prepare("SELECT * FROM stakes WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    ownSlice("transactions", "'pending', 'processing', 'held'"),
+    ownSlice("deposits", "'pending'"),
+    ownSlice("withdrawals", "'pending'"),
+    ownSlice("loans", "'pending', 'active'"),
+    ownSlice("stakes", "'active'"),
     db.prepare("SELECT status, doc_type, doc_number, created_at FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(uid).first(),
     db.prepare("SELECT id FROM card_wishlist WHERE user_id = ?").bind(uid).first(),
     db.prepare("SELECT tx_emails FROM user_email_prefs WHERE user_id = ?").bind(uid).first(),
@@ -928,9 +940,16 @@ async function loadState(db, uid, lite = false, forOverview = false) {
       holdings,
     },
     transactions: txRows.results.map((t) => mapTxRow(t, names)),
-    deposits: depRows.results.map((d) => mapDepositRow(d, forOverview)),
+    // Base64 blobs (deposit receipt, loan photo/idPhoto) never ship in
+    // the 10s own-state poll: no normal-user screen renders them, and
+    // the admin panel already reads the has* flags + fetches on demand
+    // (GET /v1/admin/deposit-receipt/<id>, /v1/admin/loan-photo/<id>).
+    // Short text receipts still ride inline. Passing true reuses the
+    // overview stripping in the mappers; shapes stay the optional
+    // receipt/photo + has* fields the client types already declare.
+    deposits: depRows.results.map((d) => mapDepositRow(d, true)),
     withdrawals: wdrRows.results.map(mapWithdrawalRow),
-    loans: loanRows.results.map((l) => mapLoanRow(l, forOverview)),
+    loans: loanRows.results.map((l) => mapLoanRow(l, true)),
     stakes: stkRows.results.map(mapStakeRow),
     earn,
   };
@@ -2442,15 +2461,19 @@ async function setUserSettingEntry(db, key, uid, entry) {
   invalidateSettingsCache();
 }
 
-async function loadContent(db) {
+async function loadContent(db, newsLimit = 50) {
   // Every setting key / table read is independent — one parallel wave
-  // instead of a dozen sequential round-trips.
+  // instead of a dozen sequential round-trips. A normal user's 10s
+  // state poll passes a smaller newsLimit (full article bodies ship
+  // inline — the news detail page reads them from this payload, there
+  // is no per-article endpoint); the admin overview keeps the full 50
+  // so older items stay editable.
   const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels] = await Promise.all([
     getSettings(db),
     getSettingKey(db, "maintenance", { enabled: false }),
     getSettingKey(db, "platform", { name: "NovaWallet" }),
     getSettingKey(db, "paymethods", []),
-    db.prepare("SELECT * FROM news ORDER BY created_at DESC LIMIT 50").all(),
+    db.prepare("SELECT * FROM news ORDER BY created_at DESC LIMIT " + Math.max(1, Math.min(50, newsLimit | 0))).all(),
     db.prepare("SELECT * FROM banners ORDER BY sort_order ASC").all(),
     getFeatures(db),
     getSecurity(db),
@@ -2483,7 +2506,11 @@ async function loadContent(db) {
   };
 }
 
-async function loadTickets(db, uid, stampSide, auth = null) {
+async function loadTickets(db, uid, stampSide, auth = null, opts = null) {
+  // Own-state polls pass tighter caps ({ ticketLimit, msgLimit }); the
+  // admin overview (uid = null, no opts) keeps 100 tickets x 100 msgs.
+  const ticketLimit = opts?.ticketLimit ?? (uid ? 50 : 100);
+  const msgLimit = opts?.msgLimit ?? 100;
   // WhatsApp-style delivery receipts: serving the thread list to one side
   // stamps that side's fetched_at (only when a newer message exists, so
   // the 10s hydration does not write every time). The other side then sees
@@ -2496,21 +2523,22 @@ async function loadTickets(db, uid, stampSide, auth = null) {
     }
   } catch { /* fetched columns are best-effort */ }
   let rows = uid
-    ? await db.prepare("SELECT * FROM support_tickets WHERE user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 50").bind(uid).all()
-    : await db.prepare("SELECT * FROM support_tickets ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 100").all();
+    ? await db.prepare("SELECT * FROM support_tickets WHERE user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC LIMIT " + ticketLimit).bind(uid).all()
+    : await db.prepare("SELECT * FROM support_tickets ORDER BY COALESCE(updated_at, created_at) DESC LIMIT " + ticketLimit).all();
   if (!uid && auth && auth.scope !== "full") {
     rows = { results: rows.results.filter((t) => ticketRouteAllowed(auth, t.route || routeForSubject(t.subject))) };
   }
   if (!rows.results.length) return [];
   // One bulk message query for every listed ticket (was one query per
-  // ticket): latest 101 messages per ticket via ROW_NUMBER (the 101st
-  // row only detects truncation), grouped in JS in chronological order.
+  // ticket): latest msgLimit+1 messages per ticket via ROW_NUMBER (the
+  // extra row only detects truncation), grouped in JS in chronological
+  // order.
   const placeholders = rows.results.map(() => "?").join(", ");
   const msgRows = await db.prepare(
     "SELECT * FROM (" +
     "SELECT *, rowid AS _rid, ROW_NUMBER() OVER (PARTITION BY ticket_id ORDER BY created_at DESC, rowid DESC) AS _rn " +
     "FROM ticket_messages WHERE ticket_id IN (" + placeholders + ")" +
-    ") WHERE _rn <= 101 ORDER BY created_at ASC, _rid ASC"
+    ") WHERE _rn <= " + (msgLimit + 1) + " ORDER BY created_at ASC, _rid ASC"
   ).bind(...rows.results.map((t) => t.id)).all();
   const byTicket = new Map();
   for (const m of msgRows.results) {
@@ -2520,7 +2548,7 @@ async function loadTickets(db, uid, stampSide, auth = null) {
   }
   return rows.results.map((t) => {
     let msgs = byTicket.get(t.id) || [];
-    const messagesTruncated = msgs.length > 100;
+    const messagesTruncated = msgs.length > msgLimit;
     if (messagesTruncated) msgs = msgs.slice(1);
     return {
       id: t.id, userId: t.user_id, subject: t.subject, status: t.status, verifyStatus: t.verify_status || null, route: t.route || routeForSubject(t.subject), rating: t.rating || null, ratingAsked: !!t.rating_asked,
@@ -2537,7 +2565,7 @@ async function loadTickets(db, uid, stampSide, auth = null) {
 
 async function loadLevelRequests(db, uid) {
   const rows = uid
-    ? await db.prepare("SELECT * FROM level_upgrade_requests WHERE user_id = ? ORDER BY created_at DESC").bind(uid).all()
+    ? await db.prepare("SELECT * FROM level_upgrade_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 20").bind(uid).all()
     : await db.prepare("SELECT * FROM level_upgrade_requests ORDER BY created_at DESC LIMIT 100").all();
   return rows.results.map(mapLevelRequestRow);
 }
@@ -5498,12 +5526,20 @@ async function handleLookup(request, env, auth) {
   if (rl) return json(request, { error: "Too many lookups — please wait a moment and try again." }, 429);
   const q = (new URL(request.url).searchParams.get("q") || "").trim().toLowerCase();
   if (!q || q.length > 80) return json(request, { ok: true, user: null });
+  // Phone exact-match too (digits only, last-10 compare so +880/0 prefixes
+  // both work) — normal users no longer download the directory roster, so
+  // Send-money phone search resolves here instead. Exact match only, and
+  // the response never includes the phone/email.
+  const digits = q.replace(/\D/g, "");
+  const phoneKey = digits.length >= 10 ? digits.slice(-10) : "";
   const row = await db.prepare(
     `SELECT u.id, u.username, u.level, u.status, u.nova_address, p.full_name, p.avatar_url,
        (SELECT status FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_status
      FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id
-     WHERE lower(u.username) = ? OR lower(u.email) = ? OR lower(u.nova_address) = ? LIMIT 1`
-  ).bind(q, q, q).first();
+     WHERE lower(u.username) = ? OR lower(u.email) = ? OR lower(u.nova_address) = ?
+        OR (? != '' AND substr(replace(replace(replace(replace(coalesce(u.phone,''),' ',''),'-',''),'+',''),'(',''), -10) = ?)
+     LIMIT 1`
+  ).bind(q, q, q, phoneKey, phoneKey).first();
   if (!row || row.id === auth.uid) return json(request, { ok: true, user: null });
   return json(request, { ok: true, user: {
     id: row.id, username: row.username, name: row.full_name || "",

@@ -1,9 +1,73 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { Bell, CreditCard, Home, LogOut, MonitorSmartphone, Moon, Newspaper, ShieldCheck, Sun, User as UserIcon, ArrowLeftRight } from 'lucide-react'
 import LogoMark from './LogoMark'
 import { useApp } from '../lib/store'
 import { useConfirm } from './ui'
+import { AppSkeleton } from './LogoLoader'
+
+// ---- Route chunk loaders + prefetch -------------------------------------
+// Single source for the lazy page imports: App.tsx builds its lazy()
+// components from these, and prefetching warms the exact same chunks.
+// Dynamic imports only — nothing here pulls a page into the main bundle.
+export const routeLoaders = {
+  home: () => import('../pages/Home'),
+  services: () => import('../pages/Services'),
+  transactionsNews: () => import('../pages/TransactionsNews'),
+  profile: () => import('../pages/Profile'),
+  extras: () => import('../pages/Extras'),
+  legal: () => import('../pages/Legal'),
+  lockScreen: () => import('../pages/LockScreen'),
+  adminShell: () => import('./AdminShell'),
+  admin: () => import('../pages/Admin'),
+  market: () => import('../pages/Market'),
+}
+export type RouteChunk = keyof typeof routeLoaders
+
+const PATH_CHUNKS: Record<string, RouteChunk> = {
+  '/': 'home',
+  '/transactions': 'transactionsNews', '/news': 'transactionsNews', '/notifications': 'transactionsNews',
+  '/cards': 'extras', '/earn': 'extras', '/staking': 'extras', '/swap': 'extras', '/payment': 'extras',
+  '/profile': 'profile',
+  '/add': 'services', '/cashout': 'services', '/send': 'services', '/receive': 'services',
+  '/admin': 'admin',
+  '/terms': 'legal', '/privacy': 'legal',
+  '/crypto': 'market',
+}
+
+/** Respect data-saver / very slow links: prefetch is a luxury, never a tax. */
+export function canPrefetch(): boolean {
+  try {
+    const c = (navigator as any).connection
+    if (!c) return true
+    if (c.saveData) return false
+    if (typeof c.effectiveType === 'string' && c.effectiveType.includes('2g')) return false
+    return true
+  } catch { return true }
+}
+
+const prefetched = new Set<RouteChunk>()
+export function prefetchChunk(name: RouteChunk): void {
+  if (prefetched.has(name) || !canPrefetch()) return
+  prefetched.add(name)
+  // A failed prefetch is silent and retryable: the real navigation (or a
+  // later hover) loads it through lazy() with its own retry.
+  routeLoaders[name]().catch(() => { prefetched.delete(name) })
+}
+export function prefetchRoute(path: string): void {
+  const name = PATH_CHUNKS[path]
+  if (name) prefetchChunk(name)
+}
+/** Run `fn` when the browser is idle (after first paint); returns a cancel. */
+export function onIdle(fn: () => void): () => void {
+  const ric = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined
+  if (ric) {
+    const id = ric(fn, { timeout: 3000 })
+    return () => (window as any).cancelIdleCallback?.(id)
+  }
+  const id = window.setTimeout(fn, 1200)
+  return () => window.clearTimeout(id)
+}
 
 const NAV = [
   { to: '/', key: 'nav_home', icon: Home, end: true },
@@ -53,12 +117,12 @@ export default function Layout() {
         <Logo />
         <nav className="mt-8 space-y-1.5 flex-1">
           {NAV.map(n => (
-            <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition ${isActive ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+            <NavLink key={n.to} to={n.to} end={n.end} onMouseEnter={() => prefetchRoute(n.to)} onTouchStart={() => prefetchRoute(n.to)} className={({ isActive }) => `flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition ${isActive ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
               <n.icon size={19} /> {t(n.key)}
             </NavLink>
           ))}
           {user?.role === 'admin' && (
-            <NavLink to="/admin" className="flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10">
+            <NavLink to="/admin" onMouseEnter={() => { prefetchChunk('admin'); prefetchChunk('adminShell') }} onTouchStart={() => { prefetchChunk('admin'); prefetchChunk('adminShell') }} className="flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10">
               <ShieldCheck size={19} /> {t('admin_panel')}
             </NavLink>
           )}
@@ -78,7 +142,7 @@ export default function Layout() {
             <div className="hidden lg:block text-sm text-slate-500">{t('welcome_back')}, <span className="font-bold text-slate-800 dark:text-slate-100">{user?.name.split(' ')[0]}</span></div>
             <div className="flex items-center gap-2">
               <button onClick={toggleTheme} title={themeLabel} className="lg:hidden p-2.5 rounded-full bg-slate-100 dark:bg-slate-800">{themeIcon}</button>
-              <button onClick={() => navigate('/notifications')} className="relative p-2.5 rounded-full bg-slate-100 dark:bg-slate-800">
+              <button onClick={() => navigate('/notifications')} onMouseEnter={() => prefetchRoute('/notifications')} onTouchStart={() => prefetchRoute('/notifications')} className="relative p-2.5 rounded-full bg-slate-100 dark:bg-slate-800">
                 <Bell size={18} />
                 {unread > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-5 h-5 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">{unread}</span>}
               </button>
@@ -100,7 +164,9 @@ export default function Layout() {
           {db.settings.maintenance && user?.role !== 'admin' && (
             <div className="mb-4 rounded-2xl bg-amber-100 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 px-4 py-3 text-sm font-semibold">⚠️ {t('maintenance_on')}</div>
           )}
-          <Outlet />
+          <Suspense fallback={<AppSkeleton chrome={false} />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
 
@@ -110,7 +176,7 @@ export default function Layout() {
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]">
         <div className="flex">
           {NAV.map(n => (
-            <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `flex-1 min-w-0 flex flex-col items-center gap-0.5 px-1 py-2.5 text-[10px] font-semibold ${isActive ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400'}`}>
+            <NavLink key={n.to} to={n.to} end={n.end} onMouseEnter={() => prefetchRoute(n.to)} onTouchStart={() => prefetchRoute(n.to)} className={({ isActive }) => `flex-1 min-w-0 flex flex-col items-center gap-0.5 px-1 py-2.5 text-[10px] font-semibold ${isActive ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400'}`}>
               <n.icon size={22} /> <span className="max-w-full truncate">{t(n.key)}</span>
             </NavLink>
           ))}

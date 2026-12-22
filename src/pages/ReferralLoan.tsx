@@ -434,7 +434,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <div>
                     <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 uppercase tracking-wide">{idType} photo</span>
                     <label className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 px-4 py-3 cursor-pointer">
-                      {idPhoto ? <img src={idPhoto} alt="ID document" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">🪪</span>}
+                      {idPhoto ? <img loading="lazy" decoding="async" src={idPhoto} alt="ID document" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">🪪</span>}
                       <span className="text-sm font-bold text-violet-600">{idPhoto ? 'ID photo added — tap to change' : 'Tap to upload your ' + idType + ' photo'}</span>
                       <input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setIdPhoto(await fileToScaledDataUrl(f)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
@@ -442,7 +442,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <div>
                     <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5 uppercase tracking-wide">Your photo</span>
                     <label className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 px-4 py-3 cursor-pointer">
-                      {photo ? <img src={photo} alt="Applicant" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">📷</span>}
+                      {photo ? <img loading="lazy" decoding="async" src={photo} alt="Applicant" className="w-12 h-12 rounded-xl object-cover" /> : <span className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xl">📷</span>}
                       <span className="text-sm font-bold text-violet-600">{photo ? 'Photo added — tap to change' : 'Tap to upload your photo'}</span>
                       <input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setPhoto(await fileToScaledDataUrl(f)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} />
                     </label>
@@ -459,7 +459,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                   <p className="font-extrabold text-sm">🤖 Document check</p>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">These checks run on your device from the details you entered and flag anything that looks off — correct any field right here and they update as you type. An admin reviews your documents before any decision; loans are never auto-approved.</p>
                 </div>
-                {idPhoto && <img src={idPhoto} alt="ID document" className="w-full max-h-44 object-cover rounded-2xl border border-slate-200 dark:border-slate-700" />}
+                {idPhoto && <img loading="lazy" decoding="async" src={idPhoto} alt="ID document" className="w-full max-h-44 object-cover rounded-2xl border border-slate-200 dark:border-slate-700" />}
                 <div className="space-y-2.5">
                   <CheckLine ok={nameMatch} warn={!nameMatch}>Name on document: <b>{appName || '—'}</b>{nameMatch ? ' — matches your account name' : ' — differs from your account name (' + user.name + '); an admin will double-check it'}</CheckLine>
                   <CheckLine ok={nidFormatOk}>{idType} number format: {nidFormatOk ? 'looks valid (' + nidDigits.length + ' digits)' : idType === 'National ID' ? 'NID numbers are 10, 13 or 17 digits — yours has ' + nidDigits.length : 'looks too short — check the number'}</CheckLine>

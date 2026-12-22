@@ -6,8 +6,7 @@ import { translate } from './i18n'
 import { detectCurrency } from './currencies'
 import { fmtUsdtBdt, usdtDecimals } from './utils'
 import { hashSecret, nowISO, rid, uid } from './utils'
-import { createUserWithEmailAndPassword, EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut as fbSignOut, updatePassword as fbUpdatePassword } from 'firebase/auth'
-import { firebaseAuth } from './firebase'
+import { loadFirebase, peekFirebase } from './firebase'
 import { apiBootstrap, apiMe, apiGet, apiPost, authToken, errCode, publicPost, ME_UNREACHABLE, NETWORK_ERROR_MESSAGE, newIdempotencyKey } from './api'
 import LogoLoader from '../components/LogoLoader'
 
@@ -22,6 +21,10 @@ const IDLE_MS = 5 * 60 * 1000
 // so these guards live at module level where they actually persist.
 const pmUploadTried = new Set<string>()
 let adClaimBusy = false
+
+// Firebase is lazy-loaded (see lib/firebase.ts): sign-out loads it first if
+// needed, so a persisted Firebase session is always actually ended.
+const fbSignOutLazy = () => { void loadFirebase().then(fb => fb.signOut(fb.auth)).catch(() => {}) }
 
 // Persist the local DB without ever throwing: on quota overflow, save a
 // trimmed copy (base64 photos/receipts stripped, long histories cut) —
@@ -242,6 +245,15 @@ interface Ctx {
       pending queue, all in parallel), bypassing the poll cadence — e.g.
       when the Admin panel opens. */
   refreshServer: () => void
+  /** True once the first /v1/state slice has been applied for the current
+   * session (reset on every login/register/sign-out identity change).
+   * Home uses it to show a skeleton instead of stale/empty balances. */
+  hydrated: boolean
+  /** Fetch the user directory once on demand (non-admins no longer pull it
+   * on login/heavy pulls — Send resolves recipients via /v1/lookup; call
+   * this only if instant local recipient matching is wanted). No-op after
+   * the first successful fetch for the current session. */
+  ensureDirectory: () => Promise<void>
   /** RBAC: change an admin's scope, or promote/demote a user (owner only, server-enforced). */
   setAdminScope: (userId: string, scope: string) => void
   setAdminRole: (userId: string, role: 'admin' | 'user') => void
@@ -262,7 +274,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // background sync started for a previous session can never apply its
   // state (or kick the user to setup) after a different session took over.
   const sessionGenRef = useRef(0)
-  const bumpSessionGen = () => ++sessionGenRef.current
+  const [hydrated, setHydrated] = useState(false)
+  const directoryOnceRef = useRef<{ uid: string; p: Promise<void> } | null>(null)
+  const bumpSessionGen = () => {
+    // Every identity change (login/register/sign-out/bootstrap detour)
+    // starts un-hydrated and may fetch the directory afresh — a sign-out
+    // wipes the local DB, so a cached directory promise must not survive it.
+    setHydrated(false)
+    directoryOnceRef.current = null
+    return ++sessionGenRef.current
+  }
   // Polling discipline: one pull at a time (in-flight guard), every pull
   // carries a sequence number and a response that is no longer the newest
   // pull is discarded instead of applied, and the heavy slices
@@ -998,7 +1019,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // stay on the 60s cadence, and send-money recipient lookup has its
       // own endpoint, so non-admins lose nothing between refreshes.
       if (heavy) {
-        jobs.push(pullDirectory())
+        // Directory is admin-only on automatic pulls: regular users resolve
+        // Send recipients via /v1/lookup (exact match), so pulling the
+        // whole roster on every login/heavy pull was pure waste — and a
+        // privacy surface. ensureDirectory() fetches it on demand.
+        if (u.role === 'admin') jobs.push(pullDirectory())
         if (localScopedAdmin) jobs.push(pullScoped())
         else if (localFinanceAdmin) jobs.push(pullOverview())
       }
@@ -1017,7 +1042,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // never kick a different/newer session out. (From the state
         // response only; the generation bump also makes every slice
         // already in flight above discard itself via canApply.)
-        if (errCode(e) === 'profile_not_bootstrapped' && firebaseAuth.currentUser
+        if (errCode(e) === 'profile_not_bootstrapped' && peekFirebase()?.auth.currentUser
           && isLatest() && gen === sessionGenRef.current && userIdRef.current === u.id) {
           bumpSessionGen()
           setPendingBootstrap({ email: u.email, username: u.username, name: u.name, phone: u.phone, needsPin: !u.pinHash, reason: 'profile_not_bootstrapped', pinHash: u.pinHash || undefined, fbUid: u.fbUid, localId: u.id })
@@ -1029,7 +1054,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         if (canApply()) {
-          if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
+          if (st?.state) { mutate(d => applyStateInto(d, u.id, st.state)); setHydrated(true) }
           if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
           // Fallback: the local record didn't know the admin role/scope
           // (fresh login, just promoted, scope changed server-side) —
@@ -1041,9 +1066,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const stateFinanceAdmin = role === 'admin' && !stateScopedAdmin
           if (stateFinanceAdmin && !localFinanceAdmin) {
             jobs.push(pullPending())
-            if (heavy) jobs.push(pullOverview())
+            if (heavy) { jobs.push(pullOverview()); jobs.push(pullDirectory()) }
           } else if (stateScopedAdmin && !localScopedAdmin && heavy) {
-            jobs.push(pullScoped())
+            jobs.push(pullScoped()); jobs.push(pullDirectory())
           }
         }
       } catch { /* offline: keep local state */ }
@@ -1059,6 +1084,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshServer: Ctx['refreshServer'] = () => {
     const u = dbRef.current.users.find(x => x.id === userIdRef.current)
     if (u && !u.stub) void hydrateServer(u, { heavy: true, force: true })
+  }
+  const ensureDirectory: Ctx['ensureDirectory'] = () => {
+    const u = dbRef.current.users.find(x => x.id === userIdRef.current)
+    if (!u || u.stub) return Promise.resolve()
+    if (directoryOnceRef.current?.uid === u.id) return directoryOnceRef.current.p
+    const gen = sessionGenRef.current
+    const p = (async () => {
+      const dir = await apiGet('/v1/directory').catch(() => null)
+      if (dir?.users && gen === sessionGenRef.current && userIdRef.current === u.id) {
+        mutate(d => mergeDirectoryInto(d, dir.users))
+      } else if (!dir?.users && directoryOnceRef.current?.uid === u.id) {
+        directoryOnceRef.current = null // failed: a later call may retry
+      }
+    })()
+    directoryOnceRef.current = { uid: u.id, p }
+    return p
   }
   const notifySelf = (title: string, body: string, kind: any, link?: string) => {
     if (user) mutate(d => notify(d, user.id, title, body, kind, link))
@@ -1086,8 +1127,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onVis = () => { if (document.visibilityState === 'visible') pull() }
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('focus', pull)
-    const unsub = onAuthStateChanged(firebaseAuth, fb => { if (fb) pull() })
-    return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('focus', pull); unsub() }
+    // Firebase loads lazily: subscribe once it arrives, and never subscribe
+    // at all if this effect was already cleaned up (logout / lock change).
+    let cancelled = false
+    let unsub: (() => void) | undefined
+    void loadFirebase()
+      .then(fb => { if (!cancelled) unsub = fb.onAuthStateChanged(fb.auth, fbUser => { if (fbUser) pull() }) })
+      .catch(() => {})
+    return () => { cancelled = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('focus', pull); unsub?.() }
   }, [userId, locked])
   // ---- Stake maturity: notify ONCE when a fixed-term stake reaches its term ----
   useEffect(() => {
@@ -1162,13 +1209,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // rebuild the local profile from /v1/me and hydrate money from D1.
       if (!idOrEmail.includes('@')) return 'No account found for that email / username.'
       try {
-        const cred = await signInWithEmailAndPassword(firebaseAuth, idOrEmail, password)
+        const fb = await loadFirebase()
+        const cred = await fb.signInWithEmailAndPassword(fb.auth, idOrEmail, password)
         const token = await cred.user.getIdToken()
         const me = await apiMe(token)
         if (me === ME_UNREACHABLE) {
           // Server unreachable is NOT "no profile": never route to the
           // setup-completion flow (or into the app) on a network failure.
-          await fbSignOut(firebaseAuth).catch(() => {})
+          await fb.signOut(fb.auth).catch(() => {})
           return NETWORK_ERROR_MESSAGE
         }
         if (!stillCurrent(gen)) return 'Sign-in was interrupted. Please log in again.'
@@ -1179,7 +1227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setPendingBootstrap({ email: idOrEmail, username: '', name: '', phone: '', needsPin: true, reason: 'profile_not_bootstrapped', fbUid: cred.user.uid })
           return 'bootstrap_incomplete'
         }
-        if (me.user.status === 'suspended') { await fbSignOut(firebaseAuth).catch(() => {}); return 'This account is suspended. Contact support.' }
+        if (me.user.status === 'suspended') { await fb.signOut(fb.auth).catch(() => {}); return 'This account is suspended. Contact support.' }
         const nu: User = {
           id: uid('USR'), fbUid: cred.user.uid, name: me.user.fullName || me.user.username, username: me.user.username,
           email: me.user.email, phone: me.user.phone || '', passwordHash: '', pinHash: '', novaAddress: me.user.novaAddress || '',
@@ -1204,6 +1252,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (code === 'auth/invalid-credential' || code === 'auth/user-not-found' || code === 'auth/wrong-password') return 'Invalid email or password.'
         if (code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
         if (code === 'auth/too-many-requests') return 'Too many failed attempts. Please wait a few minutes and try again.'
+        if (!code) return NETWORK_ERROR_MESSAGE // e.g. the Firebase chunk itself failed to download
         return 'No account found for that email / username.'
       }
     }
@@ -1218,7 +1267,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let idToken: string | null = null
     let fbUid: string | null = null
     try {
-      const cred = await signInWithEmailAndPassword(firebaseAuth, u.email, password)
+      const fb = await loadFirebase()
+      const cred = await fb.signInWithEmailAndPassword(fb.auth, u.email, password)
       fbUid = cred.user.uid
       idToken = await cred.user.getIdToken()
     } catch (e: any) {
@@ -1228,7 +1278,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // First sign-in of a pre-Firebase account: migrate it into
         // Firebase (this createUser success IS the Firebase success).
         try {
-          const cred = await createUserWithEmailAndPassword(firebaseAuth, u.email, password)
+          const fb = await loadFirebase()
+          const cred = await fb.createUserWithEmailAndPassword(fb.auth, u.email, password)
           fbUid = cred.user.uid
           idToken = await cred.user.getIdToken()
         } catch (e2: any) {
@@ -1374,7 +1425,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const cancelBootstrap: Ctx['cancelBootstrap'] = () => {
     bumpSessionGen()
     setPendingBootstrap(null)
-    void fbSignOut(firebaseAuth).catch(() => {})
+    fbSignOutLazy()
   }
   // ---- Device quick login: PIN + fingerprint (WebAuthn), stored ONLY on this device ----
   const pinKey = (id: string) => 'nova.loginpin.' + id
@@ -1479,8 +1530,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const gen = sessionGenRef.current
     // No local password hash is kept anymore: unlocking re-authenticates
     // against Firebase with the signed-in user's email.
+    const fb = await loadFirebase().catch(() => null)
+    if (!fb) return NETWORK_ERROR_MESSAGE
     try {
-      const cred = await signInWithEmailAndPassword(firebaseAuth, user.email, password)
+      const cred = await fb.signInWithEmailAndPassword(fb.auth, user.email, password)
       if (user.fbUid && cred.user.uid !== user.fbUid) return recordFail(uidAtStart, 'Wrong password. Please try again.')
     } catch (e: any) {
       const code = e?.code || ''
@@ -1539,7 +1592,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     persistPendingRef.current = null
     const fresh = seedDB(); dbRef.current = fresh; setDb(fresh)
     setUserId(null); setAdminErrors([])
-    void fbSignOut(firebaseAuth).catch(() => {})
+    fbSignOutLazy()
   }
   // Password reset is server-only. There is NO local/demo OTP: codes are
   // generated and emailed by the Worker, only the newest code is valid,
@@ -1760,7 +1813,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let bootErr = ''
     let bootErrCode = ''
     try {
-      const cred = await createUserWithEmailAndPassword(firebaseAuth, p.email, p.password)
+      const fb = await loadFirebase()
+      const cred = await fb.createUserWithEmailAndPassword(fb.auth, p.email, p.password)
       newFbUid = cred.user.uid
       const token = await cred.user.getIdToken()
       // Bootstrap creates the wallet/profile on the server — it must
@@ -2325,20 +2379,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user) return 'Not signed in'
     const lk = lockError(user.id); if (lk) return lk
     if (newPw.length < 6) return 'Password must be at least 6 characters.'
-    const fbUser = firebaseAuth.currentUser
+    const fb = await loadFirebase().catch(() => null)
+    if (!fb) return NETWORK_ERROR_MESSAGE
+    await fb.auth.authStateReady().catch(() => {})
+    const fbUser = fb.auth.currentUser
     if (fbUser) {
       // Firebase is the real password store: reauthenticate with the
       // current password (also cures requires-recent-login), and only
       // then update — a rejection is an honest error and the local copy
       // is never diverged by a local-only "success".
       try {
-        await reauthenticateWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email || user.email, oldPw))
+        await fb.reauthenticateWithCredential(fbUser, fb.EmailAuthProvider.credential(fbUser.email || user.email, oldPw))
       } catch (e: any) {
         if (e?.code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
         if (e?.code === 'auth/too-many-requests') return 'Too many failed attempts. Please wait a few minutes and try again.'
         return recordFail(user.id, 'Current password is incorrect.')
       }
-      try { await fbUpdatePassword(fbUser, newPw) }
+      try { await fb.updatePassword(fbUser, newPw) }
       catch (e: any) {
         if (e?.code === 'auth/weak-password') return 'Password must be at least 6 characters.'
         if (e?.code === 'auth/network-request-failed') return 'Could not reach the authentication server. Check your connection and try again.'
@@ -2612,7 +2669,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
     applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, markTicketRead, toggleWatch, markAllRead, markRead,
-    publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer,
+    publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer, hydrated, ensureDirectory,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,
     locked, appInstalled, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, unlockWithPin, unlockWithFingerprint, unlockWithPassword, lockNow, signOut, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, verifyResetPin, requestRegOtp, confirmRegOtp, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, lang, setLanguage, t, currency, currencyIsAuto, detectedCurrency: detected.code, setCurrency, fmtMoney, fmtAmount, toBDT, fromBDT,
   }

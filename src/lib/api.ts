@@ -4,7 +4,7 @@
 // user from it. Money calls throw an Error with a human-readable message
 // (raw server codes are mapped below; the code stays on `error.code` for
 // the few places that branch on it, e.g. account_not_on_server).
-import { firebaseAuth } from './firebase'
+import { loadFirebase, peekFirebase } from './firebase'
 
 export const API_BASE = 'https://novawallet-api.solution-home-bd.workers.dev'
 
@@ -34,7 +34,12 @@ export const floorFee = (feeBdt: number): number => (feeBdt > 0 ? Math.max(1, fe
 
 export async function authToken(): Promise<string | null> {
   try {
-    return (await firebaseAuth.currentUser?.getIdToken()) ?? null
+    // Firebase is lazy-loaded; an authed call is a valid reason to load it.
+    // authStateReady() waits for a persisted session to be restored, so a
+    // cold-start pull never races currentUser still being null.
+    const fb = peekFirebase() ?? (await loadFirebase())
+    await fb.auth.authStateReady()
+    return (await fb.auth.currentUser?.getIdToken()) ?? null
   } catch {
     return null
   }

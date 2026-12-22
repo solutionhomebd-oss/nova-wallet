@@ -1,16 +1,13 @@
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { useEffect, useRef } from 'react'
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 'react'
-const Market = lazy(() => import('./pages/Market'))
-const Admin = lazy(() => import('./pages/Admin'))
 import { AppProvider, useApp } from './lib/store'
 import InstallBanner from './components/InstallBanner'
-import Layout from './components/Layout'
-import AdminShell from './components/AdminShell'
-import { PageLoader } from './components/LogoLoader'
+import Layout, { canPrefetch, onIdle, prefetchChunk, routeLoaders } from './components/Layout'
+import { AppSkeleton, PageLoader } from './components/LogoLoader'
 import { Toasts } from './components/ui'
+import { prefetchFirebase } from './lib/firebase'
 import Auth from './pages/Auth'
-import LockScreen from './pages/LockScreen'
 // Page-level code splitting: each page module loads on first visit, so the
 // first paint only carries the landing/auth shell (Admin and Market were
 // already split). Named exports are adapted to lazy() default components.
@@ -22,36 +19,41 @@ const lazyNamed = <T extends Record<string, any>>(load: () => Promise<T>, name: 
     .catch(() => new Promise<{ default: ComponentType<any> }>((resolve, reject) => {
       setTimeout(() => load().then(m => resolve({ default: m[name] as ComponentType<any> })).catch(reject), 1200)
     })))
-const Home = lazyNamed(() => import('./pages/Home'), 'default')
-const AddMoney = lazyNamed(() => import('./pages/Services'), 'AddMoney')
-const CashOut = lazyNamed(() => import('./pages/Services'), 'CashOut')
-const ReceiveMoney = lazyNamed(() => import('./pages/Services'), 'ReceiveMoney')
-const SendMoney = lazyNamed(() => import('./pages/Services'), 'SendMoney')
+const Home = lazyNamed(routeLoaders.home, 'default')
+const AddMoney = lazyNamed(routeLoaders.services, 'AddMoney')
+const CashOut = lazyNamed(routeLoaders.services, 'CashOut')
+const ReceiveMoney = lazyNamed(routeLoaders.services, 'ReceiveMoney')
+const SendMoney = lazyNamed(routeLoaders.services, 'SendMoney')
 const LoanPage = lazyNamed(() => import('./pages/ReferralLoan'), 'LoanPage')
 const Referral = lazyNamed(() => import('./pages/ReferralLoan'), 'Referral')
 const LevelPage = lazyNamed(() => import('./pages/ReferralLoan'), 'LevelPage')
-const DirectWithdraw = lazyNamed(() => import('./pages/Extras'), 'DirectWithdraw')
-const CardsPage = lazyNamed(() => import('./pages/Extras'), 'CardsPage')
+const DirectWithdraw = lazyNamed(routeLoaders.extras, 'DirectWithdraw')
+const CardsPage = lazyNamed(routeLoaders.extras, 'CardsPage')
 const SupportListPage = lazyNamed(() => import('./pages/SupportPages'), 'SupportListPage')
 const SupportChatPage = lazyNamed(() => import('./pages/SupportPages'), 'SupportChatPage')
 const AdminSupportChatPage = lazyNamed(() => import('./pages/SupportPages'), 'AdminSupportChatPage')
-const AdminUserPage = lazyNamed(() => import('./pages/Admin'), 'AdminUserPage')
-const EarnPage = lazyNamed(() => import('./pages/Extras'), 'EarnPage')
-const StakingPage = lazyNamed(() => import('./pages/Extras'), 'StakingPage')
-const InstallPage = lazyNamed(() => import('./pages/Extras'), 'InstallPage')
-const SwapPage = lazyNamed(() => import('./pages/Extras'), 'SwapPage')
+const AdminUserPage = lazyNamed(routeLoaders.admin, 'AdminUserPage')
+const EarnPage = lazyNamed(routeLoaders.extras, 'EarnPage')
+const StakingPage = lazyNamed(routeLoaders.extras, 'StakingPage')
+const InstallPage = lazyNamed(routeLoaders.extras, 'InstallPage')
+const SwapPage = lazyNamed(routeLoaders.extras, 'SwapPage')
 const AdsPage = lazyNamed(() => import('./pages/EarnPages'), 'AdsPage')
 const CheckinPage = lazyNamed(() => import('./pages/EarnPages'), 'CheckinPage')
 const SpinPage = lazyNamed(() => import('./pages/EarnPages'), 'SpinPage')
 const TasksPage = lazyNamed(() => import('./pages/EarnPages'), 'TasksPage')
 const QuizPage = lazyNamed(() => import('./pages/EarnPages'), 'QuizPage')
 const ScratchPage = lazyNamed(() => import('./pages/EarnPages'), 'ScratchPage')
-const NewsDetail = lazyNamed(() => import('./pages/TransactionsNews'), 'NewsDetail')
-const NewsList = lazyNamed(() => import('./pages/TransactionsNews'), 'NewsList')
-const Notifications = lazyNamed(() => import('./pages/TransactionsNews'), 'Notifications')
-const Transactions = lazyNamed(() => import('./pages/TransactionsNews'), 'Transactions')
-const Profile = lazyNamed(() => import('./pages/Profile'), 'default')
-import { PrivacyPage, TermsPage } from './pages/Legal'
+const NewsDetail = lazyNamed(routeLoaders.transactionsNews, 'NewsDetail')
+const NewsList = lazyNamed(routeLoaders.transactionsNews, 'NewsList')
+const Notifications = lazyNamed(routeLoaders.transactionsNews, 'Notifications')
+const Transactions = lazyNamed(routeLoaders.transactionsNews, 'Transactions')
+const Profile = lazyNamed(routeLoaders.profile, 'default')
+const Market = lazy(routeLoaders.market)
+const Admin = lazy(routeLoaders.admin)
+const AdminShell = lazy(routeLoaders.adminShell)
+const LockScreen = lazy(routeLoaders.lockScreen)
+const TermsPage = lazyNamed(routeLoaders.legal, 'TermsPage')
+const PrivacyPage = lazyNamed(routeLoaders.legal, 'PrivacyPage')
 
 /** When the device is locked, cover the whole app with the unlock screen. After a
     successful UNLOCK the app always opens on Home — never back on the page that
@@ -72,7 +74,7 @@ function LockGate() {
       }
     }
   }, [locked, user, navigate, pathname])
-  return locked && user ? <LockScreen /> : null
+  return locked && user ? <Suspense fallback={<AppSkeleton />}><LockScreen /></Suspense> : null
 }
 
 /** OS-level notifications: ask permission once the user is signed in, and mirror
@@ -146,6 +148,27 @@ function ScrollManager() {
   }, [key, navType])
   return null
 }
+/** Idle warm-up after first paint: Firebase (so login submit never waits on
+ * its chunk) plus the chunks the next tap most likely needs — Home on the
+ * landing page; Home/Services/TransactionsNews/Profile once signed in.
+ * Skipped entirely on data-saver / 2g connections. */
+function IdlePrefetch() {
+  const { user } = useApp()
+  const userId = user?.id ?? null
+  const isAdmin = user?.role === 'admin'
+  useEffect(() => onIdle(() => { if (canPrefetch()) prefetchFirebase() }), [])
+  useEffect(() => onIdle(() => {
+    prefetchChunk('home')
+    if (userId) {
+      prefetchChunk('services')
+      prefetchChunk('transactionsNews')
+      prefetchChunk('profile')
+      prefetchChunk('lockScreen')
+      if (isAdmin) { prefetchChunk('admin'); prefetchChunk('adminShell') }
+    }
+  }), [userId, isAdmin])
+  return null
+}
 function Guard({ children, admin = false }: { children: React.ReactNode; admin?: boolean }) {
   const { user } = useApp(); const loc = useLocation()
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />
@@ -175,6 +198,7 @@ export default function App() {
         <LockGate />
         <SystemNotifier />
         <InstallBanner />
+        <IdlePrefetch />
         <Suspense fallback={<PageLoader label="Loading…" />}>
         <Routes>
           <Route path="/home" element={<Navigate to="/" replace />} />
@@ -213,7 +237,7 @@ export default function App() {
             <Route path="/loan/close" element={<LoanPage view="close" />} />
             <Route path="/loan/noc" element={<LoanPage view="noc" />} />
             <Route path="/loan/history" element={<LoanPage view="history" />} />
-            <Route path="/crypto" element={<Suspense fallback={<PageLoader label="Loading market…" />}><Market /></Suspense>} />
+            <Route path="/crypto" element={<Suspense fallback={<AppSkeleton chrome={false} />}><Market /></Suspense>} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/cards" element={<CardsPage />} />
             <Route path="/news" element={<NewsList />} />
@@ -226,7 +250,7 @@ export default function App() {
           {/* Standalone admin pages wear the admin panel's own chrome (AdminShell),
               never the customer Layout — the admin chat showed the customer's
               bottom nav until 2026-11-23. */}
-          <Route element={<Guard admin><AdminShell /></Guard>}>
+          <Route element={<Guard admin><Suspense fallback={<PageLoader label="Loading admin…" />}><AdminShell /></Suspense></Guard>}>
             <Route path="/admin/support/:ticketId" element={<AdminSupportChatPage />} />
             <Route path="/admin/users/:userId" element={<Suspense fallback={<PageLoader label="Loading user…" />}><AdminUserPage /></Suspense>} />
           </Route>

@@ -346,7 +346,7 @@ export function AddMoney() {
                 } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image', body: 'Please try a different screenshot.' }) }
               }} />
               <Btn variant="outline" onClick={() => fileRef.current?.click()}><Upload size={16} /> {receiptName || 'Upload receipt screenshot'}</Btn>
-              {receipt && <img src={receipt} alt="Payment receipt preview" className="mt-2.5 h-28 w-auto max-w-full rounded-2xl border border-slate-200 dark:border-slate-700 object-cover" />}
+              {receipt && <img loading="lazy" decoding="async" src={receipt} alt="Payment receipt preview" className="mt-2.5 h-28 w-auto max-w-full rounded-2xl border border-slate-200 dark:border-slate-700 object-cover" />}
             </div>
             <label className="flex items-start gap-3 rounded-2xl border-2 border-slate-200/70 dark:border-slate-700/60 p-4 cursor-pointer">
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} className="mt-0.5 accent-violet-600" />

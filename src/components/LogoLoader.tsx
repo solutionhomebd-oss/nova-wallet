@@ -43,3 +43,54 @@ export function PageLoader({ label, compact = false }: { label?: string; compact
     </div>
   )
 }
+
+/** Shimmer skeleton for lazy app routes: header bar + balance card +
+ * action row + content cards + bottom nav, matching Layout's shape so the
+ * page doesn't jump when the chunk lands. Inside Layout (header/nav
+ * already on screen) pass chrome={false} for content blocks only. */
+export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
+  const content = (
+    <div className={chrome ? "max-w-3xl mx-auto px-4 pt-5 pb-28 lg:pb-10 w-full" : "w-full"} aria-busy="true" aria-label="Loading">
+      <div className="skeleton h-40 rounded-3xl" />
+      <div className="mt-5 grid grid-cols-4 gap-3">
+        {[0, 1, 2, 3].map(i => (
+          <div key={i} className="flex flex-col items-center gap-2">
+            <div className="skeleton h-14 w-14 rounded-2xl" />
+            <div className="skeleton h-3 w-12 rounded-full" />
+          </div>
+        ))}
+      </div>
+      <div className="skeleton mt-6 h-24 rounded-3xl" />
+      <div className="skeleton mt-4 h-24 rounded-3xl" />
+      <div className="skeleton mt-4 h-16 rounded-3xl" />
+    </div>
+  )
+  if (!chrome) return content
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+      <header className="sticky top-0 z-30 backdrop-blur-xl bg-white/80 dark:bg-slate-950/80 border-b border-slate-200/60 dark:border-slate-800/60">
+        <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="skeleton h-8 w-8 rounded-xl" />
+            <div className="skeleton h-4 w-28 rounded-full" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="skeleton h-10 w-10 rounded-full" />
+            <div className="skeleton h-10 w-10 rounded-full" />
+          </div>
+        </div>
+      </header>
+      {content}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 dark:bg-slate-900/92 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]" aria-hidden="true">
+        <div className="flex px-2">
+          {[0, 1, 2, 3, 4].map(i => (
+            <div key={i} className="flex-1 flex flex-col items-center gap-1.5 py-2.5">
+              <div className="skeleton h-6 w-6 rounded-lg" />
+              <div className="skeleton h-2.5 w-10 rounded-full" />
+            </div>
+          ))}
+        </div>
+      </nav>
+    </div>
+  )
+}

@@ -489,7 +489,7 @@ export default function Profile() {
             <ModalDesc>{t('kyc_pending_note')}</ModalDesc>
             <ModalRow><span className="text-sm font-semibold">{t('status')}</span><span className="float-right"><Badge tone="amber">Pending</Badge></span>
               {user.kycDocNumber && <p className="text-xs text-slate-500 mt-1.5">{user.kycDocType === 'passport' ? t('kyc_passport') : user.kycDocType === 'driving' ? t('kyc_driving') : t('kyc_nid')} · {user.kycDocNumber}{user.kycSubmittedAt ? ' · ' + fmtDateTime(user.kycSubmittedAt) : ''}</p>}
-              {(user.kycDocPhoto || user.kycFacePhoto) && <span className="flex gap-2 mt-2">{user.kycDocPhoto && <img src={user.kycDocPhoto} alt="document" className="h-16 w-24 object-cover rounded-xl" />}{user.kycFacePhoto && <img src={user.kycFacePhoto} alt="face" className="h-16 w-16 object-cover rounded-xl" />}</span>}</ModalRow>
+              {(user.kycDocPhoto || user.kycFacePhoto) && <span className="flex gap-2 mt-2">{user.kycDocPhoto && <img loading="lazy" decoding="async" src={user.kycDocPhoto} alt="document" className="h-16 w-24 object-cover rounded-xl" />}{user.kycFacePhoto && <img loading="lazy" decoding="async" src={user.kycFacePhoto} alt="face" className="h-16 w-16 object-cover rounded-xl" />}</span>}</ModalRow>
             <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
           </>
         ) : (
@@ -511,7 +511,7 @@ export default function Profile() {
                 <div>
                   <p className="text-sm font-semibold mb-1.5">{t('kyc_doc_photo')}</p>
                   {kycDocPhoto ? (
-                    <div className="relative"><img src={kycDocPhoto} alt="document" className="w-full h-40 object-cover rounded-2xl" />
+                    <div className="relative"><img loading="lazy" decoding="async" src={kycDocPhoto} alt="document" className="w-full h-40 object-cover rounded-2xl" />
                       <button onClick={() => setKycDocPhoto('')} className="absolute bottom-2 right-2 px-3 py-1.5 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
                   ) : (
                     <label className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 py-6 cursor-pointer font-bold text-sm text-violet-600">
@@ -527,7 +527,7 @@ export default function Profile() {
               <div className="space-y-4">
                 <ModalDesc>{t('kyc_face_desc')}</ModalDesc>
                 {kycFacePhoto ? (
-                  <div className="relative"><img src={kycFacePhoto} alt="face" className="w-full h-56 object-cover rounded-2xl" />
+                  <div className="relative"><img loading="lazy" decoding="async" src={kycFacePhoto} alt="face" className="w-full h-56 object-cover rounded-2xl" />
                     <button onClick={() => setKycFacePhoto('')} className="absolute bottom-2 right-2 px-3 py-1.5 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
                 ) : camOn ? (
                   <div className="space-y-3">
@@ -555,7 +555,7 @@ export default function Profile() {
                 <ModalRow>
                   <span className="flex justify-between text-sm"><span className="text-slate-500">{t('kyc_doc_type')}</span><b>{kycDocType === 'passport' ? t('kyc_passport') : kycDocType === 'driving' ? t('kyc_driving') : t('kyc_nid')}</b></span>
                   <span className="flex justify-between text-sm mt-1.5"><span className="text-slate-500">{t('kyc_doc_number')}</span><b className="font-mono">{kycDocNumber}</b></span>
-                  <span className="flex gap-2 mt-3"><img src={kycDocPhoto} alt="document" className="h-16 w-24 object-cover rounded-xl" /><img src={kycFacePhoto} alt="face" className="h-16 w-16 object-cover rounded-xl" /></span>
+                  <span className="flex gap-2 mt-3"><img loading="lazy" decoding="async" src={kycDocPhoto} alt="document" className="h-16 w-24 object-cover rounded-xl" /><img loading="lazy" decoding="async" src={kycFacePhoto} alt="face" className="h-16 w-16 object-cover rounded-xl" /></span>
                 </ModalRow>
                 <div className="flex gap-2">
                   <Btn variant="ghost" className="flex-1 py-3.5" onClick={() => setKycStep(2)}>{t('kyc_back')}</Btn>

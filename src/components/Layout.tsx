@@ -4,7 +4,7 @@ import { Bell, CreditCard, Home, LogOut, MonitorSmartphone, Moon, Newspaper, Shi
 import LogoMark from './LogoMark'
 import { useApp } from '../lib/store'
 import { Btn, Modal, focusRingCls, iconBtnCls, useConfirm } from './ui'
-import { APP_VERSION } from '../lib/version'
+import { APP_VERSION, formatAppVersion } from '../lib/version'
 import { RouteSkeleton, type SkeletonVariant } from './LogoLoader'
 
 // ---- Route chunk loaders + prefetch -------------------------------------
@@ -193,6 +193,7 @@ export default function Layout() {
                 <span className="w-16 h-16 rounded-full bg-white/15 ring-4 ring-white/20 flex items-center justify-center"><LogoMark size={38} /></span>
                 <p className="mt-3 font-extrabold text-lg flex items-center gap-1.5"><Sparkles size={18} aria-hidden /> {t('update_title')}</p>
                 <p className="text-sm text-white/85 mt-1">{t('update_body')}</p>
+                {behindDb && <p className="text-xs font-bold text-white/70 mt-2">Version {formatAppVersion(latestVersion)}</p>}
               </div>
             </div>
             <Btn className="w-full py-3.5 mt-4" onClick={() => void reloadForUpdate()}>{t('update_reload')}</Btn>

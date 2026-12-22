@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, Lay
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost, errCode } from '../lib/api'
-import { Avatar, Badge, Btn, Card, Empty, Input, Modal, Select, TxDirIcon, iconBtnCls, statusTone, useConfirm } from '../components/ui'
+import { Avatar, Badge, Btn, Card, Empty, Input, Modal, Select, TxDirIcon, iconBtnCls, statusTone, useBodyScrollLock, useConfirm } from '../components/ui'
 import LogoLoader, { PageLoader } from '../components/LogoLoader'
 import { fmtCrypto, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt, usdtDecimals } from '../lib/utils'
 import { fmtDateLocale, humanLabel, middleEllipsis } from '../lib/i18n'
@@ -652,6 +652,8 @@ export default function Admin() {
   const { capN, capMore, reset: resetCap } = useListCaps()
   const [tab, setTab] = useState<string>('overview')
   const [menuOpen, setMenuOpen] = useState(false)
+  // Drawer open (mobile/tablet) => background page must not scroll.
+  useBodyScrollLock(menuOpen, 1024)
   // Users ▸ KYC Verification submenu (sidebar/drawer) + the user a KYC
   // badge click wants highlighted once the KYC tab opens.
   const [kycFocus, setKycFocus] = useState<string | null>(null)
@@ -1025,7 +1027,6 @@ export default function Admin() {
               <div className="flex-1 min-w-0"><p className="font-extrabold text-sm truncate">{user.name}</p><p className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</p></div>
               <Badge tone="amber">Admin</Badge>
             </div>
-            <Link to="/" className="mt-2 flex min-h-11 items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900"><ArrowLeft size={16} /> User app</Link>
           </div>
         </aside>
         <main className="nw-admin-gutter flex-1 min-w-0 w-full py-6 md:py-8 pb-16">
@@ -1929,6 +1930,7 @@ export function AdminUserPage() {
   const priceOfA = (sym: string) => sym === 'USDT' ? 1 : coins.find(c => c.symbol === sym)?.priceUsd ?? 0
   const [section, setSection] = useState<string>('overview')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  useBodyScrollLock(drawerOpen, 1024)
   const [extras, setExtras] = useState<any>(null)
   const [notesText, setNotesText] = useState(''); const [tagsSel, setTagsSel] = useState<string[]>([]); const [notesBusy, setNotesBusy] = useState(false)
   const [customTag, setCustomTag] = useState('')

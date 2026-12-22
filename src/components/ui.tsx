@@ -26,6 +26,42 @@ export const formColCls = 'nw-form-col'
 export const historyColCls = 'nw-form-col'
 export const pageWideCls = 'w-full min-w-0'
 /** Selectable pill/chip with a 44px hit area (visual padding included). */
+/** Refcounted body scroll lock: while any drawer/modal is open the
+ * background page cannot scroll (owner's request for the admin menu).
+ * First lock saves the previous overflow values, last unlock restores
+ * them — scroll position itself is untouched, so closing a drawer
+ * returns the page exactly where it was. */
+let scrollLocks = 0
+let savedOverflow: { body: string; html: string } | null = null
+export function useBodyScrollLock(active: boolean, onlyBelowPx?: number) {
+  // Drawers are mobile/tablet-only (desktop shows a fixed sidebar):
+  // if the viewport grows past the breakpoint while open, release.
+  const [below, setBelow] = useState(() => onlyBelowPx == null || window.innerWidth < onlyBelowPx)
+  useEffect(() => {
+    if (onlyBelowPx == null) return
+    const mq = window.matchMedia(`(max-width: ${onlyBelowPx - 1}px)`)
+    const on = () => setBelow(mq.matches)
+    on(); mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [onlyBelowPx])
+  useEffect(() => {
+    if (!active || !below) return
+    if (scrollLocks === 0) {
+      savedOverflow = { body: document.body.style.overflow, html: document.documentElement.style.overflow }
+      document.body.style.overflow = 'hidden'
+      document.documentElement.style.overflow = 'hidden'
+    }
+    scrollLocks++
+    return () => {
+      scrollLocks--
+      if (scrollLocks === 0 && savedOverflow) {
+        document.body.style.overflow = savedOverflow.body
+        document.documentElement.style.overflow = savedOverflow.html
+        savedOverflow = null
+      }
+    }
+  }, [active, below])
+}
 export const chipCls = `inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-[.98] ${focusRingCls}`
 
 /** Shown instead of a money form when the owner has switched that
@@ -197,13 +233,10 @@ export function Modal({ open, onClose, title, children, footer, size = 'md', dis
   const titleId = useId()
   const closeRef = useRef(onClose)
   const dismissRef = useRef(dismissible)
+  useBodyScrollLock(open)
   useEffect(() => { closeRef.current = onClose; dismissRef.current = dismissible })
   useEffect(() => {
     if (!open) return
-    // Lock background page scroll while any modal is open
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    document.documentElement.style.overflow = 'hidden'
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // Move focus inside: first focusable element, else the panel itself.
     const panel = panelRef.current
@@ -223,7 +256,6 @@ export function Modal({ open, onClose, title, children, footer, size = 'md', dis
     }
     document.addEventListener('keydown', onKey, true)
     return () => {
-      document.body.style.overflow = prev; document.documentElement.style.overflow = ''
       document.removeEventListener('keydown', onKey, true)
       opener?.focus?.()
     }

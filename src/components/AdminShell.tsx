@@ -2,15 +2,15 @@ import { useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Activity, AlertTriangle, ArrowDownCircle, ArrowLeft, ArrowLeftRight, ArrowUpCircle, Award, BarChart3, Bell, CheckCheck, ChevronDown, Coins, CreditCard, Gift, HandCoins, LayoutDashboard, Mail, Megaphone, Menu, MessageCircle, Newspaper, ScrollText, Search, Send, Server, Settings as SettingsIcon, ShieldCheck, ToggleLeft, Users, Wallet, X } from 'lucide-react'
 import { useApp } from '../lib/store'
-import { Avatar, Badge, Empty, Modal, iconBtnCls } from './ui'
+import { Avatar, Badge, Empty, Modal, iconBtnCls, useBodyScrollLock } from './ui'
 import { fmtDateTime } from '../lib/utils'
-import { APP_VERSION } from '../lib/version'
+import { APP_VERSION_LABEL } from '../lib/version'
 
 /** Current app version, shown above the admin profile card in the
  * drawer/sidebar footer (owner's request). Transparent background —
  * plain muted text, no card. Shared by Admin.tsx and AdminShell. */
 export function AdminVersionLabel() {
-  return <p className="bg-transparent pb-2 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">Version {APP_VERSION}</p>
+  return <p className="bg-transparent pb-2 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">Version {APP_VERSION_LABEL}</p>
 }
 
 export const TABS = [
@@ -127,6 +127,8 @@ export default function AdminShell() {
   const { pathname } = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
+  // Drawer open (mobile/tablet) => background page must not scroll.
+  useBodyScrollLock(menuOpen, 1024)
   if (!user) return null
   // The standalone page this shell wraps decides which tab reads as active.
   const tab: string = pathname.startsWith('/admin/support') ? 'support' : pathname.startsWith('/admin/users') ? 'users' : ''
@@ -198,7 +200,6 @@ export default function AdminShell() {
               <div className="flex-1 min-w-0"><p className="font-extrabold text-sm truncate">{user.name}</p><p className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</p></div>
               <Badge tone="amber">Admin</Badge>
             </div>
-            <Link to="/" className="mt-2 flex min-h-11 items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900"><ArrowLeft size={16} /> User app</Link>
           </div>
         </aside>
         <main className="nw-admin-gutter flex-1 min-w-0 w-full py-6 md:py-8 pb-16">

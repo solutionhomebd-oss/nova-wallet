@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 121;
+const LATEST_APP_VERSION = 122;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -3652,7 +3652,7 @@ async function handleAdminHealth(request, env, auth) {
         ? { status: "unknown", detail: "Admin ad snippet set (not probed)" }
         : { status: "unknown", detail: "Built-in Adsterra unit (not probed)" };
   const services = {
-    api: { status: "ok", detail: "Worker responding · app v" + LATEST_APP_VERSION },
+    api: { status: "ok", detail: "Worker responding · app v" + (LATEST_APP_VERSION / 10).toFixed(1) },
     d1: d1Probe
       ? { status: "ok", detail: "SELECT 1 in " + d1Probe.ms + " ms" }
       : { status: "down", detail: "SELECT 1 failed" },

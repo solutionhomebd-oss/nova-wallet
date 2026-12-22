@@ -58,8 +58,26 @@ type MenuTab = { id: string; label: string; icon: any }
  * standalone AdminShell pages so the two never drift apart. A group opens
  * automatically when it contains the active tab; its header shows the
  * summed pending badge while collapsed. */
+const ADMIN_MENU_OPEN_KEY = 'nw-admin-menu-open'
+const initialMenuOpen = (): Record<string, boolean> => {
+  try {
+    const raw = localStorage.getItem(ADMIN_MENU_OPEN_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch { return {} }
+}
+
 export function AdminMenuNav({ tabs, badges, active, onGo }: { tabs: readonly MenuTab[]; badges: Record<string, number>; active: string; onGo: (id: string) => void }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({})
+  // Expanded groups survive refresh (localStorage); a group containing
+  // the active tab still auto-opens when it has no stored choice.
+  const [open, setOpenState] = useState<Record<string, boolean>>(initialMenuOpen)
+  const setOpen = (updater: (o: Record<string, boolean>) => Record<string, boolean>) => {
+    setOpenState(o => {
+      const next = updater(o)
+      try { localStorage.setItem(ADMIN_MENU_OPEN_KEY, JSON.stringify(next)) } catch { /* private mode */ }
+      return next
+    })
+  }
   const byId = new Map(tabs.map(t => [t.id, t]))
   const badgeCls = "min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center"
   const rowCls = (isActive: boolean) => `flex-1 flex min-h-11 items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-bold transition active:scale-[0.98] ${isActive ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100'}`

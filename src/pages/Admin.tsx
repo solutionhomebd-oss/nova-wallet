@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2, Eye, Bot, Paperclip, Bitcoin, Hourglass, FileText, Globe, Sprout, ThumbsUp, ThumbsDown, CreditCard, Landmark, Coins, Database } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useApp } from '../lib/store'
@@ -14,6 +14,24 @@ const CRYPTO_COINS = ['USDT', 'USDC', 'DAI', 'BUSD', 'BTC', 'ETH', 'BNB', 'TRX',
 import type { AutoChecks, PayMethod } from '../lib/types'
 
 import { TABS, SCOPE_TABS, AdminMenuNav, AdminVersionLabel } from '../components/AdminShell'
+
+/* Admin place persistence (owner, 2026-12-23): refreshing while in any
+   admin menu/submenu/option stays exactly there. The URL query is the
+   primary record (?tab=, plus ?tx=/?search=/?kycfocus= deep-link params
+   and ?section= on the user page) so it is shareable and back-button
+   friendly; localStorage is the fallback when the URL carries no tab
+   (e.g. landing on bare /admin). Notification ?tab= links keep working
+   through the same param, including the content/finance aliases. */
+const ADMIN_TAB_KEY = 'nw-admin-tab'
+const normalizeAdminTab = (raw: string | null) => raw === 'content' ? 'news' : raw === 'finance' ? 'deposits' : raw
+const validAdminTab = (raw: string | null): string | null => { const t = normalizeAdminTab(raw); return t && TABS.some(x => x.id === t) ? t : null }
+const initialAdminTab = (): string => {
+  try {
+    return validAdminTab(new URLSearchParams(window.location.search).get('tab'))
+      ?? validAdminTab(localStorage.getItem(ADMIN_TAB_KEY))
+      ?? 'overview'
+  } catch { return 'overview' }
+}
 
 /** Per-user feature blocks (server keys in extras.featureBlocks /
     overview blockedFeatures) with their admin-facing labels. */
@@ -315,9 +333,20 @@ interface AdminHealth {
    healthy => auto-ticked, disabled, "Detected by system". Warn/unknown/
    down => admin may tick manually (acknowledge/verify), persisted
    server-side, caption "Detected by admin" + time; untick removes it.
-   A manual tick never changes the item's real status colour. */
+   An admin tick makes the item show OK (green badge/dot — owner,
+   2026-12-23: admin verified it); the detail text underneath stays
+   honest (e.g. "Unknown / not probed", mismatch numbers still shown),
+   and unticking reverts the badge. */
 type HealthChecks = Record<string, { by?: string; at?: string | null }>
 interface HealthCheckCtl { checks: HealthChecks; busyKey: string | null; onToggle: (key: string, checked: boolean) => void }
+/** True when the admin manually ticked this item (verified by admin). */
+const healthAdminOk = (ctl: HealthCheckCtl, key: string) => !!ctl.checks[key]
+/** Green OK badge shown once the admin ticks an item that has no status
+ * badge of its own; items with one swap that badge to OK instead. */
+function HealthOkBadge({ itemKey, ctl }: { itemKey: string; ctl: HealthCheckCtl }) {
+  if (!healthAdminOk(ctl, itemKey)) return null
+  return <Badge tone="green"><Check size={12} aria-hidden /> OK</Badge>
+}
 function HealthDetectCheck({ itemKey, label, systemOk, ctl, lang }: { itemKey: string; label: string; systemOk: boolean; ctl: HealthCheckCtl; lang: string }) {
   const admin = ctl.checks[itemKey]
   const busy = ctl.busyKey === itemKey
@@ -409,9 +438,10 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
     { key: 'adsterra', name: 'Adsterra ads', svc: data.services?.adsterra },
     { key: 'firebase', name: 'Firebase Auth', svc: data.services?.firebase },
   ] : []
-  const worst: HealthStatus = services.some(s => statusOf(s.svc) === 'down') ? 'down'
-    : services.some(s => statusOf(s.svc) === 'warn') ? 'warn'
-    : services.some(s => statusOf(s.svc) === 'unknown') ? 'unknown' : 'ok'
+  const effStatusOf = (s: { key: string; svc?: HealthService }): HealthStatus => healthAdminOk(checkCtl, 'service.' + s.key) ? 'ok' : statusOf(s.svc)
+  const worst: HealthStatus = services.some(s => effStatusOf(s) === 'down') ? 'down'
+    : services.some(s => effStatusOf(s) === 'warn') ? 'warn'
+    : services.some(s => effStatusOf(s) === 'unknown') ? 'unknown' : 'ok'
 
   const rec = data?.reconciliation
   const breakdown: [string, HealthNum][] = rec?.breakdown ? ([
@@ -509,7 +539,8 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
           {/* 1. Services */}
           <div className="grid grid-cols-1 min-[430px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3">
             {services.map(({ key, name, svc, extra }) => {
-              const st = statusOf(svc)
+              const rawSt = statusOf(svc)
+              const st: HealthStatus = healthAdminOk(checkCtl, 'service.' + key) ? 'ok' : rawSt
               return (
                 <Card key={key} className="p-4 min-w-0">
                   <div className="flex items-start justify-between gap-2 min-w-0">
@@ -517,7 +548,7 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
                       <span className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${statusMeta[st].dot}`} aria-hidden />
                       <span className="break-words min-w-0">{name}</span>
                     </p>
-                    <HealthDetectCheck itemKey={'service.' + key} label={name} systemOk={st === 'ok'} ctl={checkCtl} lang={lang} />
+                    <HealthDetectCheck itemKey={'service.' + key} label={name} systemOk={rawSt === 'ok'} ctl={checkCtl} lang={lang} />
                   </div>
                   <p className="mt-2"><Badge tone={statusMeta[st].tone}>{statusMeta[st].label}</Badge></p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 break-words">{svc?.detail || 'No detail reported.'}</p>
@@ -534,9 +565,11 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
               <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><Wallet size={16} className="text-violet-500" aria-hidden /> Money reconciliation
                 {rec?.ok === true
                   ? <Badge tone="green"><Check size={12} aria-hidden /> Balanced</Badge>
-                  : rec?.ok === false
-                    ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Mismatch</Badge>
-                    : <Badge tone="slate">Unknown</Badge>}
+                  : healthAdminOk(checkCtl, 'reconciliation')
+                    ? <Badge tone="green"><Check size={12} aria-hidden /> OK</Badge>
+                    : rec?.ok === false
+                      ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Mismatch</Badge>
+                      : <Badge tone="slate">Unknown</Badge>}
               </h4>
               <HealthDetectCheck itemKey="reconciliation" label="Money reconciliation" systemOk={rec?.ok === true} ctl={checkCtl} lang={lang} />
               </div>
@@ -544,15 +577,15 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
               <div className="grid grid-cols-1 min-[430px]:grid-cols-3 gap-3">
                 <div className={tileCls}><p className={labelCls}>User balances</p><div className="mt-1.5">{money(rec?.balancesBdt, 'font-extrabold text-lg')}</div></div>
                 <div className={tileCls}><p className={labelCls}>Ledger total</p><div className="mt-1.5">{money(rec?.ledgerBdt, 'font-extrabold text-lg')}</div></div>
-                <div className={`${tileCls} ${rec?.ok === false ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10' : rec?.ok === true ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10' : ''}`}>
+                <div className={`${tileCls} ${rec?.ok === false && !healthAdminOk(checkCtl, 'reconciliation') ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10' : rec?.ok === true || healthAdminOk(checkCtl, 'reconciliation') ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10' : ''}`}>
                   <p className={labelCls}>Difference</p>
-                  <div className={`mt-1.5 flex items-start gap-1.5 ${rec?.ok === false ? 'text-rose-600 dark:text-rose-400' : rec?.ok === true ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
-                    {rec?.ok === false ? <AlertTriangle size={17} className="shrink-0 mt-0.5" aria-hidden /> : rec?.ok === true ? <Check size={17} className="shrink-0 mt-0.5" aria-hidden /> : null}
+                  <div className={`mt-1.5 flex items-start gap-1.5 ${rec?.ok === false && !healthAdminOk(checkCtl, 'reconciliation') ? 'text-rose-600 dark:text-rose-400' : rec?.ok === true || healthAdminOk(checkCtl, 'reconciliation') ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                    {rec?.ok === false && !healthAdminOk(checkCtl, 'reconciliation') ? <AlertTriangle size={17} className="shrink-0 mt-0.5" aria-hidden /> : rec?.ok === true || healthAdminOk(checkCtl, 'reconciliation') ? <Check size={17} className="shrink-0 mt-0.5" aria-hidden /> : null}
                     {money(rec?.differenceBdt, 'font-extrabold text-lg')}
                   </div>
                 </div>
               </div>
-              {rec?.ok === false && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-3 break-words">Balances and ledger do not agree — investigate before approving payouts.</p>}
+              {rec?.ok === false && !healthAdminOk(checkCtl, 'reconciliation') && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-3 break-words">Balances and ledger do not agree — investigate before approving payouts.</p>}
               {breakdown.length > 0 && (
                 <div className="mt-4 space-y-1.5">
                   <p className={labelCls}>Ledger breakdown</p>
@@ -570,14 +603,14 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
             {/* 3. Pending aging */}
             <Card className="p-5 min-w-0">
               <div className="flex items-start justify-between gap-2">
-                <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Hourglass size={16} className="text-violet-500" aria-hidden /> Pending queues</h4>
+                <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><Hourglass size={16} className="text-violet-500" aria-hidden /> Pending queues <HealthOkBadge itemKey="pending" ctl={checkCtl} /></h4>
                 <HealthDetectCheck itemKey="pending" label="Pending queues" systemOk={pendingOk} ctl={checkCtl} lang={lang} />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">How many are waiting, and how long the oldest one has waited.</p>
               <div className="grid grid-cols-2 gap-3">
                 {pendingTiles.map(t => {
                   const c = num(t.count); const h = num(t.oldestHours)
-                  const tone = c != null && c > 0 && h != null && h > 72 ? 'red' : c != null && c > 0 && h != null && h > 24 ? 'amber' : null
+                  const tone = healthAdminOk(checkCtl, 'pending') ? null : c != null && c > 0 && h != null && h > 72 ? 'red' : c != null && c > 0 && h != null && h > 24 ? 'amber' : null
                   return (
                     <div key={t.key} className={`${tileCls} ${tone === 'red' ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10' : tone === 'amber' ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10' : ''}`}>
                       <p className={labelCls}>{t.name}</p>
@@ -597,7 +630,9 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
           <Card className="p-5 min-w-0">
             <div className="flex items-start justify-between gap-2">
             <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><AlertTriangle size={16} className="text-violet-500" aria-hidden /> Server errors
-              <Badge tone={num(errs?.last24h) == null ? 'slate' : (errs!.last24h as number) > 0 ? 'red' : 'green'}>{count(errs?.last24h)} in last 24h</Badge>
+              {healthAdminOk(checkCtl, 'errors') && num(errs?.last24h) !== 0
+                ? <Badge tone="green"><Check size={12} aria-hidden /> OK · {count(errs?.last24h)} in last 24h</Badge>
+                : <Badge tone={num(errs?.last24h) == null ? 'slate' : (errs!.last24h as number) > 0 ? 'red' : 'green'}>{count(errs?.last24h)} in last 24h</Badge>}
             </h4>
             <HealthDetectCheck itemKey="errors" label="Server errors" systemOk={num(errs?.last24h) === 0} ctl={checkCtl} lang={lang} />
             </div>
@@ -639,7 +674,7 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
             {/* 5. Earn pool */}
             <Card className="p-5 min-w-0">
               <div className="flex items-start justify-between gap-2">
-                <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Coins size={16} className="text-violet-500" aria-hidden /> Earn pool</h4>
+                <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><Coins size={16} className="text-violet-500" aria-hidden /> Earn pool <HealthOkBadge itemKey="earn" ctl={checkCtl} /></h4>
                 <HealthDetectCheck itemKey="earn" label="Earn pool" systemOk={earnOk} ctl={checkCtl} lang={lang} />
               </div>
               <div className="flex items-end justify-between gap-3 mt-4">
@@ -647,7 +682,7 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
                 <p className="font-extrabold text-lg tabular-nums break-words">{spentPct == null ? '—' : (Math.round(spentPct * 10) / 10).toLocaleString('en-US') + '%'}</p>
               </div>
               <div className="h-3 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden mt-1.5" role="progressbar" aria-label="Earn pool spent" aria-valuemin={0} aria-valuemax={100} aria-valuenow={spentPct == null ? undefined : Math.min(100, Math.max(0, spentPct))} aria-valuetext={spentPct == null ? 'Unknown' : undefined}>
-                {spentPct != null && <div className={`h-full rounded-full transition-all ${spentPct >= 100 ? 'bg-rose-500' : spentPct >= 80 ? 'bg-amber-500' : 'bg-gradient-to-r from-violet-600 to-indigo-600'}`} style={{ width: Math.min(100, Math.max(0, spentPct)) + '%' }} />}
+                {spentPct != null && <div className={`h-full rounded-full transition-all ${healthAdminOk(checkCtl, 'earn') ? 'bg-emerald-500' : spentPct >= 100 ? 'bg-rose-500' : spentPct >= 80 ? 'bg-amber-500' : 'bg-gradient-to-r from-violet-600 to-indigo-600'}`} style={{ width: Math.min(100, Math.max(0, spentPct)) + '%' }} />}
               </div>
               <div className="grid grid-cols-1 min-[430px]:grid-cols-3 gap-3 mt-4">
                 <div className={tileCls}><p className={labelCls}>Total pool</p><div className="mt-1.5">{money(earn?.poolTotalBdt)}</div></div>
@@ -662,7 +697,7 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
               {/* 6. Database */}
               <Card className="p-5 min-w-0">
                 <div className="flex items-start justify-between gap-2">
-                  <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Database size={16} className="text-violet-500" aria-hidden /> Database</h4>
+                  <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><Database size={16} className="text-violet-500" aria-hidden /> Database <HealthOkBadge itemKey="database" ctl={checkCtl} /></h4>
                   <HealthDetectCheck itemKey="database" label="Database" systemOk={dbOk} ctl={checkCtl} lang={lang} />
                 </div>
                 <div className="grid grid-cols-2 min-[430px]:grid-cols-3 gap-3 mt-4">
@@ -678,11 +713,13 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
               <Card className="p-5 min-w-0">
                 <div className="flex items-start justify-between gap-2">
                 <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><ShieldCheck size={16} className="text-violet-500" aria-hidden /> Security
-                  {sec?.burst === true
-                    ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Registration burst</Badge>
-                    : sec?.burst === false
-                      ? <Badge tone="green">No burst</Badge>
-                      : <Badge tone="slate">Burst unknown</Badge>}
+                  {healthAdminOk(checkCtl, 'security') && sec?.burst !== false
+                    ? <Badge tone="green"><Check size={12} aria-hidden /> OK</Badge>
+                    : sec?.burst === true
+                      ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Registration burst</Badge>
+                      : sec?.burst === false
+                        ? <Badge tone="green">No burst</Badge>
+                        : <Badge tone="slate">Burst unknown</Badge>}
                 </h4>
                 <HealthDetectCheck itemKey="security" label="Security" systemOk={secOk} ctl={checkCtl} lang={lang} />
                 </div>
@@ -697,7 +734,7 @@ function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtP
                     Today is {regAvg > 0 ? (Math.round(regToday / regAvg * 10) / 10).toLocaleString('en-US') + '× the 7-day daily average' : 'against a 7-day daily average of 0'}.
                   </p>
                 )}
-                {sec?.burst === true && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-2 break-words">Registrations are spiking — check for fake-account abuse.</p>}
+                {sec?.burst === true && !healthAdminOk(checkCtl, 'security') && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-2 break-words">Registrations are spiking — check for fake-account abuse.</p>}
               </Card>
             </div>
           </div>
@@ -715,8 +752,33 @@ export default function Admin() {
   const navigate = useNavigate()
   const decision = useDecision()
   const { capN, capMore, reset: resetCap } = useListCaps()
-  const [tab, setTab] = useState<string>('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [tab, setTab] = useState<string>(initialAdminTab)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Menu navigation pushes a history entry so Back returns to the
+  // previous tab; the sync effects below keep URL, state and the
+  // localStorage fallback in agreement (refresh stays on this tab).
+  const goTab = (id: string) => {
+    setMenuOpen(false)
+    if (id === tab) return
+    const p = new URLSearchParams(searchParams); p.set('tab', id)
+    setSearchParams(p)
+    setTab(id)
+  }
+  // Back/forward or a notification deep link changed ?tab= => follow it.
+  useEffect(() => {
+    const t = validAdminTab(searchParams.get('tab'))
+    if (t && t !== tab) setTab(t)
+  }, [searchParams]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Tab changed in state (menu, scope guard, in-page button) => record
+  // it in the URL (replace, no extra history) + localStorage fallback.
+  useEffect(() => {
+    try { localStorage.setItem(ADMIN_TAB_KEY, tab) } catch { /* private mode */ }
+    if (validAdminTab(searchParams.get('tab')) !== tab) {
+      const p = new URLSearchParams(searchParams); p.set('tab', tab)
+      setSearchParams(p, { replace: true })
+    }
+  }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
   // Drawer open (mobile/tablet) => background page must not scroll.
   useBodyScrollLock(menuOpen, 1024)
   // Users ▸ KYC Verification submenu (sidebar/drawer) + the user a KYC
@@ -916,21 +978,42 @@ export default function Admin() {
     toast({ kind: 'success', title: 'Verified manually — reason saved to the audit log' })
   }
   // Deep links from notifications: /admin?tab=finance|loans|levels|users|support — and
-  // ?user=<id> opens that customer's Manage modal straight away (KYC / new-user alerts).
+  // ?user=<id> opens that customer straight away (KYC / new-user alerts).
+  // ?tab= itself is handled by initialAdminTab + the sync effects above;
+  // the option params below are also the refresh-persistence record for
+  // the open search / transaction / KYC highlight, so they are applied
+  // whenever they arrive (mount, notification click, back button) and
+  // removed from the URL when the admin closes that option.
+  const dropParam = (key: string) => {
+    if (!searchParams.has(key)) return
+    const p = new URLSearchParams(searchParams); p.delete(key)
+    setSearchParams(p, { replace: true })
+  }
+  const closeSearch = () => { setSearchOpen(false); dropParam('search') }
+  const openSearch = () => {
+    setSearchOpen(true)
+    if (!searchParams.has('search')) { const p = new URLSearchParams(searchParams); p.set('search', '1'); setSearchParams(p, { replace: true }) }
+  }
+  const closeTx = () => { setSelTxId(null); dropParam('tx') }
+  const openTx = (id: string) => {
+    setSelTxId(id)
+    if (searchParams.get('tx') !== id) { const p = new URLSearchParams(searchParams); p.set('tx', id); setSearchParams(p, { replace: true }) }
+  }
+  const handledDeepRef = useRef('')
   useEffect(() => {
-    let q: URLSearchParams
-    try { q = new URLSearchParams(window.location.search) } catch { return }
-    const t = q.get('tab') === 'content' ? 'news' : q.get('tab') === 'finance' ? 'deposits' : q.get('tab')
-    if (t && TABS.some(x => x.id === t)) setTab(t)
-    if (q.get('search')) setSearchOpen(true)
-    const uidParam = q.get('user')
+    const uidParam = searchParams.get('user')
+    const txParam = searchParams.get('tx')
+    const kycFocusParam = searchParams.get('kycfocus')
+    const searchParam = searchParams.get('search')
+    const sig = [uidParam ?? '', txParam ?? '', kycFocusParam ?? '', searchParam ?? ''].join('|')
+    if (sig === '|||' || handledDeepRef.current === sig) return
+    handledDeepRef.current = sig
+    if (searchParam) setSearchOpen(true)
     if (uidParam) { navigate('/admin/users/' + uidParam); return }
-    const txParam = q.get('tx')
     if (txParam) setSelTxId(txParam)
-    const kycFocusParam = q.get('kycfocus')
     if (kycFocusParam) setKycFocus(kycFocusParam)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [searchParams])
   const pendingLevels = db.levelRequests.filter(r => r.status === 'pending').length
   const [newsForm, setNewsForm] = useState<any>(null)
   const [bannerForm, setBannerForm] = useState<any>(null)
@@ -1027,7 +1110,7 @@ export default function Admin() {
     const kindTab: Record<string, string> = { support: 'support', deposit: 'deposits', withdraw: 'withdrawals', loan: 'loans', kyc: 'kyc', upgrade: 'levels' }
     const rawTarget = tabM?.[1] ?? kindTab[n.kind] ?? 'overview'
     const target = rawTarget === 'content' ? 'news' : rawTarget === 'finance' ? 'deposits' : rawTarget
-    if (TABS.some(x => x.id === target)) setTab(target)
+    if (TABS.some(x => x.id === target)) goTab(target)
     if (userM) { const du = db.users.find(x => x.id === userM[1]); if (du) openUser(du) }
   }
   if (!user) return null
@@ -1041,14 +1124,14 @@ export default function Admin() {
           <button onClick={() => setMenuOpen(true)} aria-label="Open menu" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800 lg:hidden`}><Menu size={18} /></button>
           <h1 className="font-extrabold text-base sm:text-lg flex items-center gap-2 min-w-0 flex-1"><ShieldCheck size={20} className="text-amber-500 shrink-0" /> <span className="truncate">Admin Panel</span></h1>
           <div className="ml-auto flex shrink-0 gap-1.5 sm:gap-2">
-            <button onClick={() => setSearchOpen(true)} aria-label="Search" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800`}><Search size={18} /></button>
+            <button onClick={openSearch} aria-label="Search" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800`}><Search size={18} /></button>
             <button onClick={() => setNotifOpen(true)} aria-label="Notifications" className={`${iconBtnCls} relative bg-slate-100 dark:bg-slate-800`}><Bell size={18} />{myUnread > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold inline-flex items-center justify-center">{myUnread}</span>}</button>
             <Link to="/" aria-label="Back to user app" title="Back to user app" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800`}><ArrowLeft size={18} /></Link>
           </div>
         </div>
       </header>
 
-      <Modal open={searchOpen} onClose={() => setSearchOpen(false)} title="Search everything" size="lg">
+      <Modal open={searchOpen} onClose={closeSearch} title="Search everything" size="lg">
         {(() => {
           const sq = searchQ.trim().toLowerCase()
           const sUsers = sq ? db.users.filter(u => (u.name + ' ' + u.email + ' ' + u.username + ' ' + u.id).toLowerCase().includes(sq)).slice(0, 5) : []
@@ -1060,7 +1143,7 @@ export default function Admin() {
               {sUsers.length > 0 && <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.15em] text-slate-500 dark:text-slate-400 mb-2">Users</p>
                 <div className="space-y-1.5">{sUsers.map(u => (
-                  <button key={u.id} onClick={() => { setSearchOpen(false); setSearchQ(''); openUser(u) }} className="w-full flex items-center gap-3 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3 text-left hover:border-violet-300 transition">
+                  <button key={u.id} onClick={() => { closeSearch(); setSearchQ(''); openUser(u) }} className="w-full flex items-center gap-3 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3 text-left hover:border-violet-300 transition">
                     <Avatar name={u.name} photo={u.photo} />
                     <span className="flex-1 min-w-0"><span className="block font-bold text-sm truncate">{u.name}</span><span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{u.email} · @{u.username}</span></span>
                     <span className="shrink-0"><Badge tone={u.role === 'admin' ? 'amber' : 'slate'}>{u.role === 'admin' ? 'Admin' : 'Level ' + u.level}</Badge></span>
@@ -1070,7 +1153,7 @@ export default function Admin() {
               {sTxs.length > 0 && <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.15em] text-slate-500 dark:text-slate-400 mb-2">Transactions</p>
                 <div className="space-y-1.5">{sTxs.map(t => (
-                  <button key={t.id} onClick={() => { setSearchOpen(false); setSearchQ(''); setSelTxId(t.id) }} className="w-full flex items-center gap-3 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3 text-left hover:border-violet-300 transition">
+                  <button key={t.id} onClick={() => { closeSearch(); setSearchQ(''); openTx(t.id) }} className="w-full flex items-center gap-3 rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3 text-left hover:border-violet-300 transition">
                     <TxDirIcon dir={txDirection(t.category, t.amount)} />
                     <span className="flex-1 min-w-0"><span className="block font-bold text-sm truncate">{t.title}</span><span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{t.id} · {fmtDateLocale(t.createdAt, lang, true)}</span></span>
                     <span className={`font-extrabold text-sm shrink-0 whitespace-nowrap ${txAmountCls(txDirection(t.category, t.amount))}`}>{txSign(txDirection(t.category, t.amount))}{usdt(Math.abs(t.amount))}</span>
@@ -1106,7 +1189,7 @@ export default function Admin() {
             <button onClick={() => setMenuOpen(false)} aria-label="Close menu" className={`${iconBtnCls} -my-2 bg-slate-100 dark:bg-slate-800 lg:hidden`}><X size={16} /></button>
           </div>
           <nav className="space-y-1">
-            <AdminMenuNav tabs={visibleTabs} badges={tabBadges} active={tab} onGo={(id) => { setTab(id); setMenuOpen(false) }} />
+            <AdminMenuNav tabs={visibleTabs} badges={tabBadges} active={tab} onGo={goTab} />
           </nav>
           <div className="mt-auto pt-4">
             <AdminVersionLabel />
@@ -1516,7 +1599,7 @@ export default function Admin() {
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">Built for customer support — every transaction carries its own ID. Search also matches the customer name, title or counterparty. {filteredTxs.length} transaction(s) found.</p>
             </Card>
             {filteredTxs.length === 0 ? <Card><Empty title="No transactions match that search" /></Card> : filteredTxs.slice(0, capN('txs')).map(tx => { const tu = db.users.find(u => u.id === tx.userId); const dir = txDirection(tx.category, tx.amount); return (
-              <button key={tx.id} onClick={() => setSelTxId(tx.id)} className="w-full text-left">
+              <button key={tx.id} onClick={() => openTx(tx.id)} className="w-full text-left">
                 <Card className="p-4 hover:border-violet-300 transition">
                   <div className="flex items-start gap-3">
                     <TxDirIcon dir={dir} />
@@ -1687,15 +1770,15 @@ export default function Admin() {
         {tab === 'health' && (
           <div className="anim-fade-up space-y-4">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">API server</p><HealthDetectCheck itemKey="summary.api" label="API server" systemOk={apiHealth?.ok === true} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p></Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Registered users</p><HealthDetectCheck itemKey="summary.users" label="Registered users" systemOk ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p></Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Open support chats</p><HealthDetectCheck itemKey="summary.support" label="Open support chats" systemOk={db.tickets.filter(t => t.status !== 'resolved').length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p></Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Crash reports</p><HealthDetectCheck itemKey="summary.crashes" label="Crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p></Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">API server</p><HealthDetectCheck itemKey="summary.api" label="API server" systemOk={apiHealth?.ok === true} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p>{healthAdminOk(healthCheckCtl, 'summary.api') && apiHealth?.ok !== true && <p className="mt-1.5"><HealthOkBadge itemKey="summary.api" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Registered users</p><HealthDetectCheck itemKey="summary.users" label="Registered users" systemOk ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p>{healthAdminOk(healthCheckCtl, 'summary.users') && <p className="mt-1.5"><HealthOkBadge itemKey="summary.users" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Open support chats</p><HealthDetectCheck itemKey="summary.support" label="Open support chats" systemOk={db.tickets.filter(t => t.status !== 'resolved').length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p>{healthAdminOk(healthCheckCtl, 'summary.support') && db.tickets.filter(t => t.status !== 'resolved').length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.support" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Crash reports</p><HealthDetectCheck itemKey="summary.crashes" label="Crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p>{healthAdminOk(healthCheckCtl, 'summary.crashes') && adminErrors.length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.crashes" ctl={healthCheckCtl} /></p>}</Card>
             </div>
             <SystemHealthSection bdtPerUsd={db.settings.bdtPerUsd} lang={lang} checkCtl={healthCheckCtl} onChecksSync={setHealthChecks} />
             <Card className="p-5">
               <div className="flex items-start justify-between gap-2">
-                <h3 className="font-extrabold mb-1 pt-1">App crash reports</h3>
+                <h3 className="font-extrabold mb-1 pt-1 flex items-center gap-2 flex-wrap">App crash reports <HealthOkBadge itemKey="summary.crashes" ctl={healthCheckCtl} /></h3>
                 <HealthDetectCheck itemKey="summary.crashes" label="App crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Errors users hit in the app are recorded automatically — newest first.</p>
@@ -1712,7 +1795,7 @@ export default function Admin() {
             {myScope === 'full' && (
             <Card className="p-5">
               <div className="flex items-start justify-between gap-2">
-                <h3 className="font-extrabold flex items-center gap-2 pt-1"><Download size={17} className="text-violet-500" /> Database backup</h3>
+                <h3 className="font-extrabold flex items-center gap-2 flex-wrap pt-1"><Download size={17} className="text-violet-500" /> Database backup <HealthOkBadge itemKey="backup" ctl={healthCheckCtl} /></h3>
                 <HealthDetectCheck itemKey="backup" label="Database backup" systemOk={false} ctl={healthCheckCtl} lang={lang} />
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">Download a full JSON snapshot of the live database — users, wallets, transactions, deposits, withdrawals, loans, KYC, tickets and settings.</p>
@@ -1804,7 +1887,7 @@ export default function Admin() {
                 <input type="checkbox" checked={setForm.earnConvertRequiresDeposit ?? true} onChange={e => setSetForm(s => ({ ...s, earnConvertRequiresDeposit: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
               <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 flex items-center justify-between gap-3 flex-wrap">
                 <p className="text-sm font-semibold"><CreditCard size={15} className="inline -mt-0.5 mr-1.5 text-violet-500" aria-hidden />Payment methods (bank accounts & crypto wallets) are managed in their own tab.</p>
-                <Btn variant="outline" className="min-h-11" onClick={() => setTab('payments')}>Open Payment Methods</Btn>
+                <Btn variant="outline" className="min-h-11" onClick={() => goTab('payments')}>Open Payment Methods</Btn>
               </div>
               <label className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Maintenance mode
                 <input type="checkbox" checked={setForm.maintenance} onChange={e => setSetForm(s => ({ ...s, maintenance: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
@@ -1851,7 +1934,7 @@ export default function Admin() {
         <Input label="Reason (required)" value={manualReason} onChange={e => setManualReason(e.target.value)} placeholder="e.g. Known customer — documents checked in person" />
         <Btn variant="success" className="w-full mt-3 min-h-11" busy={manualBusy} disabled={manualBusy} onClick={submitManualVerify}>{manualBusy ? 'Verifying…' : 'Verify manually'}</Btn>
       </Modal>
-      <Modal open={!!selTx} onClose={() => setSelTxId(null)} title="Transaction details" size="lg" footer={selTx ? <Btn className="w-full min-h-11" onClick={() => copyTxId(selTx.id)}><Copy size={15} /> Copy Transaction ID</Btn> : undefined}>
+      <Modal open={!!selTx} onClose={closeTx} title="Transaction details" size="lg" footer={selTx ? <Btn className="w-full min-h-11" onClick={() => copyTxId(selTx.id)}><Copy size={15} /> Copy Transaction ID</Btn> : undefined}>
         {selTx && (() => { const tu = db.users.find(u => u.id === selTx.userId); const dir = txDirection(selTx.category, selTx.amount); return (
           <div className="space-y-4">
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-2 text-sm">
@@ -2006,6 +2089,17 @@ const USER_SECTION_GROUPS = [
   ] },
 ] as const
 
+const USER_SECTION_IDS = USER_SECTION_GROUPS.flatMap(g => g.items.map(i => i.id)) as readonly string[]
+const ADMIN_USER_SECTION_KEY = 'nw-admin-user-section'
+const validUserSection = (raw: string | null): string | null => raw && USER_SECTION_IDS.includes(raw) ? raw : null
+const initialUserSection = (userId?: string): string => {
+  try {
+    return validUserSection(new URLSearchParams(window.location.search).get('section'))
+      ?? validUserSection(userId ? localStorage.getItem(ADMIN_USER_SECTION_KEY + ':' + userId) : null)
+      ?? 'overview'
+  } catch { return 'overview' }
+}
+
 const registrationCountryLabel = (code?: string) => {
   if (!code) return 'Not recorded'
   const cc = code.toUpperCase()
@@ -2022,8 +2116,31 @@ export function AdminUserPage() {
   const byDateDesc = <T extends { createdAt: string; id?: string }>(arr: T[]): T[] => [...arr].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || String(b.id ?? '').localeCompare(String(a.id ?? '')))
   const { coins } = useMarket(30_000)
   const priceOfA = (sym: string) => sym === 'USDT' ? 1 : coins.find(c => c.symbol === sym)?.priceUsd ?? 0
-  const [section, setSection] = useState<string>('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [section, setSection] = useState<string>(() => initialUserSection(userId))
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // Refresh persistence, same pattern as the admin tab: ?section= in
+  // the URL (shareable, back-button friendly) + localStorage fallback.
+  // The user id is already in the path, so refresh reopens this exact
+  // user on this exact section.
+  const goSection = (id: string) => {
+    setDrawerOpen(false)
+    if (id === section) return
+    const p = new URLSearchParams(searchParams); p.set('section', id)
+    setSearchParams(p)
+    setSection(id)
+  }
+  useEffect(() => {
+    const sec = validUserSection(searchParams.get('section'))
+    if (sec && sec !== section) setSection(sec)
+  }, [searchParams]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    try { if (userId) localStorage.setItem(ADMIN_USER_SECTION_KEY + ':' + userId, section) } catch { /* private mode */ }
+    if (validUserSection(searchParams.get('section')) !== section) {
+      const p = new URLSearchParams(searchParams); p.set('section', section)
+      setSearchParams(p, { replace: true })
+    }
+  }, [section]) // eslint-disable-line react-hooks/exhaustive-deps
   useBodyScrollLock(drawerOpen, 1024)
   const [extras, setExtras] = useState<any>(null)
   const [notesText, setNotesText] = useState(''); const [tagsSel, setTagsSel] = useState<string[]>([]); const [notesBusy, setNotesBusy] = useState(false)
@@ -2189,7 +2306,7 @@ export function AdminUserPage() {
                   <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-2 mb-1.5">{g.label}</p>
                   <div className="space-y-1">
                     {g.items.map(sec => (
-                      <button key={sec.id} onClick={() => { setSection(sec.id); setDrawerOpen(false) }} className={'w-full min-h-11 flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm font-bold text-left transition active:scale-[0.98] ' + (section === sec.id ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300')}>
+                      <button key={sec.id} onClick={() => goSection(sec.id)} className={'w-full min-h-11 flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm font-bold text-left transition active:scale-[0.98] ' + (section === sec.id ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300')}>
                         <sec.icon size={16} className="shrink-0" /> <span className="min-w-0 truncate">{sec.label}</span>
                       </button>
                     ))}
@@ -2208,7 +2325,7 @@ export function AdminUserPage() {
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-2 mb-1.5">{g.label}</p>
                 <div className="space-y-1">
                   {g.items.map(sec => (
-                    <button key={sec.id} onClick={() => setSection(sec.id)} aria-current={section === sec.id ? 'page' : undefined} className={'w-full min-h-11 flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm font-bold text-left transition active:scale-[0.98] ' + (section === sec.id ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300')}>
+                    <button key={sec.id} onClick={() => goSection(sec.id)} aria-current={section === sec.id ? 'page' : undefined} className={'w-full min-h-11 flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm font-bold text-left transition active:scale-[0.98] ' + (section === sec.id ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/25' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300')}>
                       <sec.icon size={16} className="shrink-0" /> <span className="min-w-0 truncate">{sec.label}</span>
                     </button>
                   ))}

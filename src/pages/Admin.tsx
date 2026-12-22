@@ -1275,6 +1275,9 @@ export default function Admin() {
                 <Input label="Per-IP daily points cap" type="number" value={setForm.earnIpDailyPtsCap ?? 5000} onChange={e => setSetForm(s => ({ ...s, earnIpDailyPtsCap: Number(e.target.value) }))} />
                 <Input label="Weekly draw prize (points)" type="number" value={setForm.earnDrawPrizePts ?? 5000} onChange={e => setSetForm(s => ({ ...s, earnDrawPrizePts: Number(e.target.value) }))} />
                 <Input label="Draw needs check-ins (days/week)" type="number" value={setForm.earnDrawMinDays ?? 5} onChange={e => setSetForm(s => ({ ...s, earnDrawMinDays: Number(e.target.value) }))} />
+                <Input label="Daily task reward (points)" type="number" value={setForm.earnDailyTaskPts ?? 100} onChange={e => setSetForm(s => ({ ...s, earnDailyTaskPts: Number(e.target.value) }))} />
+                <Input label="Ad tasks per day" type="number" value={setForm.earnAdTasksPerDay ?? 5} onChange={e => setSetForm(s => ({ ...s, earnAdTasksPerDay: Number(e.target.value) }))} />
+                <Input label="Ad task reward (points)" type="number" value={setForm.earnAdTaskPts ?? 50} onChange={e => setSetForm(s => ({ ...s, earnAdTaskPts: Number(e.target.value) }))} />
               </div>
               <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Ad step before check-in / quiz / scratch
                 <input type="checkbox" checked={setForm.earnAdEnabled ?? true} onChange={e => setSetForm(s => ({ ...s, earnAdEnabled: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>

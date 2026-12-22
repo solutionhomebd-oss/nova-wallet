@@ -5,7 +5,7 @@ import LogoMark from '../components/LogoMark'
 import { useApp } from '../lib/store'
 import { floorFee } from '../lib/api'
 import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
-import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
+import { DEFAULT_AD_TASKS_PER_DAY, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
 import { fmtPts, bdtToPtsDisplay, EarnHistory } from './EarnPages'
 import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
@@ -174,11 +174,17 @@ export function EarnPage() {
     { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
     { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
     { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
-    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: ptsOf(2) + '–' + ptsOf(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
+    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: fmtPts(einfo.adTasks?.rewardPts ?? 50) + ' per ad', badge: (einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)) + ' left today' },
     { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
   ]
   const promoOpen = (einfo.promoTasks ?? []).filter(x => !x.claimed)
   const promoClaimable = promoOpen.filter(x => x.eligible).length
+  const dailyTasks = einfo.dailyTasks ?? []
+  const dailyClaimable = dailyTasks.filter(x => x.eligible && !x.claimed).length
+  const dailyDone = dailyTasks.filter(x => x.claimed).length
+  const adLeft = einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)
+  const tasksOpen = promoOpen.length + dailyTasks.filter(x => !x.claimed).length + adLeft
+  const tasksClaimable = promoClaimable + dailyClaimable
   return (
     <div>
       <PageHead title="Earn" sub={'Earn points every day — ' + perUsd.toLocaleString('en-US') + ' ' + t('earn_how_points')} />
@@ -265,9 +271,9 @@ export function EarnPage() {
           <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">✅</span>
           <div className="flex-1 min-w-0">
             <p className="font-extrabold text-sm">Complete Tasks</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Simple tasks, real rewards · {einfo.tasksDone.length} of {EARN_TASKS.length} completed</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Verified · Daily {dailyDone}/{dailyTasks.length} · Ads {adLeft} left{tasksClaimable > 0 ? ' · ' + tasksClaimable + ' ready to claim' : ''}</p>
           </div>
-          <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{Math.max(EARN_TASKS.length - einfo.tasksDone.length, 0)} open</span>
+          <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{tasksOpen} open</span>
         </Card>
       </Link>
       <EarnHistory />

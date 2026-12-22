@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES } from './earn'
+import { CHECKIN_REWARDS, DEFAULT_AD_TASKS_PER_DAY, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES } from './earn'
 import type { DB, Loan, NewsItem, Tx, User , LoanInfo, EarnState, SupportTicket } from './types'
 import { DEFAULT_LEVELS, seedDB } from './seed'
 import { translate } from './i18n'
@@ -188,7 +188,7 @@ interface Ctx {
   watchAdReward: (sessionToken?: string) => Promise<{ err?: string; amount?: number; points?: number; left?: number; reducedRate?: boolean }>
   spinReward: () => Promise<{ err?: string; prize?: number; points?: number; index?: number; left?: number; reducedRate?: boolean }>
   scratchDraw: (sessionToken?: string) => Promise<{ err?: string; prize?: number; points?: number; left?: number; reducedRate?: boolean }>
-  completeEarnTask: (taskId: string) => Promise<{ err?: string; amount?: number; points?: number; reducedRate?: boolean }>
+  completeDailyTask: (taskId: string) => Promise<{ err?: string; points?: number; reducedRate?: boolean }>
   completePromoTask: (taskId: string) => Promise<{ err?: string; points?: number }>
   submitQuiz: (answers: number[], sessionToken?: string) => Promise<{ err?: string; amount?: number; points?: number; correct?: number; reducedRate?: boolean }>
   startEarnSession: (kind: string) => Promise<{ err?: string; sessionToken?: string; adEnabled?: boolean; adMinSeconds?: number; adSnippet?: string }>
@@ -840,7 +840,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(tasks)) es.tasksDone = tasks.filter((x: any) => typeof x === 'string')
       // Earn overhaul fields (points/pool/gating/promo/draw) — replaced
       // wholesale from the server payload on every pull.
-      for (const k of ['points', 'pointsTotalEarned', 'pointsTotalConverted', 'pointsPerUsd', 'minConvertPts', 'fullRate', 'hasDeposit', 'reducedRatePct', 'convertRequiresDeposit', 'canConvert', 'pool', 'ad', 'promoTasks', 'draw', 'recentLedger'] as const) {
+      for (const k of ['points', 'pointsTotalEarned', 'pointsTotalConverted', 'pointsPerUsd', 'minConvertPts', 'fullRate', 'hasDeposit', 'reducedRatePct', 'convertRequiresDeposit', 'canConvert', 'pool', 'ad', 'promoTasks', 'dailyTasks', 'adTasks', 'draw', 'recentLedger'] as const) {
         if (se[k] !== undefined) (es as any)[k] = se[k]
       }
       if (typeof se.quizDay === 'string') es.quizDay = se.quizDay
@@ -2218,10 +2218,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const snap = snapEarn()
     mutate(d => {
       const st = earnStateIn(d, user.id)
-      if (st.ads >= ADS_PER_DAY) return
+      const perDay = st.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
+      if (st.ads >= perDay) return
       st.ads++
+      if (st.adTasks) st.adTasks = { ...st.adTasks, doneToday: st.ads, left: Math.max(0, perDay - st.ads) }
       proceed = true
-      left = ADS_PER_DAY - st.ads
+      left = perDay - st.ads
     })
     if (!proceed) return { err: 'No ads left today — come back tomorrow.' }
     const { r, err } = await claimEarn('ad', { sessionToken })
@@ -2271,22 +2273,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (err) { rollbackEarn(snap); return { err } }
     return { prize: r?.prize ?? r?.points ?? 0, points: r?.points ?? 0, left, reducedRate: !!r?.reducedRate }
   }
-  const completeEarnTask: Ctx['completeEarnTask'] = async (taskId) => {
+  const completeDailyTask: Ctx['completeDailyTask'] = async (taskId) => {
     if (!user) return { err: 'Not signed in' }
-    const task = EARN_TASKS.find(x => x.id === taskId)
-    if (!task) return { err: 'Unknown task' }
-    let proceed = false
     const snap = snapEarn()
     mutate(d => {
       const st = earnStateIn(d, user.id)
-      if (st.tasksDone.includes(taskId)) return
-      st.tasksDone.push(taskId)
-      proceed = true
+      if (st.dailyTasks) st.dailyTasks = st.dailyTasks.map(x => x.id === taskId ? { ...x, claimed: true } : x)
     })
-    if (!proceed) return { err: 'Task already completed' }
-    const { r, err } = await claimEarn('task', { taskId })
+    const { r, err } = await claimEarn('daily', { taskId })
     if (err) { rollbackEarn(snap); return { err } }
-    return { amount: r?.amount ?? 0, points: r?.points ?? 0, reducedRate: !!r?.reducedRate }
+    return { points: r?.points ?? 0, reducedRate: !!r?.reducedRate }
   }
   const completePromoTask: Ctx['completePromoTask'] = async (taskId) => {
     if (!user) return { err: 'Not signed in' }
@@ -2822,7 +2818,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value: Ctx = {
     db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
-    applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeEarnTask, completePromoTask, startEarnSession, convertPoints, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
+    applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeDailyTask, completePromoTask, startEarnSession, convertPoints, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, leaveCardWishlist, adminRemoveWishlist, adminDeleteUser, markTicketRead, toggleWatch, markAllRead, markRead,
     publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer, hydrated, ensureDirectory,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,

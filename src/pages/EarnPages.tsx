@@ -4,7 +4,7 @@ import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
 import { PageHead } from './Services'
 import { fmtUSDT, fmtDateTime } from '../lib/utils'
-import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES, type QuizQ } from '../lib/earn'
+import { CHECKIN_REWARDS, DEFAULT_AD_TASKS_PER_DAY, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES, type QuizQ } from '../lib/earn'
 import { apiGet } from '../lib/api'
 
 const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
@@ -216,9 +216,10 @@ async function adBlockerActive(): Promise<boolean> {
   } catch { return true }
 }
 export function AdsPage() {
-  const { earnInfo, watchAdReward, startEarnSession, toast, db, user, t } = useApp()
+  const { earnInfo, watchAdReward, startEarnSession, toast, user, t } = useApp()
   const info = earnInfo()
-  const left = ADS_PER_DAY - info.ads
+  const adsPerDay = info.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
+  const left = Math.max(0, adsPerDay - info.ads)
   // A watched-but-unclaimed ad locks the next watch until it is claimed —
   // the lock survives leaving and re-entering the page.
   const pendingKey = 'nw.adPending.' + (user?.id ?? '')
@@ -285,7 +286,7 @@ export function AdsPage() {
   return (
     <div>
       <BackLink />
-      <PageHead title="View Ads" sub={`Watch a short ad and earn ${fmtPts(bdtToPtsDisplay(2, db.settings.bdtPerUsd, info.pointsPerUsd))}–${fmtPts(bdtToPtsDisplay(8, db.settings.bdtPerUsd, info.pointsPerUsd))} each time. ${left} of ${ADS_PER_DAY} left today.`} />
+      <PageHead title="View Ads" sub={`Watch a short ad and earn ${fmtPts(info.adTasks?.rewardPts ?? 50)} each time. ${left} of ${adsPerDay} left today.`} />
       <EarnSummary />
       <Card className="p-5 lg:max-w-xl lg:mx-auto">
         <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 text-center">Advertisement</p>
@@ -294,7 +295,7 @@ export function AdsPage() {
           {phase === 'watching' && <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25"><div className="h-full bg-violet-500 transition-all" style={{ width: progress + '%' }} /></div>}
         </div>
         {phase === 'watching' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">Your ad is playing — keep this page open…</p>}
-        <div className="mt-4"><Pips total={ADS_PER_DAY} used={info.ads} /><p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5">{info.ads} of {ADS_PER_DAY} ads watched today</p></div>
+        <div className="mt-4"><Pips total={adsPerDay} used={Math.min(info.ads, adsPerDay)} /><p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5">{info.ads} of {adsPerDay} ads watched today</p></div>
         {phase === 'watching' && <p className="text-center text-sm font-bold text-slate-500 dark:text-slate-400 mt-4">Watching ad… {Math.ceil((100 - progress) / 10)}s</p>}
         {phase === 'idle' && <Btn className="w-full py-3.5 mt-4" busy={checking} disabled={left <= 0 || checking} onClick={watch}>{left <= 0 ? 'No ads left today' : checking ? 'Checking…' : '▶ Watch ad (10s)'}</Btn>}
         {phase === 'done' && <Btn className="w-full py-3.5 mt-4" busy={claiming} disabled={claiming} onClick={claim}>{claiming ? 'Claiming…' : 'Claim reward'}</Btn>}
@@ -367,86 +368,100 @@ export function SpinPage() {
   )
 }
 
-/* ---------------- Complete Tasks ---------------- */
+/* ---------------- Complete Tasks ----------------
+   Verified (once) + Daily (fact-checked, resets daily) + Ad tasks.
+   No honor-system social tasks — every claim is server-verified. */
 export function TasksPage() {
-  const { earnInfo, completeEarnTask, completePromoTask, toast, db, user, t } = useApp()
+  const { earnInfo, completeDailyTask, completePromoTask, watchAdReward, toast, t } = useApp()
   const navigate = useNavigate()
   const info = earnInfo()
-  const [phase, setPhase] = useState<Record<string, number>>({})
-  const timers = useRef<Record<string, ReturnType<typeof setInterval>>>({})
-  useEffect(() => () => { Object.values(timers.current).forEach(clearInterval) }, [])
-  const start = (id: string) => {
-    setPhase(p => ({ ...p, [id]: 5 }))
-    timers.current[id] = setInterval(() => {
-      setPhase(p => {
-        const v = (p[id] ?? 0) - 1
-        if (v <= 0) { clearInterval(timers.current[id]); return { ...p, [id]: 0 } }
-        return { ...p, [id]: v }
-      })
-    }, 1000)
-  }
   const [claimingId, setClaimingId] = useState<string | null>(null)
-  const claim = async (id: string) => {
+  const [adOpen, setAdOpen] = useState(false)
+  const promo = info.promoTasks ?? []
+  const daily = info.dailyTasks ?? []
+  const adPerDay = info.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
+  const adLeft = info.adTasks?.left ?? Math.max(0, adPerDay - info.ads)
+  const adReward = info.adTasks?.rewardPts ?? 50
+  const verifiedDone = promo.filter(x => x.claimed).length
+  const dailyDone = daily.filter(x => x.claimed).length
+  const claimDaily = async (id: string, title: string) => {
     if (claimingId) return
-    setClaimingId(id)
-    const r = await completeEarnTask(id).finally(() => setClaimingId(null))
+    setClaimingId('daily:' + id)
+    const r = await completeDailyTask(id).finally(() => setClaimingId(null))
     if (r.err) return toast({ kind: 'error', title: r.err })
-    toast({ kind: 'success', title: 'Task reward ✓', body: (EARN_TASKS.find(x => x.id === id)?.title ?? id) + ' · +' + fmtPts(r.points ?? 0) })
+    toast({ kind: 'success', title: 'Daily task ✓', body: title + ' · +' + fmtPts(r.points ?? 0) })
   }
+  const claimPromo = async (id: string, title: string) => {
+    if (claimingId) return
+    setClaimingId('promo:' + id)
+    const r = await completePromoTask(id).finally(() => setClaimingId(null))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    toast({ kind: 'success', title: 'Verified task ✓', body: title + ' · +' + fmtPts(r.points ?? 0) })
+  }
+  const claimAd = async (token?: string) => {
+    setAdOpen(false)
+    if (claimingId) return
+    setClaimingId('ad')
+    const r = await watchAdReward(token).finally(() => setClaimingId(null))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    toast({ kind: 'success', title: 'Ad task ✓', body: '+' + fmtPts(r.points ?? 0) + ' · ' + (r.left ?? 0) + ' ' + t('earn_left_today') })
+  }
+  const sectionHead = (title: string, sub: string) => (
+    <><h3 className="font-extrabold mt-6 mb-1">{title}</h3><p className="text-xs text-slate-500 dark:text-slate-400 mb-3">{sub}</p></>
+  )
   return (
     <div>
       <BackLink />
-      <PageHead title="Complete Tasks" sub="Finish simple tasks and earn points for each one. Tasks can be completed once." />
+      <PageHead title={t('earn_tasks_title')} sub={t('earn_verified_sub')} />
       <EarnSummary />
-      <Card className="p-4 mb-4">
-        <div className="flex justify-between text-xs font-bold text-slate-500 dark:text-slate-400 mb-2"><span>{info.tasksDone.length} of {EARN_TASKS.length} tasks completed</span><span>Total value {fmtPts(bdtToPtsDisplay(EARN_TASKS.reduce((a, x) => a + x.reward, 0), db.settings.bdtPerUsd, info.pointsPerUsd))}</span></div>
-        <Pips total={EARN_TASKS.length} used={info.tasksDone.length} color="bg-emerald-500" />
-      </Card>
+      {sectionHead(t('earn_verified_title') + ' · ' + verifiedDone + '/' + promo.length, t('earn_verified_sub'))}
       <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
-        {EARN_TASKS.map(task => {
-          const gateReady = task.id === 'first_deposit' ? !!user?.hasDeposited : task.id === 'install_app' ? !!user?.appBonusAt : null
-          const goLink = task.id === 'first_deposit' ? '/add' : task.id === 'install_app' ? '/install' : null
-          const done = info.tasksDone.includes(task.id)
-          const counting = phase[task.id] !== undefined && phase[task.id] > 0
-          const ready = phase[task.id] === 0
-          return (
-            <Card key={task.id} className="p-4 flex items-center gap-3">
-              <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">{task.icon}</span>
-              <div className="flex-1 min-w-0">
-                <p className="font-bold text-sm">{task.title}</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
-                <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(bdtToPtsDisplay(task.reward, db.settings.bdtPerUsd, info.pointsPerUsd))}</p>
-              </div>
-              {done ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ Done</span>
-                : counting ? <Btn className="shrink-0" disabled>Verifying… {phase[task.id]}s</Btn>
-                : gateReady === false && goLink ? <Btn className="shrink-0" onClick={() => navigate(goLink)}>Start</Btn>
-                : gateReady === true || ready ? <Btn className="shrink-0" busy={claimingId === task.id} disabled={claimingId === task.id} onClick={() => claim(task.id)}>{claimingId === task.id ? 'Claiming…' : 'Claim ' + fmtPts(bdtToPtsDisplay(task.reward, db.settings.bdtPerUsd, info.pointsPerUsd))}</Btn>
-                : <Btn className="shrink-0" onClick={() => start(task.id)}>Start</Btn>}
-            </Card>
-          )
-        })}
+        {promo.map(task => (
+          <Card key={task.id} className="p-4 flex items-center gap-3">
+            <span className="text-2xl w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center shrink-0">🏆</span>
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-sm">{task.title}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
+              <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
+            </div>
+            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
+              : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={() => void claimPromo(task.id, task.title)}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : task.id === 'install_app' ? <Btn className="shrink-0" onClick={() => navigate('/install')}>{t('earn_go')}</Btn>
+              : <span className="font-bold text-slate-400 text-sm shrink-0">🔒 {t('earn_locked')}</span>}
+          </Card>
+        ))}
       </div>
-      {(info.promoTasks?.length ?? 0) > 0 && (
-        <>
-          <h3 className="font-extrabold mt-6 mb-1">{t('earn_promo_title')}</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">{t('earn_promo_sub')}</p>
-          <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
-            {info.promoTasks!.map(task => (
-              <Card key={task.id} className="p-4 flex items-center gap-3">
-                <span className="text-2xl w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center shrink-0">🏆</span>
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold text-sm">{task.title}</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
-                  <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
-                </div>
-                {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
-                  : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={async () => { setClaimingId('promo:' + task.id); const r = await completePromoTask(task.id).finally(() => setClaimingId(null)); if (r.err) return toast({ kind: 'error', title: r.err }); toast({ kind: 'success', title: 'Promo task ✓', body: task.title + ' · +' + fmtPts(r.points ?? 0) }) }}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
-                  : <span className="font-bold text-slate-400 text-sm shrink-0">🔒 {t('earn_locked')}</span>}
-              </Card>
-            ))}
+      {sectionHead(t('earn_daily_tasks_title') + ' · ' + dailyDone + '/' + daily.length, t('earn_daily_tasks_sub'))}
+      <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
+        {daily.map(task => (
+          <Card key={task.id} className="p-4 flex items-center gap-3">
+            <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">📅</span>
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-sm">{task.title}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{task.desc}</p>
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{Math.min(task.progress, task.target).toLocaleString('en-US', { maximumFractionDigits: 2 })} / {task.target} {task.unit}</p>
+              <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
+            </div>
+            {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
+              : task.eligible ? <Btn className="shrink-0" busy={claimingId === 'daily:' + task.id} disabled={!!claimingId} onClick={() => void claimDaily(task.id, task.title)}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : <Btn className="shrink-0" variant="outline" onClick={() => navigate(task.to)}>{t('earn_go')}</Btn>}
+          </Card>
+        ))}
+      </div>
+      {sectionHead(t('earn_ad_tasks_title') + ' · ' + info.ads + '/' + adPerDay, t('earn_ad_tasks_sub'))}
+      <Card className="p-4">
+        <div className="flex items-center gap-3">
+          <span className="text-2xl w-11 h-11 rounded-2xl bg-cyan-50 dark:bg-cyan-500/10 flex items-center justify-center shrink-0">📺</span>
+          <div className="flex-1 min-w-0">
+            <p className="font-bold text-sm">{t('earn_watch_ad')}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{adLeft} {t('earn_left_today')}</p>
+            <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(adReward)}</p>
           </div>
-        </>
-      )}
+          <Btn className="shrink-0" busy={claimingId === 'ad'} disabled={!!claimingId || adLeft <= 0} onClick={() => setAdOpen(true)}>{adLeft <= 0 ? '✓ ' + t('earn_claimed') : t('earn_watch_ad')}</Btn>
+        </div>
+        <div className="mt-3"><Pips total={adPerDay} used={Math.min(info.ads, adPerDay)} /></div>
+      </Card>
+      <AdStep kind="ad" open={adOpen} onDone={token => void claimAd(token)} onCancel={() => setAdOpen(false)} />
       <EarnHistory />
     </div>
   )

@@ -79,6 +79,7 @@ export interface Loan {
 export interface LoanInfo { applicantName: string; phone: string; whatsapp: string; nid: string; photo: string; guarantorName: string; guarantorPhone: string; idType: string; idPhoto: string }
 
 export interface PromoTaskState { id: string; title: string; desc: string; pts: number; eligible: boolean; claimed: boolean }
+export interface DailyTaskState { id: string; title: string; desc: string; pts: number; to: string; progress: number; target: number; unit: string; eligible: boolean; claimed: boolean }
 export interface EarnState {
   userId: string; day: string; lastCheckin: string; streak: number; ads: number; spins: number; scratches: number; tasksDone: string[]; quizDay: string
   // Earn overhaul (2026-12-22): points, pool, gating, promo tasks, draw.
@@ -91,6 +92,8 @@ export interface EarnState {
   pool?: { budgetPts: number; spentPts: number; remainingPts: number; exhausted: boolean }
   ad?: { enabled: boolean; minSeconds: number; hasSnippet: boolean }
   promoTasks?: PromoTaskState[]
+  dailyTasks?: DailyTaskState[]
+  adTasks?: { perDay: number; rewardPts: number; doneToday: number; left: number }
   draw?: { prizePts: number; minDays: number; weekCheckins: number; eligible: boolean; nextDrawAt: string; lastWinner: { name: string; prizePts: number; weekKey: string; drawnAt: string } | null }
   recentLedger?: { deltaPts: number; reason: string; kind: string; createdAt: string }[]
 }
@@ -150,6 +153,7 @@ export interface Settings {
   earnPoolPct?: number; earnPoolFloorUsdt?: number; earnPoolCapUsdt?: number
   earnAdMinSeconds?: number; earnDrawPrizePts?: number; earnDrawMinDays?: number
   earnIpDailyPtsCap?: number; earnAdEnabled?: boolean; earnConvertRequiresDeposit?: boolean
+  earnDailyTaskPts?: number; earnAdTasksPerDay?: number; earnAdTaskPts?: number
   earnAdSnippetSet?: boolean; earnAdSnippet?: string
 }
 export interface Audit { id: string; actor: string; action: string; detail: string; createdAt: string }

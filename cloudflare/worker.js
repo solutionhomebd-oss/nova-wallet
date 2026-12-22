@@ -2174,12 +2174,13 @@ async function handleLoanFee(request, env, auth, body) {
 // Anti-scam: amounts are always server-decided (client sends only kind /
 // taskId / quiz answers / session token / idempotency key); per-day caps
 // are unique claim slots, not counters; IP velocity + per-IP daily
-// points cap; points balance CHECK >= 0 and guarded debits; honor tasks
-// stay the lowest value; admin point adjustments are audited.
+// points cap; points balance CHECK >= 0 and guarded debits; no
+// honor-system tasks exist (removed 2026-12-22: verified promo + daily
+// fact-checked tasks + ad tasks only); admin adjustments are audited.
 const EARN_CAPS = {
-  checkin: { perDay: 1 }, ad: { perDay: 10 },
+  checkin: { perDay: 1 }, ad: { perDay: 5 },
   spin: { perDay: 5 }, scratch: { perDay: 3 },
-  task: { perDay: 20 }, quiz: { perDay: 1 }, promo: { perDay: 20 },
+  daily: { perDay: 4 }, quiz: { perDay: 1 }, promo: { perDay: 20 },
 };
 const EARN_AD_KINDS = new Set(["checkin", "quiz", "scratch", "ad"]);
 const EARN_DEFAULTS = {
@@ -2188,6 +2189,7 @@ const EARN_DEFAULTS = {
   adEnabled: true, adSnippet: "", adMinSeconds: 8,
   drawPrizePts: 5000, drawMinDays: 5, ipDailyPtsCap: 5000,
   streakBonusPerDay: 10, streakBonusCap: 100,
+  dailyTaskPts: 100, adTasksPerDay: 5, adTaskPts: 50,
 };
 async function getEarnCfg(db) {
   const p = await getSettingKey(db, "earn", {});
@@ -2208,6 +2210,9 @@ async function getEarnCfg(db) {
     ipDailyPtsCap: Math.round(num(p.ipDailyPtsCap, 5000, 0, 10000000)),
     streakBonusPerDay: Math.round(num(p.streakBonusPerDay, 10, 0, 10000)),
     streakBonusCap: Math.round(num(p.streakBonusCap, 100, 0, 100000)),
+    dailyTaskPts: Math.round(num(p.dailyTaskPts, 100, 0, 1000000)),
+    adTasksPerDay: Math.round(num(p.adTasksPerDay, 5, 0, 100)),
+    adTaskPts: Math.round(num(p.adTaskPts, 50, 0, 1000000)),
   };
 }
 let _earnSchemaReady = null;
@@ -2411,16 +2416,37 @@ async function handleAppBonus(request, env, auth) {
 // Earn rewards are decided ENTIRELY server-side: the client only says
 // which activity it did. Legacy BDT amounts mirror the app's earn config
 // (src/lib/earn.ts) and convert to points at the live rate.
-const EARN_TASKS_SERVER = {
-  first_deposit: { reward: 25, title: "Task reward: Make your first deposit" },
-  install_app: { reward: 15, title: "Task reward: Install the NovaWallet app" },
-  yt: { reward: 15, title: "Task reward: Subscribe on YouTube" },
-  tg: { reward: 10, title: "Task reward: Join Telegram community" },
-  fb: { reward: 10, title: "Task reward: Follow on Facebook" },
-  tutorial: { reward: 20, title: "Task reward: Watch the app tutorial" },
-  share: { reward: 12, title: "Task reward: Share NovaWallet" },
-  rate: { reward: 25, title: "Task reward: Rate us 5 stars" },
+// Daily tasks (2026-12-22 reform): verified against today's D1 facts,
+// claimable once per task per Dhaka day, points from the daily pool.
+// Targets are USDT-denominated (converted at the live rate server-side);
+// the trade task counts completed trade/swap rows.
+const DAILY_TASKS_SERVER = {
+  send_10: { title: "Send 10 USDT today", desc: "Send at least 10 USDT to another NovaWallet user", target: 10, unit: "USDT", to: "/send" },
+  trade_today: { title: "Make a trade today", desc: "Buy, sell or swap any coin", target: 1, unit: "trade", to: "/crypto" },
+  deposit_today: { title: "Deposit 10 USDT today", desc: "Add money and get it approved today", target: 10, unit: "USDT", to: "/add" },
+  stake_today: { title: "Stake 10 USDT today", desc: "Start a new stake of at least 10 USDT", target: 10, unit: "USDT", to: "/staking" },
 };
+async function dailyTaskFacts(db, uid, rate) {
+  const b = dhakaDayBounds();
+  const r = Number(rate) || 121;
+  const [sendRow, tradeRow, depRow, stakeRow] = await Promise.all([
+    db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM transactions WHERE user_id = ? AND category = 'send' AND status IN ('completed', 'held') AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first(),
+    db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category IN ('crypto_buy', 'crypto_sell', 'swap') AND status = 'completed' AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first(),
+    db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM transactions WHERE user_id = ? AND category = 'add_money' AND status IN ('completed', 'approved') AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first(),
+    db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM stakes WHERE user_id = ? AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first(),
+  ]);
+  const progress = {
+    send_10: Number(sendRow?.t || 0) / r,
+    trade_today: Number(tradeRow?.c || 0),
+    deposit_today: Number(depRow?.t || 0) / r,
+    stake_today: Number(stakeRow?.t || 0) / r,
+  };
+  return Object.fromEntries(Object.entries(DAILY_TASKS_SERVER).map(([id, t]) => [id, {
+    progress: Math.round(progress[id] * 100) / 100,
+    target: t.target,
+    eligible: progress[id] >= t.target,
+  }]));
+}
 // Promo tasks: verified against D1 facts, points fixed server-side,
 // claimable once each, exempt from the daily pool (marketing cost with
 // a hard once-only cap per account).
@@ -2519,9 +2545,9 @@ async function loadEarnState(db, uid) {
     const cfg = await getEarnCfg(db);
     const settings = await getSettings(db);
     const rate = settings.bdtPerUsd;
-    const [ledgerRows, legacyRows, pts, pool, elig, facts, drawRow, promoRows, recentRows] = await Promise.all([
-      db.prepare("SELECT kind, claim_key, created_at FROM earn_ledger WHERE user_id = ? AND delta_pts >= 0 AND (created_at >= ? OR kind IN ('checkin', 'task', 'promo')) ORDER BY created_at DESC LIMIT 1000").bind(uid, b.start).all(),
-      db.prepare("SELECT note, title, created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note IN ('earn:checkin', 'earn:task') ORDER BY created_at DESC LIMIT 1000").bind(uid).all(),
+    const [ledgerRows, legacyRows, pts, pool, elig, facts, drawRow, promoRows, recentRows, dailyFacts] = await Promise.all([
+      db.prepare("SELECT kind, claim_key, created_at FROM earn_ledger WHERE user_id = ? AND delta_pts >= 0 AND (created_at >= ? OR kind IN ('checkin', 'promo')) ORDER BY created_at DESC LIMIT 1000").bind(uid, b.start).all(),
+      db.prepare("SELECT note, title, created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:checkin' ORDER BY created_at DESC LIMIT 1000").bind(uid).all(),
       earnPointsBalance(db, uid),
       ensureEarnPool(db, cfg, rate),
       earnEligibility(db, uid),
@@ -2529,15 +2555,16 @@ async function loadEarnState(db, uid) {
       db.prepare("SELECT * FROM earn_draws ORDER BY week_key DESC LIMIT 1").bind().first(),
       db.prepare("SELECT claim_key FROM earn_ledger WHERE user_id = ? AND kind = 'promo'").bind(uid).all(),
       db.prepare("SELECT delta_pts, reason, kind, created_at FROM earn_ledger WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10").bind(uid).all(),
+      dailyTaskFacts(db, uid, rate),
     ]);
     const dayOf = (r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10);
     const checkinDays = new Set();
-    const taskIds = new Set();
+    const dailyClaimed = new Set();
     let adsToday = 0, spinsToday = 0, scratchesToday = 0, quizPlayedToday = false;
     for (const r of ledgerRows.results) {
       const d = dayOf(r);
       if (r.kind === "checkin") checkinDays.add(d);
-      else if (r.kind === "task" && r.claim_key) taskIds.add(String(r.claim_key).split(":")[2] || "");
+      else if (d === b.day && r.kind === "daily" && r.claim_key) dailyClaimed.add(String(r.claim_key).split(":")[3] || "");
       else if (d === b.day && r.kind === "ad") adsToday++;
       else if (d === b.day && r.kind === "spin") spinsToday++;
       else if (d === b.day && r.kind === "scratch") scratchesToday++;
@@ -2545,10 +2572,6 @@ async function loadEarnState(db, uid) {
     }
     for (const r of legacyRows.results) {
       if (r.note === "earn:checkin") checkinDays.add(dayOf(r));
-      else if (r.note === "earn:task") {
-        const hit = Object.entries(EARN_TASKS_SERVER).find(([, t]) => t.title === r.title);
-        if (hit) taskIds.add(hit[0]);
-      }
     }
     const checkedInToday = checkinDays.has(b.day);
     const yesterday = dhakaDayBounds(-1).day;
@@ -2558,7 +2581,7 @@ async function loadEarnState(db, uid) {
       while (checkinDays.has(dhakaDayBounds(offset).day)) { streak++; offset--; }
     }
     const sortedCheckins = [...checkinDays].sort();
-    const tasksDone = [...taskIds].filter(Boolean);
+    const tasksDone = [...dailyClaimed].filter(Boolean);
     const promoDone = new Set(promoRows.results.map((r) => String(r.claim_key || "").split(":")[2] || ""));
     const week = dhakaWeek(0);
     const weekCheckins = [...checkinDays].filter((d) => d >= week.key).length;
@@ -2588,6 +2611,15 @@ async function loadEarnState(db, uid) {
         id, title: t.title, desc: t.desc, pts: id === "install_app" ? 2 * cfg.pointsPerUsd : t.pts,
         eligible: promoEligible(id, facts), claimed: id === "install_app" ? facts.installed : promoDone.has(id),
       })),
+      dailyTasks: Object.entries(DAILY_TASKS_SERVER).map(([id, t]) => ({
+        id, title: t.title, desc: t.desc, pts: cfg.dailyTaskPts, to: t.to,
+        progress: dailyFacts[id]?.progress ?? 0, target: t.target, unit: t.unit,
+        eligible: !!dailyFacts[id]?.eligible, claimed: dailyClaimed.has(id),
+      })),
+      adTasks: {
+        perDay: cfg.adTasksPerDay, rewardPts: cfg.adTaskPts,
+        doneToday: adsToday, left: Math.max(0, cfg.adTasksPerDay - adsToday),
+      },
       draw: {
         prizePts: cfg.drawPrizePts, minDays: cfg.drawMinDays,
         weekCheckins, eligible: weekCheckins >= cfg.drawMinDays,
@@ -2650,8 +2682,8 @@ async function handleEarnClaim(request, env, auth, body) {
   } else if (kind === "ad") {
     const lastAd = await db.prepare("SELECT MAX(created_at) AS last FROM earn_ledger WHERE user_id = ? AND kind = 'ad'").bind(auth.uid).first();
     if (lastAd?.last && Date.now() - Date.parse(isoOf(lastAd.last)) < 8000) return apiErr(request, "too_soon", "Please watch the ad fully before claiming again.", 400);
-    bdtAmount = 2 + cryptoRandInt(7);
-    title = "Watched ad reward";
+    fixedPts = cfg.adTaskPts;
+    title = "Ad task reward";
   } else if (kind === "spin") {
     const index = cryptoRandInt(WHEEL_PRIZES_SERVER.length);
     bdtAmount = WHEEL_PRIZES_SERVER[index];
@@ -2669,23 +2701,17 @@ async function handleEarnClaim(request, env, auth, body) {
     title = "Daily quiz reward (" + correct + "/" + quiz.length + " correct)";
     extra.correct = correct;
     claimKey = "quiz:" + auth.uid + ":" + b.day;
-  } else if (kind === "task") {
+  } else if (kind === "daily") {
     const taskId = String(body.taskId || "");
-    const task = EARN_TASKS_SERVER[taskId];
+    const task = DAILY_TASKS_SERVER[taskId];
     if (!task) return apiErr(request, "invalid_request", "Unknown task.", 400);
-    if (taskId === "first_deposit" && !elig.hasDeposit) {
-      return apiErr(request, "task_locked", "Make your first deposit first \u2014 this task unlocks once a deposit is approved.", 400);
+    const facts = await dailyTaskFacts(db, auth.uid, rate);
+    if (!facts[taskId]?.eligible) {
+      return apiErr(request, "task_locked", "This daily task is not complete yet \u2014 finish it first, then claim.", 400);
     }
-    if (taskId === "install_app") {
-      const uu = await db.prepare("SELECT app_bonus_at AS ab FROM users WHERE id = ?").bind(auth.uid).first();
-      if (!uu?.ab) return apiErr(request, "task_locked", "Install the app and claim your install bonus first.", 400);
-    }
-    // Legacy money-era completion also counts as done.
-    const legacy = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?").bind(auth.uid, task.title).first();
-    if (Number(legacy?.c || 0) > 0) return apiErr(request, "already_claimed", "Task already completed.", 400);
-    bdtAmount = task.reward;
-    title = task.title;
-    claimKey = "task:" + auth.uid + ":" + taskId;
+    fixedPts = cfg.dailyTaskPts;
+    title = "Daily task: " + task.title;
+    claimKey = "daily:" + auth.uid + ":" + b.day + ":" + taskId;
   } else if (kind === "promo") {
     const taskId = String(body.taskId || "");
     const task = PROMO_TASKS_SERVER[taskId];
@@ -2702,9 +2728,10 @@ async function handleEarnClaim(request, env, auth, body) {
   // cannot both take the same slot and the cap cannot be exceeded.
   if (!claimKey) {
     const used = await todayCount(kind);
-    if (used >= cap.perDay) return apiErr(request, "daily_limit", "Daily limit reached for this reward.", 400);
+    const perDay = kind === "ad" ? cfg.adTasksPerDay : cap.perDay;
+    if (used >= perDay) return apiErr(request, "daily_limit", "Daily limit reached for this reward.", 400);
     claimKey = kind + ":" + auth.uid + ":" + b.day + ":" + (used + 1);
-  } else if (kind === "task" || kind === "promo") {
+  } else if (kind === "daily" || kind === "promo") {
     const used = await todayCount(kind);
     if (used >= cap.perDay) return apiErr(request, "daily_limit", "Daily limit reached for this reward.", 400);
   }
@@ -2740,8 +2767,8 @@ async function handleEarnClaim(request, env, auth, body) {
       return apiErr(request, "pool_exhausted", "Today's reward pool is finished \u2014 rewards refill tomorrow. Thank you for understanding.", 400);
     }
     if (res.error === "already_claimed") {
-      return apiErr(request, kind === "task" || kind === "promo" ? "already_claimed" : "daily_limit",
-        kind === "task" || kind === "promo" ? "Task already completed." : "Daily limit reached for this reward.", 400);
+      return apiErr(request, kind === "daily" || kind === "promo" ? "already_claimed" : "daily_limit",
+        kind === "daily" || kind === "promo" ? "Task already completed." : "Daily limit reached for this reward.", 400);
     }
     if (res.error === "idempotent_replay") {
       const claimState = await loadState(db, auth.uid, true);
@@ -3068,6 +3095,7 @@ async function loadContent(db, newsLimit = 50) {
       earnAdMinSeconds: earnCfg.adMinSeconds, earnDrawPrizePts: earnCfg.drawPrizePts,
       earnDrawMinDays: earnCfg.drawMinDays, earnIpDailyPtsCap: earnCfg.ipDailyPtsCap,
       earnAdEnabled: earnCfg.adEnabled, earnConvertRequiresDeposit: earnCfg.convertRequiresDeposit,
+      earnDailyTaskPts: earnCfg.dailyTaskPts, earnAdTasksPerDay: earnCfg.adTasksPerDay, earnAdTaskPts: earnCfg.adTaskPts,
       earnAdSnippetSet: !!earnCfg.adSnippet,
     },
     news: newsRows.results.map((n) => ({
@@ -4391,6 +4419,9 @@ async function handleAdminSettings(request, env, auth, body) {
     range("earnDrawPrizePts", "Earn draw prize points", 0, 10000000),
     range("earnDrawMinDays", "Earn draw minimum check-in days", 1, 7),
     range("earnIpDailyPtsCap", "Earn per-IP daily points cap", 0, 10000000),
+    range("earnDailyTaskPts", "Earn daily task reward points", 0, 1000000),
+    range("earnAdTasksPerDay", "Earn ad tasks per day", 0, 100),
+    range("earnAdTaskPts", "Earn ad task reward points", 0, 1000000),
   ]) if (e) return bad(e);
   if (s.earnAdEnabled != null && typeof s.earnAdEnabled !== "boolean") return bad("Earn ads enabled must be true or false.");
   if (s.earnConvertRequiresDeposit != null && typeof s.earnConvertRequiresDeposit !== "boolean") return bad("Earn convert-requires-deposit must be true or false.");
@@ -4523,7 +4554,7 @@ async function handleAdminSettings(request, env, auth, body) {
     note("firstDepositBonusPct", curPromo.firstDepositBonusPct ?? 100, v.firstDepositBonusPct);
     note("firstDepositBonusCapUsdt", curPromo.firstDepositBonusCapUsdt ?? 100, v.firstDepositBonusCapUsdt);
   }
-  const earnKeys = ["earnPointsPerUsd", "earnMinConvertPts", "earnReducedRatePct", "earnPoolPct", "earnPoolFloorUsdt", "earnPoolCapUsdt", "earnAdMinSeconds", "earnDrawPrizePts", "earnDrawMinDays", "earnIpDailyPtsCap", "earnAdEnabled", "earnConvertRequiresDeposit", "earnAdSnippet"];
+  const earnKeys = ["earnPointsPerUsd", "earnMinConvertPts", "earnReducedRatePct", "earnPoolPct", "earnPoolFloorUsdt", "earnPoolCapUsdt", "earnAdMinSeconds", "earnDrawPrizePts", "earnDrawMinDays", "earnIpDailyPtsCap", "earnAdEnabled", "earnConvertRequiresDeposit", "earnAdSnippet", "earnDailyTaskPts", "earnAdTasksPerDay", "earnAdTaskPts"];
   if (earnKeys.some((k) => s[k] != null)) {
     const v = {
       pointsPerUsd: s.earnPointsPerUsd ?? curEarn.pointsPerUsd ?? 1000,
@@ -4539,6 +4570,9 @@ async function handleAdminSettings(request, env, auth, body) {
       adEnabled: s.earnAdEnabled ?? curEarn.adEnabled ?? true,
       convertRequiresDeposit: s.earnConvertRequiresDeposit ?? curEarn.convertRequiresDeposit ?? true,
       adSnippet: s.earnAdSnippet ?? curEarn.adSnippet ?? "",
+      dailyTaskPts: s.earnDailyTaskPts ?? curEarn.dailyTaskPts ?? 100,
+      adTasksPerDay: s.earnAdTasksPerDay ?? curEarn.adTasksPerDay ?? 5,
+      adTaskPts: s.earnAdTaskPts ?? curEarn.adTaskPts ?? 50,
     };
     writes.push(["earn", v]);
     // Audit every change except the snippet body (length only).

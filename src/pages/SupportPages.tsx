@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, BookOpen, Check, Info, KeyRound, Loader2, Lock, Mail, MoreVertical, ShieldCheck, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost } from '../lib/api'
-import { Avatar, Badge, Btn, Card, Empty, MsgTicks } from '../components/ui'
+import { Avatar, Badge, Btn, Card, Empty, MsgTicks, OtpBoxes } from '../components/ui'
 import LogoLoader from '../components/LogoLoader'
 import { fmtDateLocale, fmtTimeLocale, humanLabel, isNonLatinLang } from '../lib/i18n'
 import type { SupportTicket } from '../lib/types'
@@ -34,7 +34,7 @@ function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: s
     return () => window.clearTimeout(id)
   }, [pin])
   if (selfFrom === 'admin') return (
-    <div className="flex justify-center px-2">
+    <div className="flex justify-center px-2 shrink-0">
       <div className="text-center px-5 py-3.5 rounded-3xl bg-slate-300/75 dark:bg-slate-600/75 text-slate-700 dark:text-slate-100 max-w-[86%]">
         <p className={`text-[11px] font-extrabold ${isNonLatinLang(lang) ? '' : 'uppercase tracking-wide'} opacity-90 flex items-center justify-center gap-1.5`}><Lock size={13} aria-hidden /> Transaction PIN sent to the user</p>
         <p className="text-2xl font-extrabold tracking-[0.35em] mt-1">****</p>
@@ -54,7 +54,7 @@ function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: s
     setBusy(false)
   }
   return (
-    <div className="flex justify-center px-2">
+    <div className="flex justify-center px-2 shrink-0">
       <button onClick={reveal} className="text-center px-5 py-3.5 rounded-3xl bg-slate-300/75 dark:bg-slate-600/75 text-slate-700 dark:text-slate-100 max-w-[86%]">
         <p className={`text-[11px] font-extrabold ${isNonLatinLang(lang) ? '' : 'uppercase tracking-wide'} opacity-90 flex items-center justify-center gap-1.5`}><Lock size={13} aria-hidden /> {t('pin_title')}</p>
         <p className="text-2xl font-extrabold tracking-[0.35em] mt-1">{pin ?? '****'}</p>
@@ -83,21 +83,21 @@ function ChatMessages({ tk, selfFrom, otherName }: { tk: SupportTicket; selfFrom
       {tk.messages.map(m => {
         const day = dayLabel(m.at)
         const sep = day !== lastDay ? (lastDay = day, (
-          <div key={'sep-' + m.id} className="flex justify-center py-1" aria-hidden>
+          <div key={'sep-' + m.id} className="flex justify-center py-1 shrink-0" aria-hidden>
             <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-slate-200/80 dark:bg-slate-700/70 text-slate-600 dark:text-slate-200">{day}</span>
           </div>
         )) : null
         const body = (() => {
         if (m.from === 'system' && m.text.startsWith('PINSECURE::')) return <PinCard key={m.id} messageId={m.id} ticketId={tk.id} pinAvailable={m.pinAvailable} selfFrom={selfFrom} />
         if (m.from === 'system') return (
-          <div key={m.id} className="flex justify-center px-2">
+          <div key={m.id} className="flex justify-center px-2 shrink-0">
             <p className="text-center text-xs font-semibold leading-relaxed px-4 py-2 rounded-2xl bg-slate-300/75 dark:bg-slate-600/75 text-slate-700 dark:text-slate-100 max-w-[86%]">{m.text}</p>
           </div>
         )
         const mine = m.from === selfFrom
         return (
-          <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-sm ${mine ? 'bg-violet-600 text-white rounded-br-md' : 'bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 rounded-bl-md'}`}>
+          <div key={m.id} className={`flex shrink-0 ${mine ? 'justify-end' : 'justify-start'}`}>
+            <div className={`max-w-[82%] min-w-0 px-3.5 py-2.5 rounded-2xl text-sm ${mine ? 'bg-violet-600 text-white rounded-br-md' : 'bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 rounded-bl-md'}`}>
               {!mine && <p className="text-[10px] font-extrabold text-violet-500 mb-0.5">{m.from === 'admin' ? t('chat_team') : otherName}</p>}
               <p className="whitespace-pre-wrap break-words">{m.text}</p>
               <p className={`text-[10px] font-semibold mt-1 ${mine ? 'text-violet-100' : 'text-slate-500 dark:text-slate-400'}`}>
@@ -111,7 +111,7 @@ function ChatMessages({ tk, selfFrom, otherName }: { tk: SupportTicket; selfFrom
           </div>
         )
         })()
-        return <div key={m.id} className="contents">{sep}{body}</div>
+        return <Fragment key={m.id}>{sep}{body}</Fragment>
       })}
     </>
   )
@@ -239,7 +239,14 @@ export function SupportChatPage() {
   const { ticketId } = useParams()
   const tk = user ? db.tickets.find(x => x.id === ticketId && x.userId === user.id) : undefined
   const { text, setText, sending, send } = useChatSend(tk, 'user')
-  const scrollRef = useScrollToBottom(tk?.messages.length)
+  const scrollRef = useScrollToBottom((tk?.messages.length ?? 0) + ':' + (tk?.verifyStatus ?? ''))
+  const [code, setCode] = useState('')
+  const [codeBusy, setCodeBusy] = useState(false)
+  const submitCode = (v: string) => {
+    if (!tk || v.length !== 6 || codeBusy) return
+    setCodeBusy(true)
+    void replyTicket(tk.id, v, 'user').finally(() => { setCodeBusy(false); setCode('') })
+  }
   useEffect(() => { if (ticketId) void markTicketRead(ticketId, false) }, [ticketId])
   if (!user) return null
   return (
@@ -254,7 +261,7 @@ export function SupportChatPage() {
         <Card className="p-6"><Empty title={t('chat_not_available')} body="This conversation may have been deleted, or it belongs to another account." /></Card>
       ) : (
         <>
-          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
+          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 flex flex-col gap-2.5 mb-3">
             <ChatMessages tk={tk} selfFrom="user" otherName="Support" />
           </div>
           {tk.status === 'resolved' ? (
@@ -269,9 +276,19 @@ export function SupportChatPage() {
               <p className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl px-3.5 py-3">{t('chat_closed_note')}</p>
             </div>
           ) : (
-            <div className="flex gap-2 shrink-0 items-end">
-              <Composer value={text} onChange={setText} onSend={send} placeholder={t('chat_placeholder')} />
-              <Btn className="px-5 shrink-0 min-h-11" busy={sending} disabled={sending || !text.trim()} title={!text.trim() ? t('message_word') : undefined} onClick={send}>{t('chat_send')}</Btn>
+            <div className="shrink-0">
+              {tk.verifyStatus === 'pending' && (
+                <div className="mb-3 rounded-3xl border border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 px-4 py-4">
+                  <OtpBoxes label={t('enter_code_6')} value={code} autoFocus
+                    onChange={v => { setCode(v); if (v.length === 6) submitCode(v) }}
+                    onEnter={() => submitCode(code)} />
+                  <Btn className="w-full mt-3 min-h-11" busy={codeBusy} disabled={codeBusy || code.length !== 6} onClick={() => submitCode(code)}>{t('verify_btn')}</Btn>
+                </div>
+              )}
+              <div className="flex gap-2 items-end">
+                <Composer value={text} onChange={setText} onSend={send} placeholder={t('chat_placeholder')} />
+                <Btn className="px-5 shrink-0 min-h-11" busy={sending} disabled={sending || !text.trim()} title={!text.trim() ? t('message_word') : undefined} onClick={send}>{t('chat_send')}</Btn>
+              </div>
             </div>
           )}
         </>
@@ -418,7 +435,7 @@ export function AdminSupportChatPage() {
         <Card className="p-6"><Empty title={t('chat_not_available')} body="This conversation may have been deleted." /></Card>
       ) : (
         <>
-          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
+          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 flex flex-col gap-2.5 mb-3">
             <ChatMessages tk={tk} selfFrom="admin" otherName={tku?.name ?? 'User'} />
           </div>
           {tk.status === 'resolved' ? (

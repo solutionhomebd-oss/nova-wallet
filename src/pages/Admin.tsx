@@ -307,10 +307,49 @@ interface AdminHealth {
   errors?: { last24h?: HealthNum; byEndpoint?: { endpoint?: string | null; count?: HealthNum }[] | null; recent?: { endpoint?: string | null; message?: string | null; createdAt?: string | null }[] | null }
   earn?: { poolTotalBdt?: HealthNum; poolSpentBdt?: HealthNum; poolRemainingBdt?: HealthNum; spentPct?: HealthNum; adSessionsToday?: HealthNum; pointsOutstanding?: HealthNum }
   db?: { users?: HealthNum; transactions?: HealthNum; notifications?: HealthNum; newUsers7d?: HealthNum; tx7d?: HealthNum }
+  checks?: HealthChecks
   security?: { pinLockoutsToday?: HealthNum; failedLoginsToday?: HealthNum; registrationsToday?: HealthNum; registrations7dAvg?: HealthNum; burst?: boolean | null }
 }
 
-function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: string }) {
+/* Detection checkbox beside every System Health item. System-detected
+   healthy => auto-ticked, disabled, "Detected by system". Warn/unknown/
+   down => admin may tick manually (acknowledge/verify), persisted
+   server-side, caption "Detected by admin" + time; untick removes it.
+   A manual tick never changes the item's real status colour. */
+type HealthChecks = Record<string, { by?: string; at?: string | null }>
+interface HealthCheckCtl { checks: HealthChecks; busyKey: string | null; onToggle: (key: string, checked: boolean) => void }
+function HealthDetectCheck({ itemKey, label, systemOk, ctl, lang }: { itemKey: string; label: string; systemOk: boolean; ctl: HealthCheckCtl; lang: string }) {
+  const admin = ctl.checks[itemKey]
+  const busy = ctl.busyKey === itemKey
+  const checked = systemOk || !!admin
+  const caption = systemOk
+    ? 'Detected by system'
+    : admin
+      ? 'Detected by admin' + (admin.at ? ' · ' + fmtDateLocale(admin.at, lang, true) : '')
+      : 'Not detected yet'
+  return (
+    <div className="shrink-0 flex flex-col items-end min-w-0">
+      <label
+        className={`flex items-center gap-1.5 min-h-11 px-1 -my-1.5 rounded-xl ${systemOk ? 'cursor-default' : 'cursor-pointer'}`}
+        title={systemOk ? label + ' — detected healthy by the system' : admin ? label + ' — verified by admin. Untick to remove.' : label + ' — tick to mark as verified by admin'}
+      >
+        <span className="sr-only">{label} verified</span>
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={systemOk || busy}
+          onChange={e => ctl.onToggle(itemKey, e.target.checked)}
+          aria-label={label + (systemOk ? ' — detected by system' : ' — mark detected by admin')}
+          className="w-6 h-6 shrink-0 accent-emerald-600 disabled:opacity-100 cursor-pointer disabled:cursor-default"
+        />
+        {busy && <Loader2 size={14} className="animate-spin text-slate-400" aria-hidden />}
+      </label>
+      <p className={`text-[11px] font-semibold leading-tight text-right max-w-[11rem] break-words ${systemOk ? 'text-emerald-600 dark:text-emerald-400' : admin ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400 dark:text-slate-500'}`}>{caption}</p>
+    </div>
+  )
+}
+
+function SystemHealthSection({ bdtPerUsd, lang, checkCtl, onChecksSync }: { bdtPerUsd: number; lang: string; checkCtl: HealthCheckCtl; onChecksSync: (c: HealthChecks) => void }) {
   const [data, setData] = useState<AdminHealth | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(true)
@@ -326,6 +365,7 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
         throw new Error('The server returned an empty health report.')
       }
       setData(payload); setErr('')
+      if (payload.checks && typeof payload.checks === 'object') onChecksSync(payload.checks)
     } catch (e: any) {
       setErr(e?.message || 'Could not load system health.')
     } finally { busyRef.current = false; setBusy(false) }
@@ -407,6 +447,10 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
   const sec = data?.security
   const regToday = num(sec?.registrationsToday)
   const regAvg = num(sec?.registrations7dAvg)
+  const pendingOk = pendingTiles.every(t => { const c = num(t.count); const h = num(t.oldestHours); return c != null && (c === 0 || (h != null && h <= 24)) })
+  const earnOk = spentPct != null && spentPct < 100
+  const dbOk = num(data?.db?.users) != null
+  const secOk = sec?.burst === false
 
   return (
     <section aria-label="System health" className="space-y-4">
@@ -468,10 +512,13 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
               const st = statusOf(svc)
               return (
                 <Card key={key} className="p-4 min-w-0">
-                  <p className="font-extrabold text-sm flex items-center gap-2 min-w-0">
-                    <span className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${statusMeta[st].dot}`} aria-hidden />
-                    <span className="break-words min-w-0">{name}</span>
-                  </p>
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <p className="font-extrabold text-sm flex items-center gap-2 min-w-0 pt-1">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${statusMeta[st].dot}`} aria-hidden />
+                      <span className="break-words min-w-0">{name}</span>
+                    </p>
+                    <HealthDetectCheck itemKey={'service.' + key} label={name} systemOk={st === 'ok'} ctl={checkCtl} lang={lang} />
+                  </div>
                   <p className="mt-2"><Badge tone={statusMeta[st].tone}>{statusMeta[st].label}</Badge></p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 break-words">{svc?.detail || 'No detail reported.'}</p>
                   {extra && <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums break-words">{extra}</p>}
@@ -483,13 +530,16 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
           <div className="grid lg:grid-cols-2 gap-4 items-start">
             {/* 2. Money reconciliation */}
             <Card className="p-5 min-w-0">
-              <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><Wallet size={16} className="text-violet-500" aria-hidden /> Money reconciliation
+              <div className="flex items-start justify-between gap-2">
+              <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><Wallet size={16} className="text-violet-500" aria-hidden /> Money reconciliation
                 {rec?.ok === true
                   ? <Badge tone="green"><Check size={12} aria-hidden /> Balanced</Badge>
                   : rec?.ok === false
                     ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Mismatch</Badge>
                     : <Badge tone="slate">Unknown</Badge>}
               </h4>
+              <HealthDetectCheck itemKey="reconciliation" label="Money reconciliation" systemOk={rec?.ok === true} ctl={checkCtl} lang={lang} />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">Total user balances against what the ledger says they should be.</p>
               <div className="grid grid-cols-1 min-[430px]:grid-cols-3 gap-3">
                 <div className={tileCls}><p className={labelCls}>User balances</p><div className="mt-1.5">{money(rec?.balancesBdt, 'font-extrabold text-lg')}</div></div>
@@ -519,7 +569,10 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
 
             {/* 3. Pending aging */}
             <Card className="p-5 min-w-0">
-              <h4 className="font-extrabold flex items-center gap-2"><Hourglass size={16} className="text-violet-500" aria-hidden /> Pending queues</h4>
+              <div className="flex items-start justify-between gap-2">
+                <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Hourglass size={16} className="text-violet-500" aria-hidden /> Pending queues</h4>
+                <HealthDetectCheck itemKey="pending" label="Pending queues" systemOk={pendingOk} ctl={checkCtl} lang={lang} />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">How many are waiting, and how long the oldest one has waited.</p>
               <div className="grid grid-cols-2 gap-3">
                 {pendingTiles.map(t => {
@@ -542,9 +595,12 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
 
           {/* 4. Server errors */}
           <Card className="p-5 min-w-0">
-            <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><AlertTriangle size={16} className="text-violet-500" aria-hidden /> Server errors
+            <div className="flex items-start justify-between gap-2">
+            <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><AlertTriangle size={16} className="text-violet-500" aria-hidden /> Server errors
               <Badge tone={num(errs?.last24h) == null ? 'slate' : (errs!.last24h as number) > 0 ? 'red' : 'green'}>{count(errs?.last24h)} in last 24h</Badge>
             </h4>
+            <HealthDetectCheck itemKey="errors" label="Server errors" systemOk={num(errs?.last24h) === 0} ctl={checkCtl} lang={lang} />
+            </div>
             {num(errs?.last24h) === 0 && recentErrs.length === 0 ? (
               <div className="mt-3"><Empty title="No server errors in last 24h" body="The API has not recorded any server-side errors in the past day." /></div>
             ) : (
@@ -582,7 +638,10 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
           <div className="grid lg:grid-cols-2 gap-4 items-start">
             {/* 5. Earn pool */}
             <Card className="p-5 min-w-0">
-              <h4 className="font-extrabold flex items-center gap-2"><Coins size={16} className="text-violet-500" aria-hidden /> Earn pool</h4>
+              <div className="flex items-start justify-between gap-2">
+                <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Coins size={16} className="text-violet-500" aria-hidden /> Earn pool</h4>
+                <HealthDetectCheck itemKey="earn" label="Earn pool" systemOk={earnOk} ctl={checkCtl} lang={lang} />
+              </div>
               <div className="flex items-end justify-between gap-3 mt-4">
                 <p className={labelCls}>Pool spent</p>
                 <p className="font-extrabold text-lg tabular-nums break-words">{spentPct == null ? '—' : (Math.round(spentPct * 10) / 10).toLocaleString('en-US') + '%'}</p>
@@ -602,7 +661,10 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
             <div className="space-y-4 min-w-0">
               {/* 6. Database */}
               <Card className="p-5 min-w-0">
-                <h4 className="font-extrabold flex items-center gap-2"><Database size={16} className="text-violet-500" aria-hidden /> Database</h4>
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="font-extrabold flex items-center gap-2 min-w-0 pt-1"><Database size={16} className="text-violet-500" aria-hidden /> Database</h4>
+                  <HealthDetectCheck itemKey="database" label="Database" systemOk={dbOk} ctl={checkCtl} lang={lang} />
+                </div>
                 <div className="grid grid-cols-2 min-[430px]:grid-cols-3 gap-3 mt-4">
                   <div className={tileCls}><p className={labelCls}>Users</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(data.db?.users)}</p></div>
                   <div className={tileCls}><p className={labelCls}>Transactions</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(data.db?.transactions)}</p></div>
@@ -614,13 +676,16 @@ function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: str
 
               {/* 7. Security */}
               <Card className="p-5 min-w-0">
-                <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><ShieldCheck size={16} className="text-violet-500" aria-hidden /> Security
+                <div className="flex items-start justify-between gap-2">
+                <h4 className="font-extrabold flex items-center gap-2 flex-wrap min-w-0 pt-1"><ShieldCheck size={16} className="text-violet-500" aria-hidden /> Security
                   {sec?.burst === true
                     ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Registration burst</Badge>
                     : sec?.burst === false
                       ? <Badge tone="green">No burst</Badge>
                       : <Badge tone="slate">Burst unknown</Badge>}
                 </h4>
+                <HealthDetectCheck itemKey="security" label="Security" systemOk={secOk} ctl={checkCtl} lang={lang} />
+                </div>
                 <div className="grid grid-cols-2 gap-3 mt-4">
                   <div className={tileCls}><p className={labelCls}>PIN lockouts today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(sec?.pinLockoutsToday)}</p></div>
                   <div className={tileCls}><p className={labelCls}>Failed password checks today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(sec?.failedLoginsToday)}</p></div>
@@ -738,6 +803,29 @@ export default function Admin() {
   const [searchOpen, setSearchOpen] = useState(false); const [searchQ, setSearchQ] = useState('')
   const [apiHealth, setApiHealth] = useState<any>(null)
   useEffect(() => { if (tab !== 'health') return; setApiHealth(null); apiGet('/health').then(r => setApiHealth(r)).catch(() => setApiHealth({ ok: false })) }, [tab])
+  // System Health detection checkboxes: manual admin ticks persist
+  // server-side (platform_settings.health_checks); system-OK items
+  // auto-tick in the UI and need no stored state.
+  const [healthChecks, setHealthChecks] = useState<HealthChecks>({})
+  const [healthCheckBusy, setHealthCheckBusy] = useState<string | null>(null)
+  useEffect(() => {
+    if (tab !== 'health') return
+    apiGet('/v1/admin/health-checks').then(r => { if (r?.checks && typeof r.checks === 'object') setHealthChecks(r.checks) }).catch(() => { /* section payload also carries checks */ })
+  }, [tab])
+  const toggleHealthCheck = async (key: string, checked: boolean) => {
+    if (healthCheckBusy) return
+    const prev = healthChecks
+    setHealthChecks(c => { const n = { ...c }; if (checked) n[key] = { by: 'admin', at: new Date().toISOString() }; else delete n[key]; return n })
+    setHealthCheckBusy(key)
+    try {
+      const r = await apiPost('/v1/admin/health-check', { key, checked })
+      if (r?.checks && typeof r.checks === 'object') setHealthChecks(r.checks)
+    } catch (e: any) {
+      setHealthChecks(prev)
+      toast({ kind: 'error', title: 'Could not save the check', body: e?.message || 'Please try again.' })
+    } finally { setHealthCheckBusy(null) }
+  }
+  const healthCheckCtl: HealthCheckCtl = { checks: healthChecks, busyKey: healthCheckBusy, onToggle: (k, c) => void toggleHealthCheck(k, c) }
   const [emailLog, setEmailLog] = useState<any[] | null>(null)
   const [testMailBusy, setTestMailBusy] = useState(false)
   const loadEmailLog = () => { apiGet('/v1/admin/overview').then(r => setEmailLog(r?.overview?.emailLog ?? [])).catch(() => setEmailLog([])) }
@@ -1599,14 +1687,17 @@ export default function Admin() {
         {tab === 'health' && (
           <div className="anim-fade-up space-y-4">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">API server</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p></Card>
-              <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Registered users</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p></Card>
-              <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Open support chats</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p></Card>
-              <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Crash reports</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p></Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">API server</p><HealthDetectCheck itemKey="summary.api" label="API server" systemOk={apiHealth?.ok === true} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p></Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Registered users</p><HealthDetectCheck itemKey="summary.users" label="Registered users" systemOk ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p></Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Open support chats</p><HealthDetectCheck itemKey="summary.support" label="Open support chats" systemOk={db.tickets.filter(t => t.status !== 'resolved').length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p></Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Crash reports</p><HealthDetectCheck itemKey="summary.crashes" label="Crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p></Card>
             </div>
-            <SystemHealthSection bdtPerUsd={db.settings.bdtPerUsd} lang={lang} />
+            <SystemHealthSection bdtPerUsd={db.settings.bdtPerUsd} lang={lang} checkCtl={healthCheckCtl} onChecksSync={setHealthChecks} />
             <Card className="p-5">
-              <h3 className="font-extrabold mb-1">App crash reports</h3>
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-extrabold mb-1 pt-1">App crash reports</h3>
+                <HealthDetectCheck itemKey="summary.crashes" label="App crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Errors users hit in the app are recorded automatically — newest first.</p>
               {adminErrors.length === 0 ? <Empty title="No crash reports" body="When a user's app hits an error, it will show up here with the page and the message." /> : (
                 <div className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-2 lg:items-start">{adminErrors.slice(0, capN('errors')).map(e => { const eu = db.users.find(u => u.id === e.userId || (u as any).fbUid === e.userId); return (
@@ -1620,7 +1711,10 @@ export default function Admin() {
             </Card>
             {myScope === 'full' && (
             <Card className="p-5">
-              <h3 className="font-extrabold flex items-center gap-2"><Download size={17} className="text-violet-500" /> Database backup</h3>
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-extrabold flex items-center gap-2 pt-1"><Download size={17} className="text-violet-500" /> Database backup</h3>
+                <HealthDetectCheck itemKey="backup" label="Database backup" systemOk={false} ctl={healthCheckCtl} lang={lang} />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">Download a full JSON snapshot of the live database — users, wallets, transactions, deposits, withdrawals, loans, KYC, tickets and settings.</p>
               <p className="text-xs font-semibold text-amber-600 dark:text-amber-400 rounded-2xl bg-amber-50 dark:bg-amber-500/10 px-3.5 py-2.5 mb-4"><AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden />Sensitive file: the backup contains PIN hashes and other private account data. Store it somewhere safe and never share it.</p>
               <Btn onClick={async () => { try { const r = await apiGet('/v1/admin/backup'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.backup, null, 1)], { type: 'application/json' })); a.download = 'novawallet-backup.json'; a.click(); URL.revokeObjectURL(a.href); toast({ kind: 'success', title: 'Backup downloaded', body: 'It contains PIN hashes — keep it private and somewhere safe.' }) } catch (e: any) { toast({ kind: 'error', title: e.message }) } }}>Download backup</Btn>

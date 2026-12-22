@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 122;
+const LATEST_APP_VERSION = 123;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -3512,6 +3512,46 @@ function healthParseTs(s) {
   return Date.parse(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
 }
 
+// ---- System Health detection checkboxes -------------------------------------
+// Each health item carries a checkbox. When the system itself detects the
+// item healthy, the client auto-ticks it ("Detected by system", disabled).
+// For warn/unknown/down items the admin may tick manually to acknowledge /
+// verify ("Detected by admin" + timestamp); that manual state persists
+// server-side in platform_settings.health_checks so it survives refresh.
+// A manual tick NEVER changes the item's real status colour — it is an
+// acknowledgement only, and a later system-OK takes over the tick again.
+const HEALTH_CHECK_KEYS = new Set([
+  "service.api", "service.d1", "service.email", "service.push",
+  "service.adsterra", "service.firebase",
+  "reconciliation", "pending", "errors", "earn", "database", "security",
+  "summary.api", "summary.users", "summary.support", "summary.crashes",
+  "backup",
+]);
+async function getHealthChecks(db) {
+  const raw = await getSettingKey(db, "health_checks", {});
+  const out = {};
+  if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      if (HEALTH_CHECK_KEYS.has(k) && v && typeof v === "object" && v.by === "admin") {
+        out[k] = { by: "admin", at: typeof v.at === "string" ? v.at : null };
+      }
+    }
+  }
+  return out;
+}
+async function handleAdminHealthCheck(request, env, auth, body) {
+  if (!scopeAllowed(auth, ["finance"])) return apiErr(request, "scope_denied", "Your admin scope cannot do this.", 403);
+  const key = String(body?.key || "");
+  if (!HEALTH_CHECK_KEYS.has(key)) return apiErr(request, "invalid_request", "Unknown health item.", 400);
+  const checked = body?.checked === true;
+  const checks = await getHealthChecks(env.DB);
+  if (checked) checks[key] = { by: "admin", at: new Date().toISOString() };
+  else delete checks[key];
+  await setSettingKey(env.DB, "health_checks", checks);
+  await auditLog(env.DB, auth, checked ? "health.check" : "health.uncheck", key);
+  return json(request, { ok: true, checks });
+}
+
 // GET /v1/admin/health — finance/full admin only (same guard as
 // /v1/admin/pending and /v1/admin/overview). Read-only: it never creates
 // today's earn pool row (that would freeze the day's budget early) and
@@ -3536,7 +3576,7 @@ async function handleAdminHealth(request, env, auth) {
   const [
     d1Probe, emailLast, emailLastSent, pushPublic, pushPrivate, pushSubs,
     earnCfg, settings, recon, pendDep, pendWdr, pendKyc, pendLoan,
-    errSummary, errByEndpoint, errRecent, poolRow, earnAgg, dbCounts, secCounts, regCounts,
+    errSummary, errByEndpoint, errRecent, poolRow, earnAgg, dbCounts, secCounts, regCounts, healthChecks,
   ] = await Promise.all([
     safe((async () => {
       const t0 = Date.now();
@@ -3623,6 +3663,7 @@ async function handleAdminHealth(request, env, auth) {
       healthSqlTs(todayStartMs - 7 * 86400000), healthSqlTs(todayStartMs),
       healthSqlTs(todayStartMs - 7 * 86400000)
     ).first()),
+    safe(getHealthChecks(db), {}),
   ]);
 
   // ---- Services -----------------------------------------------------------
@@ -3797,7 +3838,7 @@ async function handleAdminHealth(request, env, auth) {
   if (firstErr) await recordServerError(db, "/v1/admin/health", firstErr);
   return json(request, {
     ok: true, checkedAt, services, reconciliation, pending, errors, earn,
-    db: dbSection, security,
+    db: dbSection, security, checks: healthChecks || {},
   });
 }
 
@@ -7571,6 +7612,10 @@ async function dispatchFetch(request, env, ctx) {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminHealth(request, env, auth);
       }
+      if (path === "/v1/admin/health-checks" && request.method === "GET") {
+        if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+        return json(request, { ok: true, checks: await getHealthChecks(env.DB) });
+      }
       if (path === "/v1/admin/earn" && request.method === "GET") {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminEarn(request, env, auth);
@@ -7709,6 +7754,7 @@ async function dispatchFetch(request, env, ctx) {
             case "/v1/admin/set-scope": return await handleAdminSetScope(request, env, auth, body);
             case "/v1/admin/set-role": return await handleAdminSetRole(request, env, auth, body);
             case "/v1/admin/restore": return await handleAdminRestore(request, env, auth, body);
+            case "/v1/admin/health-check": return await handleAdminHealthCheck(request, env, auth, body);
           }
         }
       }

@@ -3,4 +3,4 @@
 // (platform_settings.app_version, served as settings.latestAppVersion)
 // is the registry clients compare against: APP_VERSION < latest =>
 // "New features available" reload modal (Layout).
-export const APP_VERSION = 114
+export const APP_VERSION = 115

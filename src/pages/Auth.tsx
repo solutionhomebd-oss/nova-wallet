@@ -255,7 +255,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   ]
   const payWays = [
     { icon: Repeat, label: 'Binance deposit' }, { icon: Bitcoin, label: 'USDT crypto networks' },
-    { icon: Landmark, label: 'Bank transfer' }, { icon: Globe, label: 'bKash / Nagad & MFS where available' },
+    { icon: Landmark, label: 'Bank transfer' }, { icon: Globe, label: 'Mobile money & local payments where available' },
   ]
   const stats: [string, string][] = [[t('stat_users_v'), t('stat_users')], [t('stat_fees_v'), t('stat_fees')], [t('stat_apy_v'), t('stat_apy')], [t('stat_speed_v'), t('stat_speed')]]
   const pillars = [
@@ -351,19 +351,19 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
         <div className="mt-14 text-left">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white text-center">What is NovaWallet?</h2>
           <div className="mt-4 max-w-3xl mx-auto space-y-3 text-sm sm:text-base text-slate-500 dark:text-slate-400 leading-relaxed">
-            <p><strong className="text-slate-700 dark:text-slate-200">NovaWallet</strong> is a crypto wallet and digital finance app at <strong className="text-slate-700 dark:text-slate-200">novawallet.pp.ua</strong>, built with Bangladesh users in mind. Hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account — with balances shown in USDT and a Bangladeshi taka (৳) equivalent.</p>
-            <p>Add money through Binance, crypto networks, bank transfer, or mobile financial services such as bKash or Nagad where available, then send money to other NovaWallet users, cash out through supported channels, or grow your balance with staking plans earning up to 16% APY depending on the term.</p>
-            <p lang="bn">বাংলাদেশের ব্যবহারকারীদের জন্য তৈরি NovaWallet-এ USDT জমা, পাঠানো, ক্রিপ্টো কেনাবেচা ও রিওয়ার্ড এক অ্যাকাউন্টেই পাওয়া যায়।</p>
+            <p><strong className="text-slate-700 dark:text-slate-200">NovaWallet</strong> is a crypto wallet and digital finance app at <strong className="text-slate-700 dark:text-slate-200">novawallet.pp.ua</strong>, built for users worldwide. Hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account, wherever you are — with balances held in USDT.</p>
+            <p>Add money through Binance, crypto networks, bank transfer, or mobile money and local payment methods where available, then send money to other NovaWallet users anywhere in the world, cash out through supported channels, or grow your balance with staking plans earning up to 16% APY depending on the term.</p>
+            <p>NovaWallet is available to users worldwide — one account for USDT deposits, transfers, crypto trading, staking, loans and rewards.</p>
           </div>
           <h2 className="mt-12 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white text-center">NovaWallet frequently asked questions</h2>
           <div className="mt-6 max-w-3xl mx-auto space-y-3">
               <details key={"What is NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
                 <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">What is NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
-                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">NovaWallet is a crypto wallet and digital finance app at novawallet.pp.ua, built with Bangladesh users in mind. It lets you hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account.</p>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">NovaWallet is a worldwide crypto wallet and digital finance app at novawallet.pp.ua. It lets you hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account, wherever you are.</p>
               </details>
               <details key={"How can I deposit money into NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
                 <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">How can I deposit money into NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
-                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Open Add Money and choose an available channel: Binance, a crypto network, bank transfer, or mobile financial services such as bKash or Nagad where available. Deposits are made in USDT (minimum $10, maximum 10,000 USDT per deposit) and are credited after verification or approval.</p>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Open Add Money and choose an available channel: Binance, a crypto network, bank transfer, or mobile money and local payment methods where available. Deposits are made in USDT (minimum $10, maximum 10,000 USDT per deposit) and are credited after verification or approval.</p>
               </details>
               <details key={"Do I need KYC to use NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
                 <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Do I need KYC to use NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
@@ -381,9 +381,9 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
                 <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">How does the NovaWallet referral bonus work?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
                 <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Share your NovaWallet referral link with a friend. When your friend registers and completes KYC, they receive a $5 bonus and you receive a $10 bonus, subject to the referral terms shown in the app.</p>
               </details>
-              <details key={"Is NovaWallet made for Bangladesh?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
-                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Is NovaWallet made for Bangladesh?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
-                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Yes. NovaWallet is designed for users in Bangladesh as well as internationally: balances are shown in USDT with a Bangladeshi taka equivalent, and local deposit options such as bank transfer and mobile financial services are offered where available.</p>
+              <details key={"Is NovaWallet available worldwide?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Is NovaWallet available worldwide?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Yes. NovaWallet is built for users around the world: balances are held in USDT, and deposit and cash-out options such as Binance, crypto networks, bank transfer and mobile money are offered where available. Some features may depend on your country and account level.</p>
               </details>
           </div>
         </div>

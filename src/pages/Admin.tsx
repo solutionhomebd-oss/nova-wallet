@@ -1521,6 +1521,7 @@ const USER_SECTION_GROUPS = [
     { id: 'locked', label: 'Locked holdings', icon: Lock },
     { id: 'money', label: 'Money history', icon: HandCoins },
     { id: 'statement', label: 'Statement', icon: ScrollText },
+    { id: 'coin', label: 'Coin', icon: Coins },
   ] },
   { label: 'Account', items: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -1769,41 +1770,6 @@ export function AdminUserPage() {
                   {holdings.map(([sym, a]) => (
                     <span key={sym} className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-extrabold">{sym} · <span className="tabular-nums">{fmtCrypto(a, sym)}</span> <span className="text-slate-500 dark:text-slate-400 font-bold">({fmtUSDT(a * priceOfA(sym))})</span></span>
                   ))}
-                </div>
-              )}
-              {/* Coin (earn points) — D1 truth via user-extras */}
-              {canSeeMoney && (
-                <div className="rounded-3xl border border-amber-300/60 dark:border-amber-500/25 bg-amber-50/60 dark:bg-amber-500/5 p-4">
-                  <div className="flex items-start justify-between gap-3 flex-wrap">
-                    <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">🪙 Coin balance</p>
-                      <p className="font-extrabold text-2xl tabular-nums mt-1">{extras?.earn ? Math.round(extras.earn.balance).toLocaleString('en-US') + ' pts' : '…'}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold tabular-nums">{extras?.earn ? '≈ ' + (extras.earn.balance / (extras.earn.pointsPerUsd ?? 1000)).toFixed(2) + ' USDT · earned ' + Math.round(extras.earn.totalEarned).toLocaleString('en-US') + ' pts · converted ' + Math.round(extras.earn.totalConverted).toLocaleString('en-US') + ' pts' : 'Loading coin balance…'}</p>
-                    </div>
-                    <Btn variant="outline" className="min-h-11" onClick={() => loadExtras()}>Refresh</Btn>
-                  </div>
-                  {(extras?.earn?.recentLedger?.length ?? 0) > 0 && (
-                    <div className="mt-3 space-y-1.5">
-                      <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Recent coin activity</p>
-                      {extras.earn.recentLedger.slice(0, 10).map((r: any, i: number) => (
-                        <p key={i} className="flex justify-between gap-3 text-sm"><span className="truncate">{r.reason}</span><span className={`font-extrabold tabular-nums shrink-0 ${r.deltaPts >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>{r.deltaPts >= 0 ? '+' : ''}{Math.round(r.deltaPts).toLocaleString('en-US')} pts</span></p>
-                      ))}
-                    </div>
-                  )}
-                  <div className="grid sm:grid-cols-2 gap-3 mt-3">
-                    <Input label="Adjust coin (+ add / − remove pts)" type="number" value={coinAdjPts} onChange={e => setCoinAdjPts(e.target.value)} />
-                    <Input label="Reason (required, audited)" value={coinAdjReason} onChange={e => setCoinAdjReason(e.target.value)} placeholder="e.g. Goodwill for a failed claim" />
-                  </div>
-                  <Btn className="w-full min-h-11 mt-3" busy={coinAdjBusy} disabled={coinAdjBusy} onClick={async () => {
-                    const deltaPts = Math.round(Number(coinAdjPts))
-                    if (!deltaPts || !coinAdjReason.trim()) return toast({ kind: 'error', title: 'Enter points and a reason' })
-                    setCoinAdjBusy(true)
-                    try {
-                      await apiPost('/v1/admin/earn/adjust', { userId: suidOf(u), deltaPts, reason: coinAdjReason.trim(), idempotencyKey: 'adm-earn-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10) })
-                      toast({ kind: 'success', title: 'Coin adjusted', body: (deltaPts > 0 ? '+' : '') + deltaPts.toLocaleString('en-US') + ' pts' })
-                      setCoinAdjPts(''); setCoinAdjReason(''); loadExtras()
-                    } catch (e: any) { toast({ kind: 'error', title: e.message }) } finally { setCoinAdjBusy(false) }
-                  }}>Apply coin adjustment</Btn>
                 </div>
               )}
               {/* Details */}
@@ -2085,6 +2051,43 @@ export function AdminUserPage() {
                 </div>
               )
             })()}
+            {section === 'coin' && (<>
+              {/* Coin (earn points) — D1 truth via user-extras */}
+              {canSeeMoney && (
+                <div className="rounded-3xl border border-amber-300/60 dark:border-amber-500/25 bg-amber-50/60 dark:bg-amber-500/5 p-4">
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">🪙 Coin balance</p>
+                      <p className="font-extrabold text-2xl tabular-nums mt-1">{extras?.earn ? Math.round(extras.earn.balance).toLocaleString('en-US') + ' pts' : '…'}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold tabular-nums">{extras?.earn ? '≈ ' + (extras.earn.balance / (extras.earn.pointsPerUsd ?? 1000)).toFixed(2) + ' USDT · earned ' + Math.round(extras.earn.totalEarned).toLocaleString('en-US') + ' pts · converted ' + Math.round(extras.earn.totalConverted).toLocaleString('en-US') + ' pts' : 'Loading coin balance…'}</p>
+                    </div>
+                    <Btn variant="outline" className="min-h-11" onClick={() => loadExtras()}>Refresh</Btn>
+                  </div>
+                  {(extras?.earn?.recentLedger?.length ?? 0) > 0 && (
+                    <div className="mt-3 space-y-1.5">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Recent coin activity</p>
+                      {extras.earn.recentLedger.slice(0, 10).map((r: any, i: number) => (
+                        <p key={i} className="flex justify-between gap-3 text-sm"><span className="truncate">{r.reason}</span><span className={`font-extrabold tabular-nums shrink-0 ${r.deltaPts >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>{r.deltaPts >= 0 ? '+' : ''}{Math.round(r.deltaPts).toLocaleString('en-US')} pts</span></p>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid sm:grid-cols-2 gap-3 mt-3">
+                    <Input label="Adjust coin (+ add / − remove pts)" type="number" value={coinAdjPts} onChange={e => setCoinAdjPts(e.target.value)} />
+                    <Input label="Reason (required, audited)" value={coinAdjReason} onChange={e => setCoinAdjReason(e.target.value)} placeholder="e.g. Goodwill for a failed claim" />
+                  </div>
+                  <Btn className="w-full min-h-11 mt-3" busy={coinAdjBusy} disabled={coinAdjBusy} onClick={async () => {
+                    const deltaPts = Math.round(Number(coinAdjPts))
+                    if (!deltaPts || !coinAdjReason.trim()) return toast({ kind: 'error', title: 'Enter points and a reason' })
+                    setCoinAdjBusy(true)
+                    try {
+                      await apiPost('/v1/admin/earn/adjust', { userId: suidOf(u), deltaPts, reason: coinAdjReason.trim(), idempotencyKey: 'adm-earn-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10) })
+                      toast({ kind: 'success', title: 'Coin adjusted', body: (deltaPts > 0 ? '+' : '') + deltaPts.toLocaleString('en-US') + ' pts' })
+                      setCoinAdjPts(''); setCoinAdjReason(''); loadExtras()
+                    } catch (e: any) { toast({ kind: 'error', title: e.message }) } finally { setCoinAdjBusy(false) }
+                  }}>Apply coin adjustment</Btn>
+                </div>
+              )}
+            </>)}
             {section === 'tickets' && (
               <div className="space-y-2">
                 {byDateDesc(db.tickets.filter(t => t.userId === u.id)).length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No support chats yet.</p> : byDateDesc(db.tickets.filter(t => t.userId === u.id)).slice(0, capN('utickets')).map(t => (

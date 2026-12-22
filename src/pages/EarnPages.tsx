@@ -81,7 +81,14 @@ export const bdtToPtsDisplay = (bdt: number, rate: number, pointsPerUsd = 1000) 
    bait box must survive. Only then do we heartbeat the server session
    and start the watch timer — a blocked ad never progresses, never
    completes, and consumes no daily cap. */
-const AD_INVOKE_URL = 'https://bauval.org/22/dfa6ed35125429e4aa96f8b0a2ae7b6b'
+// ROOT CAUSE of "ads never show" (2026-12-22): Adsterra's invoke script
+// locates its placement by matching script[src$="/invoke.js"] (and
+// document.currentScript). The old src https://bauval.org/22/<key> does
+// NOT end in /invoke.js, so the script ran, found no container, and
+// silently rendered nothing — on every device, blocked or not. The
+// canonical display-banner URL ends in /invoke.js.
+const AD_KEY = 'dfa6ed35125429e4aa96f8b0a2ae7b6b'
+const AD_INVOKE_URL = 'https://www.highperformanceformat.com/' + AD_KEY + '/invoke.js'
 async function adBaitHidden(): Promise<boolean> {
   try {
     const bait = document.createElement('div')
@@ -136,7 +143,7 @@ function adRenderedIn(container: HTMLElement | null, snippetMode: boolean, ifram
   }
   return false
 }
-type AdPhase = 'loading' | 'rendered' | 'blocked'
+type AdPhase = 'loading' | 'rendered' | 'blocked' | 'nofill'
 /* Watches an ad container until the ad verifiably renders (or the grace
    period expires => blocked), heartbeating the server session while
    rendered. Returns the phase; timers must only run on 'rendered'. */
@@ -182,8 +189,10 @@ function useAdRender(active: boolean, cycle: number, snippet: string, token: str
       if (elapsed > 20000 && probeDone && !probeOk) {
         clearInterval(poll); setPhase('blocked'); return
       }
-      // Absolute cap: nothing rendered for 30s at all.
-      if (elapsed > 30000) { clearInterval(poll); setPhase('blocked') }
+      // Absolute cap: nothing rendered for 30s. If the ad domain WAS
+      // reachable this is no-fill (network had no ad / slow fill), not
+      // a blocker — say so honestly instead of accusing the user.
+      if (elapsed > 30000) { clearInterval(poll); setPhase(probeDone && probeOk ? 'nofill' : 'blocked') }
     }, 400)
     const beats = setInterval(beat, 2000)
     return () => { alive = false; clearInterval(poll); clearInterval(beats) }
@@ -236,16 +245,24 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
   }, [open, phase, cycle])
   if (!open) return null
   const blocked = phase === 'blocked' && !!token
+  const nofill = phase === 'nofill' && !!token
   return (
     <Modal open={open} onClose={onCancel} title={t('earn_ad_title')}>
       <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">{t('earn_ad_sub')}</p>
-      <div ref={containerRef} className="rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
+      <div ref={containerRef} className="relative rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
+        {phase === 'loading' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none"><span className="skeleton block h-10 w-40 rounded-xl" /><p className="text-xs font-bold text-slate-500 dark:text-slate-400">{t('earn_ad_checking')}</p></div>}
         {snippet
           ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
               onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
           : <AdsterraBanner cycle={cycle} />}
       </div>
-      {blocked ? (
+      {nofill ? (
+        <>
+          <p className="text-sm font-bold text-amber-600 dark:text-amber-400 mt-3">{t('earn_ad_nofill_title')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('earn_ad_nofill_body')}</p>
+          <Btn className="w-full py-3.5 mt-4" onClick={() => setAttempt(a => a + 1)}>{t('earn_ad_try_again')}</Btn>
+        </>
+      ) : blocked ? (
         <>
           <p className="text-sm font-bold text-rose-500 mt-3">⚠ {t('earn_ad_blocked_title')}</p>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('earn_ad_blocked_body')}</p>
@@ -318,14 +335,14 @@ function AdsterraBanner({ cycle }: { cycle: number }) {
     // only once made ten watches show — and count as — a single ad.
     el.innerHTML = ''
     ;(window as unknown as { atOptions?: unknown }).atOptions = {
-      key: 'dfa6ed35125429e4aa96f8b0a2ae7b6b',
+      key: AD_KEY,
       format: 'iframe',
       height: 250,
       width: 300,
       params: {},
     }
     const s = document.createElement('script')
-    s.src = 'https://bauval.org/22/dfa6ed35125429e4aa96f8b0a2ae7b6b'
+    s.src = AD_INVOKE_URL
     s.async = true
     s.setAttribute('data-cfasync', 'false')
     el.appendChild(s)
@@ -365,6 +382,10 @@ export function AdsPage() {
     if (phase === 'watching' && adPhase === 'blocked') {
       setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
       setBlockWarn(true)
+    }
+    if (phase === 'watching' && adPhase === 'nofill') {
+      setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
+      toast({ kind: 'info', title: t('earn_ad_nofill_title'), body: t('earn_ad_nofill_body') })
     }
   }, [phase, adPhase])
   // Progress timer runs ONLY on verified render.

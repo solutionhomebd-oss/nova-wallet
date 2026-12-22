@@ -137,6 +137,10 @@ export interface Settings {
   minSendUsdt?: number; minCashoutUsdt?: number
   loanRatePct: number; minLoan: number; maxLoan: number; loanLimit: number
   bdtPerUsd: number; maintenance: boolean; platformName: string
+  /** Latest app version from the DATABASE (platform_settings.app_version,
+   * seeded/raised by the Worker on deploy). Client APP_VERSION below
+   * this => update modal. */
+  latestAppVersion?: number
   payMethods: PayMethod[]
   /** Per-feature switches the owner can flip from Admin → Settings.
    * The Worker enforces them server-side; the app only mirrors them. */

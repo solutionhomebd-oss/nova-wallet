@@ -17,6 +17,15 @@ import { connect } from "cloudflare:sockets";
 // server-side PIN phase (never trust a client-computed hash as final).
 
 const PROJECT_ID = "novawallet-4596c";
+// App version (owner spec 2026-12-22): the DATABASE holds the latest
+// version (platform_settings 'app_version'); this constant is what the
+// current deploy ships. loadContent persists/raises the DB row to at
+// least this on every read, so deploying a new Worker+frontend records
+// the new version in D1 automatically. Clients compare their baked-in
+// APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
+// against settings.latestAppVersion and show the update modal when
+// behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
+const LATEST_APP_VERSION = 104;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -3439,7 +3448,7 @@ async function loadContent(db, newsLimit = 50) {
   // inline — the news detail page reads them from this payload, there
   // is no per-article endpoint); the admin overview keeps the full 50
   // so older items stay editable.
-  const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels, earnCfg] = await Promise.all([
+  const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels, earnCfg, appVerRow] = await Promise.all([
     getSettings(db),
     getSettingKey(db, "maintenance", { enabled: false }),
     getSettingKey(db, "platform", { name: "NovaWallet" }),
@@ -3453,7 +3462,15 @@ async function loadContent(db, newsLimit = 50) {
     getSettingKey(db, "turnstile", {}),
     getSettingKey(db, "levels", null),
     getEarnCfg(db),
+    getSettingKey(db, "app_version", null),
   ]);
+  // Database is the version registry: seed/raise it to this deploy's
+  // version (never lower an admin-set higher value).
+  let latestAppVersion = Math.max(LATEST_APP_VERSION, Number(appVerRow?.version) || 0);
+  if ((Number(appVerRow?.version) || 0) < LATEST_APP_VERSION) {
+    latestAppVersion = LATEST_APP_VERSION;
+    try { await setSettingKey(db, "app_version", { version: LATEST_APP_VERSION, updatedAt: new Date().toISOString() }); } catch { /* read path must not fail on the seed write */ }
+  }
   return {
     settings: {
       sendFeePct: s.sendPct, cashoutFeePct: s.cashoutPct, referralPct: s.referralPct,
@@ -3473,6 +3490,7 @@ async function loadContent(db, newsLimit = 50) {
       earnAdEnabled: earnCfg.adEnabled, earnConvertRequiresDeposit: earnCfg.convertRequiresDeposit,
       earnDailyTaskPts: earnCfg.dailyTaskPts, earnAdTasksPerDay: earnCfg.adTasksPerDay, earnAdTaskPts: earnCfg.adTaskPts, earnQuizQuestions: earnCfg.quizQuestions, earnQuizPerCorrectBdt: earnCfg.quizPerCorrectBdt, earnQuizMaxWrong: earnCfg.quizMaxWrong,
       earnAdSnippetSet: !!earnCfg.adSnippet,
+      latestAppVersion,
     },
     news: newsRows.results.map((n) => ({
       id: n.id, title: n.title, category: n.category, excerpt: n.excerpt, body: n.body,

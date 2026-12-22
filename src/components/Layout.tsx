@@ -1,9 +1,10 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Bell, CreditCard, Home, LogOut, MonitorSmartphone, Moon, Newspaper, ShieldCheck, Sun, User as UserIcon, ArrowLeftRight } from 'lucide-react'
+import { Bell, CreditCard, Home, LogOut, MonitorSmartphone, Moon, Newspaper, ShieldCheck, Sparkles, Sun, User as UserIcon, ArrowLeftRight } from 'lucide-react'
 import LogoMark from './LogoMark'
 import { useApp } from '../lib/store'
-import { focusRingCls, iconBtnCls, useConfirm } from './ui'
+import { Btn, Modal, focusRingCls, iconBtnCls, useConfirm } from './ui'
+import { APP_VERSION } from '../lib/version'
 import { RouteSkeleton, type SkeletonVariant } from './LogoLoader'
 
 // ---- Route chunk loaders + prefetch -------------------------------------
@@ -106,6 +107,27 @@ export default function Layout() {
   // first-ever install also fires controllerchange — that one is ignored
   // because there was no previous controller.
   const [updateReady, setUpdateReady] = useState(false)
+  // Database-backed version check (owner spec): settings.latestAppVersion
+  // comes from D1 on every state pull; a client behind it is running an
+  // old bundle. Combined with the SW signal below, either one opens the
+  // update modal. "Later" snoozes 10 minutes; after that, navigating to
+  // another page shows it again until the user reloads.
+  const latestVersion = db.settings.latestAppVersion ?? 0
+  const behindDb = latestVersion > APP_VERSION
+  const [updateSnoozedUntil, setUpdateSnoozedUntil] = useState(0)
+  const [updateDismissedPath, setUpdateDismissedPath] = useState<string | null>(null)
+  const updateAvailable = updateReady || behindDb
+  const showUpdateModal = updateAvailable && Date.now() >= updateSnoozedUntil && updateDismissedPath !== pathname
+  const reloadForUpdate = async () => {
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration()
+      await reg?.update().catch(() => {})
+      if (reg?.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' })
+      const keys = await caches.keys()
+      await Promise.all(keys.map(k => caches.delete(k)))
+    } catch { /* reload anyway */ }
+    window.location.reload()
+  }
   const hadController = useRef(typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? !!navigator.serviceWorker.controller : false)
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
@@ -163,13 +185,19 @@ export default function Layout() {
         </header>
 
         <main className="nw-safe-x max-w-3xl mx-auto px-4 pt-5 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10">
-          {updateReady && (
-            <div className="mb-4 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-800 dark:text-violet-200 px-4 py-3 text-sm font-semibold flex items-center gap-3">
-              <span className="flex-1">✨ A new version of NovaWallet is available.</span>
-              <button onClick={() => window.location.reload()} className={`shrink-0 inline-flex min-h-11 items-center rounded-xl bg-violet-600 text-white px-4 py-2 text-xs font-extrabold active:scale-95 transition ${focusRingCls}`}>Reload</button>
-              <button onClick={() => setUpdateReady(false)} aria-label="Dismiss update notice" className={`${iconBtnCls} -mr-2 shrink-0 text-violet-600 dark:text-violet-400 font-extrabold`}>✕</button>
+          <Modal open={showUpdateModal} onClose={() => { setUpdateSnoozedUntil(Date.now() + 10 * 60 * 1000); setUpdateDismissedPath(pathname) }} title={t('update_title')}>
+            <div className="rounded-3xl bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 text-white p-6 text-center relative overflow-hidden">
+              <div className="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-cyan-400/20 blur-2xl" aria-hidden />
+              <div className="absolute -left-6 -bottom-10 w-28 h-28 rounded-full bg-fuchsia-500/20 blur-2xl" aria-hidden />
+              <div className="relative flex flex-col items-center">
+                <span className="w-16 h-16 rounded-full bg-white/15 ring-4 ring-white/20 flex items-center justify-center"><LogoMark size={38} /></span>
+                <p className="mt-3 font-extrabold text-lg flex items-center gap-1.5"><Sparkles size={18} aria-hidden /> {t('update_title')}</p>
+                <p className="text-sm text-white/85 mt-1">{t('update_body')}</p>
+              </div>
             </div>
-          )}
+            <Btn className="w-full py-3.5 mt-4" onClick={() => void reloadForUpdate()}>{t('update_reload')}</Btn>
+            <Btn variant="ghost" className="w-full py-3 mt-1" onClick={() => { setUpdateSnoozedUntil(Date.now() + 10 * 60 * 1000); setUpdateDismissedPath(pathname) }}>{t('update_later')}</Btn>
+          </Modal>
           {db.settings.maintenance && user?.role !== 'admin' && (
             <div className="mb-4 rounded-2xl bg-amber-100 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 px-4 py-3 text-sm font-semibold">⚠️ {t('maintenance_on')}</div>
           )}

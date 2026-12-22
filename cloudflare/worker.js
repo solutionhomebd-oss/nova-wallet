@@ -2182,7 +2182,7 @@ const EARN_CAPS = {
   spin: { perDay: 5 }, scratch: { perDay: 3 },
   daily: { perDay: 4 }, quiz: { perDay: 1 }, promo: { perDay: 20 },
 };
-const EARN_AD_KINDS = new Set(["checkin", "quiz", "scratch", "ad"]);
+const EARN_AD_KINDS = new Set(["checkin", "quiz", "scratch", "ad", "spin", "daily", "promo"]);
 const EARN_DEFAULTS = {
   pointsPerUsd: 1000, minConvertPts: 1000, reducedRatePct: 25,
   convertRequiresDeposit: true, poolPct: 20, poolFloorUsdt: 1, poolCapUsdt: 0,
@@ -2190,6 +2190,7 @@ const EARN_DEFAULTS = {
   drawPrizePts: 5000, drawMinDays: 5, ipDailyPtsCap: 5000,
   streakBonusPerDay: 10, streakBonusCap: 100,
   dailyTaskPts: 100, adTasksPerDay: 5, adTaskPts: 50,
+  quizQuestions: 10, quizPerCorrectBdt: 2, quizMaxWrong: 3,
 };
 async function getEarnCfg(db) {
   const p = await getSettingKey(db, "earn", {});
@@ -2213,6 +2214,9 @@ async function getEarnCfg(db) {
     dailyTaskPts: Math.round(num(p.dailyTaskPts, 100, 0, 1000000)),
     adTasksPerDay: Math.round(num(p.adTasksPerDay, 5, 0, 100)),
     adTaskPts: Math.round(num(p.adTaskPts, 50, 0, 1000000)),
+    quizQuestions: Math.round(num(p.quizQuestions, 10, 3, 30)),
+    quizPerCorrectBdt: num(p.quizPerCorrectBdt, 2, 0, 1000),
+    quizMaxWrong: Math.round(num(p.quizMaxWrong, 3, 1, 10)),
   };
 }
 let _earnSchemaReady = null;
@@ -2240,7 +2244,23 @@ function ensureEarnSchema(db) {
         week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
         eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',
         drawn_at TEXT NOT NULL DEFAULT (datetime('now')))`),
-    ]).catch((e) => { _earnSchemaReady = null; throw e; });
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_quiz_sessions (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day TEXT NOT NULL,
+        seed TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en',
+        questions TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
+        correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active', points INTEGER,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        UNIQUE(user_id, day))`),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_quiz_user ON earn_quiz_sessions(user_id, created_at DESC)"),
+    ]).then(async () => {
+      // Additive columns for the ad-render heartbeat (anti-adblock):
+      // rendered_at = first client-verified ad render, beats = heartbeat
+      // count. ALTERs are idempotent via try/catch (duplicate column).
+      for (const col of ["rendered_at TEXT", "last_beat_at TEXT", "beats INTEGER NOT NULL DEFAULT 0"]) {
+        try { await db.prepare("ALTER TABLE earn_sessions ADD COLUMN " + col).run(); } catch { /* exists */ }
+      }
+    }).catch((e) => { _earnSchemaReady = null; throw e; });
   }
   return _earnSchemaReady;
 }
@@ -2366,11 +2386,19 @@ async function consumeEarnSession(db, uid, kind, token, cfg) {
     return { error: "ad_required", detail: "Please watch the short ad first, then claim your reward." };
   }
   if (row.used_at) return { error: "ad_required", detail: "That ad session was already used. Please watch again." };
-  const ageMs = Date.now() - Date.parse(isoOf(row.created_at));
   if (Date.now() > Date.parse(isoOf(row.expires_at))) {
     return { error: "ad_required", detail: "That ad session expired. Please watch again." };
   }
-  if (ageMs < cfg.adMinSeconds * 1000) {
+  // Anti-adblock: the ad must have verifiably RENDERED on the client
+  // (heartbeat after iframe/script render + domain probe) and stayed
+  // rendered for the minimum watch time. A blocked ad (adblocker /
+  // private DNS) never heartbeats, so it can never complete a claim —
+  // and no cap is consumed because caps are only spent at claim time.
+  if (!row.rendered_at || Number(row.beats || 0) < 2) {
+    return { error: "ad_blocked", detail: "Ad blocked \u2014 disable your ad blocker / private DNS to earn." };
+  }
+  const renderedMs = Date.now() - Date.parse(isoOf(row.rendered_at));
+  if (renderedMs < cfg.adMinSeconds * 1000) {
     return { error: "too_soon", detail: "Please watch the ad fully before claiming." };
   }
   const upd = await db.prepare("UPDATE earn_sessions SET used_at = ? WHERE token_hash = ? AND used_at IS NULL")
@@ -2382,6 +2410,28 @@ async function consumeEarnSession(db, uid, kind, token, cfg) {
       await db.prepare("UPDATE earn_sessions SET used_at = NULL WHERE token_hash = ?").bind(hash).run().catch(() => {});
     },
   };
+}
+
+// Ad-render heartbeat: the client sends this only after it has verified
+// the ad actually rendered (ad iframe/script present with real size +
+// ad-domain reachability probe passed), then every ~2s while visible.
+// First heartbeat stamps rendered_at; the claim gate measures the
+// minimum watch time from there, so blocked ads never progress.
+async function handleEarnSessionHeartbeat(request, env, auth, body) {
+  const db = env.DB;
+  const token = String(body.sessionToken || "");
+  if (!token) return apiErr(request, "invalid_request", "sessionToken required.", 400);
+  await ensureEarnSchema(db);
+  const hash = await sha256Hex(token);
+  const row = await db.prepare("SELECT * FROM earn_sessions WHERE token_hash = ?").bind(hash).first();
+  if (!row || row.user_id !== auth.uid) return apiErr(request, "ad_required", "Unknown ad session.", 400);
+  if (row.used_at) return apiErr(request, "ad_required", "That ad session was already used.", 400);
+  if (Date.now() > Date.parse(isoOf(row.expires_at))) return apiErr(request, "ad_required", "That ad session expired. Please watch again.", 400);
+  const now = nowISO();
+  await db.prepare("UPDATE earn_sessions SET rendered_at = COALESCE(rendered_at, ?), last_beat_at = ?, beats = beats + 1 WHERE token_hash = ? AND used_at IS NULL")
+    .bind(now, now, hash).run();
+  const after = await db.prepare("SELECT rendered_at, beats FROM earn_sessions WHERE token_hash = ?").bind(hash).first();
+  return json(request, { ok: true, renderedAt: after?.rendered_at ? isoOf(after.rendered_at) : now, beats: Number(after?.beats || 0) });
 }
 
 async function handleAppBonus(request, env, auth) {
@@ -2485,44 +2535,356 @@ const promoEligible = (id, f) => id === "invite_1" ? f.referrals >= 1
 const CHECKIN_REWARDS_SERVER = [10, 15, 20, 25, 30, 40, 50];
 const WHEEL_PRIZES_SERVER = [5, 20, 2, 50, 10, 0, 15, 5];
 const SCRATCH_PRIZES_SERVER = [0, 5, 10, 5, 25, 5, 50, 10];
-const QUIZ_POOL_SERVER = [
-  { q: "What does USDT track the value of?", options: ["The US dollar", "Gold", "Bitcoin", "The euro"], a: 0 },
-  { q: "What should you never share with anyone?", options: ["Your username", "Your referral code", "Your PIN or password", "Your NovaWallet address"], a: 2 },
-  { q: "How many paisa are in one taka?", options: ["10", "100", "50", "1000"], a: 1 },
-  { q: "What is KYC verification for?", options: ["Faster internet", "Free money", "Confirming your identity", "Changing your username"], a: 2 },
-  { q: "If a price goes up after you buy a coin, your holding is worth\u2026", options: ["Less", "More", "Exactly the same", "Zero"], a: 1 },
-  { q: "What does APY mean in staking?", options: ["Annual percentage yield", "A payment year", "Account password yearly", "Automatic price yearly"], a: 0 },
-  { q: "Which of these is a stablecoin?", options: ["BTC", "ETH", "DOGE", "USDT"], a: 3 },
-  { q: "What happens if you send money to a wrong address?", options: ["It always comes back", "It may be lost", "The bank refunds it", "Nothing happens"], a: 1 },
-  { q: "A strong password should be\u2026", options: ["Your birth date", "123456", "Long and unique", "Your phone number"], a: 2 },
-  { q: "What is a referral bonus?", options: ["A loan", "A reward for inviting friends", "A tax", "A withdrawal fee"], a: 1 },
-  { q: "EMI on a loan is\u2026", options: ["A monthly instalment", "An email address", "A coin", "A bonus"], a: 0 },
-  { q: "Which is safest before approving a payment request from a stranger?", options: ["Pay quickly", "Share your OTP", "Verify who they are first", "Send double"], a: 2 },
-  { q: "Bitcoin's smallest unit is called\u2026", options: ["Wei", "Satoshi", "Paisa", "Cent"], a: 1 },
-  { q: "What does a wallet balance of 0 mean?", options: ["Account deleted", "No money available", "Loan approved", "KYC verified"], a: 1 },
-  { q: "Diversifying investments means\u2026", options: ["Putting everything in one coin", "Spreading across different assets", "Never investing", "Borrowing to invest"], a: 1 },
-  { q: "What should you check before a cash out?", options: ["The destination number", "The weather", "Your wallpaper", "Nothing"], a: 0 },
-  { q: "Interest on a loan is\u2026", options: ["Free money", "The cost of borrowing", "A referral reward", "A deposit bonus"], a: 1 },
-  { q: "Two-factor authentication adds\u2026", options: ["A second password check", "More fees", "A second account", "Faster prices"], a: 0 },
+// ---- Daily Quiz v2 (2026-12-22): one question at a time, server session --
+// 10 questions (admin-changeable), 3 wrong answers = disqualified with
+// no points, points awarded ONCE at the end by the server. Questions are
+// generated per user per day from a curated bank + procedural templates
+// (randomized numbers), seeded server-side and stored in
+// earn_quiz_sessions with the answers — answers never ship to the
+// client, progress/wrong-count live in D1 (refresh-safe, resumable),
+// and recent question ids are excluded so repeats effectively never
+// happen. One attempt per Dhaka day (UNIQUE user_id+day).
+const QUIZ_BANK_SERVER = [
+  { q: "What does USDT track the value of?", o: ["The US dollar", "Gold", "Bitcoin", "The euro"], a: 0, qb: "USDT কোনটির মান অনুসরণ করে?", ob: ["মার্কিন ডলার", "সোনা", "বিটকয়েন", "ইউরো"] },
+  { q: "What should you never share with anyone?", o: ["Your username", "Your referral code", "Your PIN or password", "Your NovaWallet address"], a: 2, qb: "কোনটি কখনো কারো সাথে শেয়ার করা যাবে না?", ob: ["আপনার ইউজারনেম", "রেফারেল কোড", "PIN বা পাসওয়ার্ড", "NovaWallet ঠিকানা"] },
+  { q: "How many paisa are in one taka?", o: ["10", "100", "50", "1000"], a: 1, qb: "এক টাকায় কত পয়সা?", ob: ["১০", "১০০", "৫০", "১০০০"] },
+  { q: "What is KYC verification for?", o: ["Faster internet", "Free money", "Confirming your identity", "Changing your username"], a: 2, qb: "KYC ভেরিফিকেশন কীসের জন্য?", ob: ["দ্রুত ইন্টারনেট", "ফ্রি টাকা", "পরিচয় নিশ্চিত করা", "ইউজারনেম বদলানো"] },
+  { q: "If a price goes up after you buy a coin, your holding is worth…", o: ["Less", "More", "Exactly the same", "Zero"], a: 1, qb: "কয়েন কেনার পর দাম বাড়লে আপনার হোল্ডিংয়ের মূল্য…", ob: ["কমবে", "বাড়বে", "একই থাকবে", "শূন্য হবে"] },
+  { q: "What does APY mean in staking?", o: ["Annual percentage yield", "A payment year", "Account password yearly", "Automatic price yearly"], a: 0, qb: "স্টেকিংয়ে APY মানে কী?", ob: ["বার্ষিক শতকরা আয়", "পেমেন্টের বছর", "বার্ষিক পাসওয়ার্ড", "স্বয়ংক্রিয় দাম"] },
+  { q: "Which of these is a stablecoin?", o: ["BTC", "ETH", "DOGE", "USDT"], a: 3, qb: "কোনটি স্টেবলকয়েন?", ob: ["BTC", "ETH", "DOGE", "USDT"] },
+  { q: "What happens if you send money to a wrong address?", o: ["It always comes back", "It may be lost", "The bank refunds it", "Nothing happens"], a: 1, qb: "ভুল ঠিকানায় টাকা পাঠালে কী হয়?", ob: ["সবসময় ফিরে আসে", "হারিয়ে যেতে পারে", "ব্যাংক ফেরত দেয়", "কিছুই হয় না"] },
+  { q: "A strong password should be…", o: ["Your birth date", "123456", "Long and unique", "Your phone number"], a: 2, qb: "শক্তিশালী পাসওয়ার্ড কেমন হওয়া উচিত?", ob: ["জন্মতারিখ", "123456", "লম্বা ও অনন্য", "ফোন নম্বর"] },
+  { q: "What is a referral bonus?", o: ["A loan", "A reward for inviting friends", "A tax", "A withdrawal fee"], a: 1, qb: "রেফারেল বোনাস কী?", ob: ["একটি লোন", "বন্ধু আমন্ত্রণের পুরস্কার", "একটি কর", "উত্তোলন ফি"] },
+  { q: "EMI on a loan is…", o: ["A monthly instalment", "An email address", "A coin", "A bonus"], a: 0, qb: "লোনের EMI কী?", ob: ["মাসিক কিস্তি", "ইমেইল ঠিকানা", "একটি কয়েন", "একটি বোনাস"] },
+  { q: "Which is safest before approving a payment request from a stranger?", o: ["Pay quickly", "Share your OTP", "Verify who they are first", "Send double"], a: 2, qb: "অপরিচিতের পেমেন্ট অনুরোধ অনুমোদনের আগে সবচেয়ে নিরাপদ কোনটি?", ob: ["দ্রুত পেমেন্ট করা", "OTP শেয়ার করা", "আগে পরিচয় যাচাই করা", "দ্বিগুণ পাঠানো"] },
+  { q: "Bitcoin's smallest unit is called…", o: ["Wei", "Satoshi", "Paisa", "Cent"], a: 1, qb: "বিটকয়েনের ক্ষুদ্রতম একককে বলে…", ob: ["Wei", "Satoshi", "পয়সা", "সেন্ট"] },
+  { q: "What does a wallet balance of 0 mean?", o: ["Account deleted", "No money available", "Loan approved", "KYC verified"], a: 1 },
+  { q: "Diversifying investments means…", o: ["Putting everything in one coin", "Spreading across different assets", "Never investing", "Borrowing to invest"], a: 1, qb: "বিনিয়োগ বৈচিত্র্যময় করা মানে…", ob: ["সব এক কয়েনে রাখা", "বিভিন্ন সম্পদে ছড়িয়ে দেওয়া", "কখনো বিনিয়োগ না করা", "ধার করে বিনিয়োগ"] },
+  { q: "What should you check before a cash out?", o: ["The destination number", "The weather", "Your wallpaper", "Nothing"], a: 0, qb: "ক্যাশ আউটের আগে কী যাচাই করবেন?", ob: ["গন্তব্য নম্বর", "আবহাওয়া", "ওয়ালপেপার", "কিছুই না"] },
+  { q: "Interest on a loan is…", o: ["Free money", "The cost of borrowing", "A referral reward", "A deposit bonus"], a: 1 },
+  { q: "Two-factor authentication adds…", o: ["A second password check", "More fees", "A second account", "Faster prices"], a: 0, qb: "টু-ফ্যাক্টর অথেনটিকেশন যোগ করে…", ob: ["দ্বিতীয় পাসওয়ার্ড যাচাই", "বেশি ফি", "দ্বিতীয় অ্যাকাউন্ট", "দ্রুত দাম"] },
+  { q: "Which coin is known as digital gold?", o: ["Ethereum", "Bitcoin", "Solana", "Ripple"], a: 1 },
+  { q: "Ethereum's native coin is…", o: ["ETC", "ETH", "EGLD", "EOS"], a: 1 },
+  { q: "What is a blockchain?", o: ["A shared record of transactions", "A bank branch", "A password manager", "A type of loan"], a: 0, qb: "ব্লকচেইন কী?", ob: ["লেনদেনের শেয়ার করা রেকর্ড", "ব্যাংক শাখা", "পাসওয়ার্ড ম্যানেজার", "এক ধরনের লোন"] },
+  { q: "Staking usually means…", o: ["Locking coins to earn rewards", "Selling all coins", "Borrowing coins", "Deleting a wallet"], a: 0 },
+  { q: "A bull market means prices are generally…", o: ["Falling", "Rising", "Frozen", "Random"], a: 1 },
+  { q: "A bear market means prices are generally…", o: ["Rising", "Falling", "Doubling daily", "Stable"], a: 1 },
+  { q: "What does 'swap' mean in crypto?", o: ["Exchange one coin for another", "Delete a coin", "Lock a coin forever", "Print a coin"], a: 0 },
+  { q: "Which is the largest cryptocurrency by market cap?", o: ["Ethereum", "Tether", "Bitcoin", "BNB"], a: 2 },
+  { q: "How many minutes are in 2.5 hours?", o: ["120", "150", "180", "90"], a: 1 },
+  { q: "What is the capital of Bangladesh?", o: ["Chattogram", "Khulna", "Dhaka", "Sylhet"], a: 2, qb: "বাংলাদেশের রাজধানী কোনটি?", ob: ["চট্টগ্রাম", "খুলনা", "ঢাকা", "সিলেট"] },
+  { q: "Which planet is closest to the Sun?", o: ["Venus", "Mercury", "Mars", "Earth"], a: 1 },
+  { q: "Water is made of hydrogen and…", o: ["Carbon", "Oxygen", "Nitrogen", "Helium"], a: 1 },
+  { q: "How many days are in a leap year?", o: ["365", "366", "364", "360"], a: 1 },
+  { q: "Which organ pumps blood through the body?", o: ["Liver", "Brain", "Heart", "Lung"], a: 2 },
+  { q: "What is 15% of 200?", o: ["20", "25", "30", "35"], a: 2 },
+  { q: "Which gas do plants absorb?", o: ["Oxygen", "Carbon dioxide", "Nitrogen", "Hydrogen"], a: 1 },
+  { q: "The currency of Japan is…", o: ["Won", "Yuan", "Yen", "Ringgit"], a: 2 },
+  { q: "Which is a safe place to keep a recovery phrase?", o: ["In a screenshot", "Written offline in a safe place", "In a chat message", "On social media"], a: 1 },
+  { q: "Phishing is…", o: ["A fishing game", "Fake messages that steal your data", "A staking plan", "A referral program"], a: 1, qb: "ফিশিং কী?", ob: ["মাছ ধরার খেলা", "ডেটা চুরির ভুয়া মেসেজ", "স্টেকিং প্ল্যান", "রেফারেল প্রোগ্রাম"] },
+  { q: "If support asks for your OTP, you should…", o: ["Share it quickly", "Never share it", "Share half of it", "Post it publicly"], a: 1 },
+  { q: "A transaction fee is…", o: ["A charge for processing a transaction", "A bonus", "A loan", "Interest you earn"], a: 0 },
+  { q: "Compound interest means interest is earned on…", o: ["Principal only", "Principal plus past interest", "Fees only", "Nothing"], a: 1 },
+  { q: "An emergency fund is money saved for…", o: ["Parties", "Unexpected expenses", "Crypto only", "Gifts"], a: 1 },
+  { q: "Which habit helps saving money?", o: ["Spending first, saving later", "Saving a fixed part of income", "Borrowing often", "Ignoring prices"], a: 1 },
+  { q: "What does 'liquidity' mean?", o: ["How easily an asset can be sold", "Water in a wallet", "A loan term", "A coin's color"], a: 0 },
+  { q: "A QR code for receiving money contains…", o: ["Your password", "Your receiving address/ID", "Your PIN", "Your OTP"], a: 1 },
+  { q: "Which network fee is usually paid in…", o: ["The network's native coin", "Cash", "Points only", "Nothing"], a: 0 },
+  { q: "Halving in Bitcoin means the mining reward…", o: ["Doubles", "Is cut in half", "Stops forever", "Becomes free"], a: 1 },
+  { q: "What is a smart contract?", o: ["Self-executing code on a blockchain", "A paper contract", "A bank loan", "A chat bot"], a: 0 },
+  { q: "Which of these is NOT a cryptocurrency?", o: ["Litecoin", "Cardano", "PayPal", "Polygon"], a: 2 },
+  { q: "Saving in USDT mainly protects against…", o: ["Local currency losing value", "All risk", "Fees", "Taxes"], a: 0 },
+  { q: "Before investing, the most important check is…", o: ["Hype on social media", "Understanding the risk", "Copying strangers", "Borrowing maximum"], a: 1 },
+  { q: "How many months have 31 days?", o: ["5", "6", "7", "8"], a: 2 },
+  { q: "Which is the longest river in Bangladesh?", o: ["Padma", "Jamuna", "Meghna", "Surma"], a: 2 },
+  { q: "The boiling point of water at sea level is…", o: ["90°C", "100°C", "80°C", "120°C"], a: 1 },
+  { q: "Which device is used to measure temperature?", o: ["Barometer", "Thermometer", "Speedometer", "Altimeter"], a: 1 },
+  { q: "What is the main function of a bank account?", o: ["Storing and moving money", "Printing money", "Mining crypto", "Setting prices"], a: 0 },
+  { q: "Inflation means…", o: ["Prices generally rise over time", "Prices always fall", "Money doubles", "Fees disappear"], a: 0, qb: "মুদ্রাস্ফীতি মানে…", ob: ["সময়ের সাথে দাম সাধারণত বাড়ে", "দাম সবসময় কমে", "টাকা দ্বিগুণ হয়", "ফি উধাও হয়"] },
+  { q: "A budget helps you…", o: ["Spend without limits", "Plan income and expenses", "Avoid all saving", "Get free loans"], a: 1 },
+  { q: "Which is an example of passive income?", o: ["Daily wage", "Staking rewards", "Overtime pay", "A one-time gift"], a: 1 },
+  { q: "What should you do if an app asks for your seed phrase?", o: ["Enter it", "Never enter it — it's a scam risk", "Share with friends", "Post it"], a: 1 },
+  { q: "Market cap equals price multiplied by…", o: ["Circulating supply", "Fees", "Users", "Exchanges"], a: 0 },
+  { q: "Which wallet type is connected to the internet?", o: ["Cold wallet", "Hot wallet", "Paper wallet", "Hardware wallet"], a: 1 },
 ];
-const QUIZ_PER_CORRECT_SERVER = 4;
-// Today's 5 questions: deterministic rotation seeded by the Dhaka date,
-// so every user sees the same set and claim scoring matches the GET.
-function todaysQuiz() {
-  const day = dhakaDayBounds().day;
-  let seed = 0;
-  for (const ch of day) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-  const idx = QUIZ_POOL_SERVER.map((_, i) => i);
-  for (let i = idx.length - 1; i > 0; i--) {
-    seed = (seed * 1103515245 + 12345) >>> 0;
-    const j = seed % (i + 1);
-    [idx[i], idx[j]] = [idx[j], idx[i]];
+// Procedural templates: randomized numbers make the supply effectively
+// endless. Each returns { q, o, a, qb, ob } with plausible distractors.
+const quizFmtN = (n) => Math.round(n * 100) / 100 % 1 === 0 ? String(Math.round(n)) : String(Math.round(n * 100) / 100);
+function quizOptions(rng, correct, distractors) {
+  const seen = new Set([String(correct)]);
+  const opts = [String(correct)];
+  for (const d of distractors) {
+    const v = String(d);
+    if (!seen.has(v) && opts.length < 4) { seen.add(v); opts.push(v); }
   }
-  return idx.slice(0, 5).map((i) => QUIZ_POOL_SERVER[i]);
+  let bump = 1;
+  while (opts.length < 4) { const base = parseFloat(correct); const v = isFinite(base) ? String(base + bump * 7) + (String(correct).endsWith('%') ? '%' : '') : String(correct) + ' (' + bump + ')'; if (!seen.has(v)) { seen.add(v); opts.push(v); } bump++; }
+  for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+  return { o: opts, a: opts.indexOf(String(correct)) };
+}
+const QUIZ_TEMPLATES_SERVER = [
+  (rng, ri) => { const a = ri(12, 480), b = ri(11, 390); const r = quizOptions(rng, a + b, [a + b + 10, a + b - 10, a + b + 100]); return { q: `What is ${a} + ${b}?`, qb: `${a} + ${b} = কত?`, ...r }; },
+  (rng, ri) => { const a = ri(200, 990), b = ri(37, 190); const r = quizOptions(rng, a - b, [a - b + 10, a - b - 10, a - b + 100]); return { q: `What is ${a} − ${b}?`, qb: `${a} − ${b} = কত?`, ...r }; },
+  (rng, ri) => { const a = ri(6, 29), b = ri(4, 19); const r = quizOptions(rng, a * b, [a * b + a, a * b - b, a * b + 10]); return { q: `What is ${a} × ${b}?`, qb: `${a} × ${b} = কত?`, ...r }; },
+  (rng, ri) => { const b = ri(3, 24), c = ri(4, 40), a = b * c; const r = quizOptions(rng, c, [c + 2, c - 2, c + 5]); return { q: `What is ${a} ÷ ${b}?`, qb: `${a} ÷ ${b} = কত?`, ...r }; },
+  (rng, ri) => { const p = [5, 10, 15, 20, 25, 30, 40, 50][ri(0, 7)], base = ri(2, 40) * 50, ans = base * p / 100; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans + base / 10), quizFmtN(Math.max(1, ans - base / 20)), quizFmtN(ans * 2)]); return { q: `What is ${p}% of ${base}?`, qb: `${base}-এর ${p}% কত?`, ...r }; },
+  (rng, ri) => { const usdt = ri(2, 60), rate = ri(110, 135), ans = usdt * rate; const r = quizOptions(rng, ans, [ans + rate, ans - rate, ans + 100]); return { q: `At 1 USDT = ৳${rate}, how many taka is ${usdt} USDT?`, qb: `1 USDT = ৳${rate} হলে ${usdt} USDT = কত টাকা?`, ...r }; },
+  (rng, ri) => { const taka = ri(2, 40) * 100, rate = [100, 110, 120, 125][ri(0, 3)], ans = taka / rate; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans + 2), quizFmtN(Math.max(1, ans - 2)), quizFmtN(ans * 2)]); return { q: `At 1 USDT = ৳${rate}, how many USDT is ৳${taka}?`, qb: `1 USDT = ৳${rate} হলে ৳${taka} = কত USDT?`, ...r }; },
+  (rng, ri) => { const amt = ri(2, 80) * 100, fee = [1, 1.5, 2, 2.5][ri(0, 3)], ans = amt * fee / 100; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans * 2), quizFmtN(ans + 5), quizFmtN(Math.max(1, ans - 5))]); return { q: `A ${fee}% fee on ৳${amt} is how much?`, qb: `৳${amt}-এর উপর ${fee}% ফি কত?`, ...r }; },
+  (rng, ri) => { const buy = ri(20, 200), pct = [10, 20, 25, 50][ri(0, 3)], sell = buy * (100 + pct) / 100; const r = quizOptions(rng, pct + "%", [(pct + 10) + "%", Math.max(5, pct - 5) + "%", (pct * 2) + "%"]); return { q: `You buy at ৳${buy} and sell at ৳${quizFmtN(sell)}. Your profit is…`, qb: `৳${buy}-তে কিনে ৳${quizFmtN(sell)}-তে বেচলে লাভ…`, ...r }; },
+  (rng, ri) => { const p = ri(5, 50) * 100, ratePct = [5, 8, 10, 12, 16][ri(0, 4)], ans = p * ratePct / 100; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans * 2), quizFmtN(ans + 50), quizFmtN(Math.max(10, ans - 50))]); return { q: `Staking ৳${p} at ${ratePct}% APY earns about how much in one year?`, qb: `${ratePct}% APY-তে ৳${p} স্টেক করলে এক বছরে প্রায় কত আয় হবে?`, ...r }; },
+  (rng, ri) => { const price = ri(4, 60) * 50, disc = [10, 20, 25, 40, 50][ri(0, 4)], ans = price * (100 - disc) / 100; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(price - disc), quizFmtN(ans + 50), quizFmtN(price * disc / 100)]); return { q: `An item costs ৳${price} with ${disc}% discount. You pay…`, qb: `৳${price} দামের জিনিসে ${disc}% ছাড় পেলে দিতে হবে…`, ...r }; },
+  (rng, ri) => { const start = ri(2, 30), step = ri(3, 15); const seq = [0, 1, 2, 3].map((i) => start + step * i); const r = quizOptions(rng, start + step * 4, [start + step * 4 + step, start + step * 4 - 1, start + step * 5]); return { q: `What comes next: ${seq.join(", ")}, ?`, qb: `পরের সংখ্যাটি কী: ${seq.join(", ")}, ?`, ...r }; },
+  (rng, ri) => { const n = ri(4, 30); const r = quizOptions(rng, n * n, [n * n + n, n * n - n, (n + 1) * (n + 1)]); return { q: `What is ${n} squared (${n}²)?`, qb: `${n}-এর বর্গ (${n}²) কত?`, ...r }; },
+  (rng, ri) => { const days = ri(2, 12), ans = days * 24; const r = quizOptions(rng, ans, [ans + 24, ans - 24, ans + 12]); return { q: `How many hours are in ${days} days?`, qb: `${days} দিনে কত ঘণ্টা?`, ...r }; },
+  (rng, ri) => { const weeks = ri(2, 20), ans = weeks * 7; const r = quizOptions(rng, ans, [ans + 7, ans - 7, ans + 10]); return { q: `How many days are in ${weeks} weeks?`, qb: `${weeks} সপ্তাহে কত দিন?`, ...r }; },
+  (rng, ri) => { const a = ri(30, 900), b = a + ri(5, 200), c = a - ri(5, 25); const opts = [a, b, c, a + 1]; for (let i = 3; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; } return { q: `Which number is the largest?`, qb: `সবচেয়ে বড় সংখ্যা কোনটি?`, o: opts.map(String), a: opts.indexOf(b) }; },
+  (rng, ri) => { const pts = ri(2, 20) * 500, ans = pts / 1000; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans * 2), quizFmtN(ans + 1), quizFmtN(Math.max(0.5, ans / 2))]); return { q: `At 1000 points = 1 USDT, ${pts} points equals how many USDT?`, qb: `1000 পয়েন্ট = 1 USDT হলে ${pts} পয়েন্ট = কত USDT?`, ...r }; },
+  (rng, ri) => { const loan = ri(2, 30) * 1000, months = [6, 10, 12][ri(0, 2)], ans = loan / months; const r = quizOptions(rng, quizFmtN(ans), [quizFmtN(ans + 100), quizFmtN(Math.max(100, ans - 100)), quizFmtN(ans * 2)]); return { q: `A ৳${loan} loan repaid equally over ${months} months (no interest) means a monthly payment of…`, qb: `সুদ ছাড়া ৳${loan} লোন ${months} মাসে সমান কিস্তিতে শোধ করলে মাসিক কিস্তি…`, ...r }; },
+  (rng, ri) => { const a = ri(15, 95), b = ri(15, 95), ans = a + b; const r = quizOptions(rng, ans, [ans + 10, ans - 10, ans + 1]); return { q: `What is ${a}% + ${b}%?`, qb: `${a}% + ${b}% = কত?`, ...r }; },
+  (rng, ri) => { const half = ri(6, 90) * 2, ans = half / 2; const r = quizOptions(rng, ans, [ans + 5, ans - 5, half]); return { q: `What is half of ${half}?`, qb: `${half}-এর অর্ধেক কত?`, ...r }; },
+];
+// Seeded PRNG (mulberry32) — seed is generated server-side per session
+// and stored, so a session's questions are reproducible for audit but
+// unpredictable to the client.
+function quizRng(seedStr) {
+  let h = 2166136261;
+  for (const ch of String(seedStr)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  let t = h >>> 0;
+  return () => { t += 0x6D2B79F5; let r = Math.imul(t ^ (t >>> 15), 1 | t); r ^= r + Math.imul(r ^ (r >>> 7), 61 | r); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+}
+function generateQuizQuestions(seed, total, lang, excludeIds) {
+  const rng = quizRng(seed);
+  const ri = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1));
+  const shuffle = (arr) => { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; };
+  const bankIdx = shuffle(QUIZ_BANK_SERVER.map((_, i) => i)).filter((i) => !excludeIds.has("bank:" + i));
+  const tplIdx = shuffle(QUIZ_TEMPLATES_SERVER.map((_, i) => i));
+  const out = [];
+  const usedText = new Set();
+  const bankTarget = Math.ceil(total / 2);
+  for (const i of bankIdx) {
+    if (out.length >= bankTarget) break;
+    const item = QUIZ_BANK_SERVER[i];
+    const q = lang === "bn" && item.qb ? item.qb : item.q;
+    const baseOpts = lang === "bn" && item.ob ? item.ob : item.o;
+    const order = shuffle(baseOpts.map((_, k) => k));
+    out.push({ id: "bank:" + i, q, options: order.map((k) => baseOpts[k]), a: order.indexOf(item.a) });
+    usedText.add(q);
+  }
+  let guard = 0;
+  while (out.length < total && guard++ < 200) {
+    const ti = tplIdx[out.length % tplIdx.length];
+    const gen = QUIZ_TEMPLATES_SERVER[ti](rng, ri);
+    const q = lang === "bn" && gen.qb ? gen.qb : gen.q;
+    const id = "tpl:" + ti + ":" + q;
+    if (usedText.has(q) || excludeIds.has(id)) continue;
+    out.push({ id, q, options: gen.o, a: gen.a });
+    usedText.add(q);
+  }
+  // Bank exhausted by exclusions (very long history): top up procedurally.
+  guard = 0;
+  while (out.length < total && guard++ < 200) {
+    const ti = ri(0, QUIZ_TEMPLATES_SERVER.length - 1);
+    const gen = QUIZ_TEMPLATES_SERVER[ti](rng, ri);
+    const q = lang === "bn" && gen.qb ? gen.qb : gen.q;
+    if (usedText.has(q)) continue;
+    out.push({ id: "tpl:" + ti + ":" + q, q, options: gen.o, a: gen.a });
+    usedText.add(q);
+  }
+  return shuffle(out).slice(0, total);
+}
+const quizPublicState = (row, cfg) => {
+  const questions = JSON.parse(row.questions);
+  const total = questions.length;
+  const cur = row.status === "active" && row.idx < total ? questions[row.idx] : null;
+  return {
+    quizId: row.id, day: row.day, status: row.status,
+    idx: row.idx, total, correct: row.correct, wrong: row.wrong,
+    maxWrong: cfg.quizMaxWrong, perCorrectBdt: cfg.quizPerCorrectBdt,
+    points: row.points == null ? null : Number(row.points),
+    question: cur ? { q: cur.q, options: cur.options } : null,
+  };
+};
+async function quizTodayRow(db, uid) {
+  return db.prepare("SELECT * FROM earn_quiz_sessions WHERE user_id = ? AND day = ?").bind(uid, dhakaDayBounds().day).first();
 }
 async function handleEarnQuiz(request, env, auth) {
-  return json(request, { ok: true, questions: todaysQuiz().map(({ q, options }) => ({ q, options })) });
+  const db = env.DB;
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const row = await quizTodayRow(db, auth.uid);
+  if (row) return json(request, { ok: true, quiz: quizPublicState(row, cfg) });
+  // Legacy/ledger guard: a quiz claim already recorded today (pre-v2
+  // flow or a finished session whose row was cleaned) still counts.
+  const b = dhakaDayBounds();
+  const led = await db.prepare("SELECT id FROM earn_ledger WHERE user_id = ? AND kind = 'quiz' AND created_at >= ? AND created_at < ? LIMIT 1").bind(auth.uid, b.start, b.end).first();
+  if (led) return json(request, { ok: true, quiz: { status: "done", total: cfg.quizQuestions, idx: cfg.quizQuestions, correct: 0, wrong: 0, maxWrong: cfg.quizMaxWrong, perCorrectBdt: cfg.quizPerCorrectBdt, points: null, question: null } });
+  return json(request, { ok: true, quiz: { status: "ready", total: cfg.quizQuestions, idx: 0, correct: 0, wrong: 0, maxWrong: cfg.quizMaxWrong, perCorrectBdt: cfg.quizPerCorrectBdt, points: null, question: null } });
 }
+// Start today's quiz. Ad step first (like scratch): the one-time earn
+// session token is consumed here when ads are enabled. Resuming an
+// already-started session needs no new ad.
+async function handleEarnQuizStart(request, env, auth, body) {
+  const db = env.DB;
+  const maint = await maintenanceGate(request, db, auth);
+  if (maint) return maint;
+  if (await featureBlocked(db, auth.uid, "earn")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
+  const sge = await statusGate(db, auth.uid, { moneyIn: true });
+  if (sge) return apiErr(request, "account_restricted", sge, 400);
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const existing = await quizTodayRow(db, auth.uid);
+  if (existing) return json(request, { ok: true, quiz: quizPublicState(existing, cfg) });
+  const b = dhakaDayBounds();
+  const led = await db.prepare("SELECT id FROM earn_ledger WHERE user_id = ? AND kind = 'quiz' AND created_at >= ? AND created_at < ? LIMIT 1").bind(auth.uid, b.start, b.end).first();
+  if (led) return apiErr(request, "already_claimed", "You already played the quiz today — come back tomorrow.", 400);
+  const session = await consumeEarnSession(db, auth.uid, "quiz", body.sessionToken, cfg);
+  if (!session.ok) return apiErr(request, session.error, session.detail, 400);
+  const lang = body.lang === "bn" ? "bn" : "en";
+  // Exclude questions this user saw in their last 10 sessions.
+  const recent = await db.prepare("SELECT questions FROM earn_quiz_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(auth.uid).all();
+  const exclude = new Set();
+  for (const r of recent.results) {
+    try { for (const q of JSON.parse(r.questions)) if (q.id) exclude.add(q.id); } catch { /* ignore */ }
+  }
+  const seed = crypto.randomUUID() + ":" + auth.uid + ":" + b.day;
+  const questions = generateQuizQuestions(seed, cfg.quizQuestions, lang, exclude);
+  const id = crypto.randomUUID();
+  const now = nowISO();
+  const ins = await db.prepare(
+    "INSERT OR IGNORE INTO earn_quiz_sessions (id, user_id, day, seed, lang, questions, idx, correct, wrong, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 'active', ?, ?, ?)"
+  ).bind(id, auth.uid, b.day, seed, lang, JSON.stringify(questions), now, now, b.end).run();
+  if (!ins?.meta?.changes) {
+    const again = await quizTodayRow(db, auth.uid);
+    if (again) return json(request, { ok: true, quiz: quizPublicState(again, cfg) });
+    await session.release();
+    return apiErr(request, "server_error", "Could not start the quiz — please try again.", 500);
+  }
+  const row = await quizTodayRow(db, auth.uid);
+  return json(request, { ok: true, quiz: quizPublicState(row, cfg) });
+}
+// Award a finished quiz exactly once (claim_key quiz:uid:day). Pool /
+// reduced-rate / IP-cap rules match the old claim path. Returns
+// { ok, points } or { ok:false, error, detail } — pool exhaustion keeps
+// the session claimable later instead of eating the reward.
+async function awardQuiz(db, request, auth, row, cfg) {
+  const settings = await getSettings(db);
+  const rate = settings.bdtPerUsd;
+  const elig = await earnEligibility(db, auth.uid);
+  let pts = bdtToPts(row.correct * cfg.quizPerCorrectBdt, cfg, rate);
+  const reduced = !elig.full;
+  if (reduced && pts > 0) pts = Math.max(1, Math.floor(pts * cfg.reducedRatePct / 100));
+  const ip = clientIp(request);
+  const b = dhakaDayBounds();
+  if (auth.role !== "admin" && ip && cfg.ipDailyPtsCap > 0 && pts > 0) {
+    const ipRow = await db.prepare("SELECT COALESCE(SUM(delta_pts), 0) AS t FROM earn_ledger WHERE ip = ? AND delta_pts > 0 AND created_at >= ? AND created_at < ?").bind(ip, b.start, b.end).first();
+    if (Number(ipRow?.t || 0) + pts > cfg.ipDailyPtsCap) return { ok: false, error: "rate_limited", detail: "Daily reward limit reached for this connection. Please try again tomorrow." };
+  }
+  const res = await creditPoints(db, {
+    uid: auth.uid, pts,
+    reason: "Daily quiz reward (" + row.correct + "/" + JSON.parse(row.questions).length + " correct)",
+    kind: "quiz", claimKey: "quiz:" + auth.uid + ":" + row.day,
+    ip, usePool: true, cfg, rate,
+  }).catch((e) => ({ ok: false, error: "server_error", detail: serverErr(e, "Quiz reward failed — please try again.") }));
+  if (!res.ok) {
+    if (res.error === "already_claimed") {
+      const led = await db.prepare("SELECT delta_pts FROM earn_ledger WHERE claim_key = ?").bind("quiz:" + auth.uid + ":" + row.day).first();
+      return { ok: true, points: Number(led?.delta_pts || 0), reducedRate: reduced };
+    }
+    if (res.error === "pool_exhausted") return { ok: false, error: "pool_exhausted", detail: "Today's reward pool is finished — your quiz points stay claimable, please try claiming again later." };
+    return { ok: false, error: res.error, detail: res.detail || "Quiz reward failed — please try again." };
+  }
+  return { ok: true, points: res.pts, reducedRate: reduced };
+}
+async function finishQuizRow(db, row, status, points) {
+  await db.prepare("UPDATE earn_quiz_sessions SET status = ?, points = ?, updated_at = ? WHERE id = ?")
+    .bind(status, points == null ? null : points, nowISO(), row.id).run();
+  return { ...row, status, points };
+}
+// Answer the current question. Server tracks idx/correct/wrong; the
+// guarded UPDATE (WHERE idx = ?) makes double-submits harmless.
+async function handleEarnQuizAnswer(request, env, auth, body) {
+  const db = env.DB;
+  const maint = await maintenanceGate(request, db, auth);
+  if (maint) return maint;
+  if (await featureBlocked(db, auth.uid, "earn")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const row = await quizTodayRow(db, auth.uid);
+  if (!row || row.id !== String(body.quizId || "")) return apiErr(request, "invalid_request", "Quiz session not found — please refresh.", 400);
+  if (row.status !== "active") return json(request, { ok: true, quiz: quizPublicState(row, cfg) });
+  if (Date.now() > Date.parse(isoOf(row.expires_at))) {
+    const done = await finishQuizRow(db, row, "expired", 0);
+    return json(request, { ok: true, quiz: quizPublicState(done, cfg) });
+  }
+  // Human pace: at most one answer per 700ms.
+  if (Date.now() - Date.parse(isoOf(row.updated_at)) < 700 && row.idx > 0) {
+    return apiErr(request, "too_soon", "Please take a moment to read the question.", 400);
+  }
+  const questions = JSON.parse(row.questions);
+  const cur = questions[row.idx];
+  if (!cur) return json(request, { ok: true, quiz: quizPublicState(row, cfg) });
+  const answer = Number(body.answer);
+  if (!Number.isInteger(answer) || answer < 0 || answer >= cur.options.length) {
+    return apiErr(request, "invalid_request", "Please choose an answer.", 400);
+  }
+  const wasCorrect = answer === cur.a;
+  const correct = row.correct + (wasCorrect ? 1 : 0);
+  const wrong = row.wrong + (wasCorrect ? 0 : 1);
+  const idx = row.idx + 1;
+  const upd = await db.prepare(
+    "UPDATE earn_quiz_sessions SET idx = ?, correct = ?, wrong = ?, updated_at = ? WHERE id = ? AND idx = ? AND status = 'active'"
+  ).bind(idx, correct, wrong, nowISO(), row.id, row.idx).run();
+  if (!upd?.meta?.changes) {
+    const again = await quizTodayRow(db, auth.uid);
+    return json(request, { ok: true, quiz: quizPublicState(again, cfg) });
+  }
+  let next = { ...row, idx, correct, wrong };
+  let award = null;
+  if (wrong >= cfg.quizMaxWrong) {
+    // Disqualified: record the attempt (0 pts) so today is consumed.
+    await creditPoints(db, {
+      uid: auth.uid, pts: 0,
+      reason: "Daily quiz disqualified (" + wrong + " wrong answers)",
+      kind: "quiz", claimKey: "quiz:" + auth.uid + ":" + row.day,
+      ip: clientIp(request), usePool: false, cfg,
+    }).catch(() => null);
+    next = await finishQuizRow(db, next, "disqualified", 0);
+  } else if (idx >= questions.length) {
+    award = await awardQuiz(db, request, auth, next, cfg);
+    if (award.ok) next = await finishQuizRow(db, next, "done", award.points);
+    else next = await finishQuizRow(db, next, "awaiting_claim", null);
+  }
+  const state = await loadState(db, auth.uid, true);
+  return json(request, {
+    ok: true, wasCorrect, correctAnswer: cur.a,
+    points: award?.ok ? award.points : undefined,
+    reducedRate: award?.reducedRate,
+    awardError: award && !award.ok ? award.detail : undefined,
+    quiz: quizPublicState(next, cfg), earn: state?.earn, state,
+  });
+}
+// Retry claiming a finished quiz whose award was blocked (pool/IP cap).
+async function handleEarnQuizClaim(request, env, auth, body) {
+  const db = env.DB;
+  const maint = await maintenanceGate(request, db, auth);
+  if (maint) return maint;
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const row = await quizTodayRow(db, auth.uid);
+  if (!row || row.id !== String(body.quizId || "")) return apiErr(request, "invalid_request", "Quiz session not found — please refresh.", 400);
+  if (row.status === "done") {
+    const state = await loadState(db, auth.uid, true);
+    return json(request, { ok: true, points: Number(row.points || 0), quiz: quizPublicState(row, cfg), earn: state?.earn, state });
+  }
+  if (row.status !== "awaiting_claim") return apiErr(request, "invalid_request", "This quiz has no pending reward.", 400);
+  const award = await awardQuiz(db, request, auth, row, cfg);
+  if (!award.ok) return apiErr(request, award.error, award.detail, 400);
+  const next = await finishQuizRow(db, row, "done", award.points);
+  const state = await loadState(db, auth.uid, true);
+  return json(request, { ok: true, points: award.points, reducedRate: award.reducedRate, quiz: quizPublicState(next, cfg), earn: state?.earn, state });
+}
+
 // Dhaka ISO-week helpers for the lucky draw. Week key = Monday's date
 // (Dhaka), which is unambiguous and sorts chronologically.
 function dhakaWeek(offsetWeeks = 0) {
@@ -2705,14 +3067,8 @@ async function handleEarnClaim(request, env, auth, body) {
     bdtAmount = SCRATCH_PRIZES_SERVER[cryptoRandInt(SCRATCH_PRIZES_SERVER.length)];
     title = "Scratch card reward";
   } else if (kind === "quiz") {
-    const answers = Array.isArray(body.answers) ? body.answers : null;
-    const quiz = todaysQuiz();
-    if (!answers || answers.length !== quiz.length) return apiErr(request, "invalid_request", "Please answer all quiz questions.", 400);
-    const correct = quiz.reduce((n, item, i) => n + (Number(answers[i]) === item.a ? 1 : 0), 0);
-    bdtAmount = correct * QUIZ_PER_CORRECT_SERVER;
-    title = "Daily quiz reward (" + correct + "/" + quiz.length + " correct)";
-    extra.correct = correct;
-    claimKey = "quiz:" + auth.uid + ":" + b.day;
+    // Quiz v2 has its own server session flow (start/answer/claim).
+    return apiErr(request, "invalid_request", "Please play the quiz from the Quiz page.", 400);
   } else if (kind === "daily") {
     const taskId = String(body.taskId || "");
     const task = DAILY_TASKS_SERVER[taskId];
@@ -3113,7 +3469,7 @@ async function loadContent(db, newsLimit = 50) {
       earnAdMinSeconds: earnCfg.adMinSeconds, earnDrawPrizePts: earnCfg.drawPrizePts,
       earnDrawMinDays: earnCfg.drawMinDays, earnIpDailyPtsCap: earnCfg.ipDailyPtsCap,
       earnAdEnabled: earnCfg.adEnabled, earnConvertRequiresDeposit: earnCfg.convertRequiresDeposit,
-      earnDailyTaskPts: earnCfg.dailyTaskPts, earnAdTasksPerDay: earnCfg.adTasksPerDay, earnAdTaskPts: earnCfg.adTaskPts,
+      earnDailyTaskPts: earnCfg.dailyTaskPts, earnAdTasksPerDay: earnCfg.adTasksPerDay, earnAdTaskPts: earnCfg.adTaskPts, earnQuizQuestions: earnCfg.quizQuestions, earnQuizPerCorrectBdt: earnCfg.quizPerCorrectBdt, earnQuizMaxWrong: earnCfg.quizMaxWrong,
       earnAdSnippetSet: !!earnCfg.adSnippet,
     },
     news: newsRows.results.map((n) => ({
@@ -4002,6 +4358,7 @@ async function handleAdminDeleteUser(request, env, auth, body) {
     d("DELETE FROM earn_ledger WHERE user_id = ?", U),
     d("DELETE FROM earn_points WHERE user_id = ?", U),
     d("DELETE FROM earn_sessions WHERE user_id = ?", U),
+    d("DELETE FROM earn_quiz_sessions WHERE user_id = ?", U),
     d("DELETE FROM support_tickets WHERE user_id = ?", U),
     d("DELETE FROM notifications WHERE user_id = ?", U),
     d("DELETE FROM deposits WHERE user_id = ?", U),
@@ -4452,6 +4809,9 @@ async function handleAdminSettings(request, env, auth, body) {
     range("earnDailyTaskPts", "Earn daily task reward points", 0, 1000000),
     range("earnAdTasksPerDay", "Earn ad tasks per day", 0, 100),
     range("earnAdTaskPts", "Earn ad task reward points", 0, 1000000),
+    range("earnQuizQuestions", "Earn quiz questions", 3, 30),
+    range("earnQuizPerCorrectBdt", "Earn quiz reward per correct (BDT)", 0, 1000),
+    range("earnQuizMaxWrong", "Earn quiz max wrong answers", 1, 10),
   ]) if (e) return bad(e);
   if (s.earnAdEnabled != null && typeof s.earnAdEnabled !== "boolean") return bad("Earn ads enabled must be true or false.");
   if (s.earnConvertRequiresDeposit != null && typeof s.earnConvertRequiresDeposit !== "boolean") return bad("Earn convert-requires-deposit must be true or false.");
@@ -4584,7 +4944,7 @@ async function handleAdminSettings(request, env, auth, body) {
     note("firstDepositBonusPct", curPromo.firstDepositBonusPct ?? 100, v.firstDepositBonusPct);
     note("firstDepositBonusCapUsdt", curPromo.firstDepositBonusCapUsdt ?? 100, v.firstDepositBonusCapUsdt);
   }
-  const earnKeys = ["earnPointsPerUsd", "earnMinConvertPts", "earnReducedRatePct", "earnPoolPct", "earnPoolFloorUsdt", "earnPoolCapUsdt", "earnAdMinSeconds", "earnDrawPrizePts", "earnDrawMinDays", "earnIpDailyPtsCap", "earnAdEnabled", "earnConvertRequiresDeposit", "earnAdSnippet", "earnDailyTaskPts", "earnAdTasksPerDay", "earnAdTaskPts"];
+  const earnKeys = ["earnPointsPerUsd", "earnMinConvertPts", "earnReducedRatePct", "earnPoolPct", "earnPoolFloorUsdt", "earnPoolCapUsdt", "earnAdMinSeconds", "earnDrawPrizePts", "earnDrawMinDays", "earnIpDailyPtsCap", "earnAdEnabled", "earnConvertRequiresDeposit", "earnAdSnippet", "earnDailyTaskPts", "earnAdTasksPerDay", "earnAdTaskPts", "earnQuizQuestions", "earnQuizPerCorrectBdt", "earnQuizMaxWrong"];
   if (earnKeys.some((k) => s[k] != null)) {
     const v = {
       pointsPerUsd: s.earnPointsPerUsd ?? curEarn.pointsPerUsd ?? 1000,
@@ -4603,6 +4963,9 @@ async function handleAdminSettings(request, env, auth, body) {
       dailyTaskPts: s.earnDailyTaskPts ?? curEarn.dailyTaskPts ?? 100,
       adTasksPerDay: s.earnAdTasksPerDay ?? curEarn.adTasksPerDay ?? 5,
       adTaskPts: s.earnAdTaskPts ?? curEarn.adTaskPts ?? 50,
+      quizQuestions: s.earnQuizQuestions ?? curEarn.quizQuestions ?? 10,
+      quizPerCorrectBdt: s.earnQuizPerCorrectBdt ?? curEarn.quizPerCorrectBdt ?? 2,
+      quizMaxWrong: s.earnQuizMaxWrong ?? curEarn.quizMaxWrong ?? 3,
     };
     writes.push(["earn", v]);
     // Audit every change except the snippet body (length only).
@@ -6709,7 +7072,7 @@ async function dispatchFetch(request, env, ctx) {
       const SESSION_REQUIRED = new Set([
         "/v1/send", "/v1/deposit", "/v1/withdraw", "/v1/direct-withdraw",
         "/v1/trade/buy", "/v1/trade/sell", "/v1/swap", "/v1/stake", "/v1/unstake",
-        "/v1/loan/apply", "/v1/loan/repay", "/v1/loan/fee", "/v1/earn/claim", "/v1/earn/session", "/v1/earn/convert",
+        "/v1/loan/apply", "/v1/loan/repay", "/v1/loan/fee", "/v1/earn/claim", "/v1/earn/session", "/v1/earn/session/heartbeat", "/v1/earn/convert", "/v1/earn/quiz/start", "/v1/earn/quiz/answer", "/v1/earn/quiz/claim",
         "/v1/app-bonus/claim", "/v1/kyc/submit", "/v1/profile/pin", "/v1/pin/verify",
         "/v1/stepup", "/v1/paymethods/save", "/v1/paymethods/delete",
         "/v1/cards/wishlist", "/v1/cards/wishlist/remove", "/v1/email-change/start", "/v1/email-change/verify-current",
@@ -6808,6 +7171,10 @@ async function dispatchFetch(request, env, ctx) {
           case "/v1/loan/fee": return await handleLoanFee(request, env, auth, body);
           case "/v1/earn/claim": return await handleEarnClaim(request, env, auth, body);
           case "/v1/earn/session": return await handleEarnSession(request, env, auth, body);
+          case "/v1/earn/session/heartbeat": return await handleEarnSessionHeartbeat(request, env, auth, body);
+          case "/v1/earn/quiz/start": return await handleEarnQuizStart(request, env, auth, body);
+          case "/v1/earn/quiz/answer": return await handleEarnQuizAnswer(request, env, auth, body);
+          case "/v1/earn/quiz/claim": return await handleEarnQuizClaim(request, env, auth, body);
           case "/v1/earn/convert": return await handleEarnConvert(request, env, auth, body);
           case "/v1/app-bonus/claim": return await handleAppBonus(request, env, auth);
           case "/v1/kyc/submit": return await handleKycSubmit(request, env, auth, body);

@@ -4,7 +4,7 @@ import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
 import { PageHead } from './Services'
 import { fmtUSDT, fmtDateTime } from '../lib/utils'
-import { CHECKIN_REWARDS, DEFAULT_AD_TASKS_PER_DAY, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES, type QuizQ } from '../lib/earn'
+import { CHECKIN_REWARDS, DEFAULT_AD_TASKS_PER_DAY, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES } from '../lib/earn'
 import { apiGet } from '../lib/api'
 
 const todayStr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
@@ -74,17 +74,125 @@ export const fmtPts = (n: number) => Math.round(n).toLocaleString('en-US') + ' p
 // real amount; this is display only).
 export const bdtToPtsDisplay = (bdt: number, rate: number, pointsPerUsd = 1000) => Math.round(bdt * pointsPerUsd / (rate || 121))
 
+/* ---- Ad render verification (anti-adblock) ----
+   An ad only counts when it verifiably RENDERS: the ad iframe/script
+   must be present with real size (cosmetic filters hide it), the ad
+   domain must be reachable (private-DNS blockers kill it), and the
+   bait box must survive. Only then do we heartbeat the server session
+   and start the watch timer — a blocked ad never progresses, never
+   completes, and consumes no daily cap. */
+const AD_INVOKE_URL = 'https://bauval.org/22/dfa6ed35125429e4aa96f8b0a2ae7b6b'
+async function adBaitHidden(): Promise<boolean> {
+  try {
+    const bait = document.createElement('div')
+    bait.className = 'adsbygoogle ad-banner ad-slot textads banner_ad pub_300x250'
+    bait.style.cssText = 'position:absolute;top:-20px;left:-20px;width:12px;height:12px;pointer-events:none;'
+    document.body.appendChild(bait)
+    await new Promise(r => setTimeout(r, 150))
+    const cs = getComputedStyle(bait)
+    const hidden = bait.offsetHeight === 0 || cs.display === 'none' || cs.visibility === 'hidden'
+    bait.remove()
+    return hidden
+  } catch { return false }
+}
+async function adDomainReachable(snippet: string): Promise<boolean> {
+  // Probe the ad network domain itself: DNS-level blockers (AdGuard
+  // Private DNS etc.) make this fetch reject even though the page loads.
+  let url = AD_INVOKE_URL
+  if (snippet) {
+    const m = snippet.match(/src\s*=\s*["'](https?:\/\/[^"']+)["']/i)
+    if (m) url = m[1]
+  }
+  try {
+    const ctrl = new AbortController()
+    const t = setTimeout(() => ctrl.abort(), 4000)
+    await fetch(url + (url.includes('?') ? '&' : '?') + 'nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
+    clearTimeout(t)
+    return true
+  } catch { return false }
+}
+function adRenderedIn(container: HTMLElement | null, snippetMode: boolean, iframeLoaded: boolean): boolean {
+  if (!container) return false
+  if (snippetMode) {
+    // Admin snippet runs in a sandboxed srcDoc iframe (opaque origin):
+    // require its load event + real size; domain probe covers DNS blocks.
+    const f = container.querySelector('iframe')
+    return !!f && iframeLoaded && f.offsetWidth >= 100 && f.offsetHeight >= 50
+  }
+  // Built-in unit: Adsterra's script injects an iframe with a real src.
+  // Blocked script/DNS => no iframe; cosmetic filter => zero size/hidden.
+  const frames = container.querySelectorAll('iframe')
+  for (const f of frames) {
+    const src = f.getAttribute('src') || ''
+    if (/^https?:\/\//.test(src) && f.offsetWidth >= 100 && f.offsetHeight >= 50) {
+      const cs = getComputedStyle(f)
+      if (cs.display !== 'none' && cs.visibility !== 'hidden') return true
+    }
+  }
+  return false
+}
+type AdPhase = 'loading' | 'rendered' | 'blocked'
+/* Watches an ad container until the ad verifiably renders (or the grace
+   period expires => blocked), heartbeating the server session while
+   rendered. Returns the phase; timers must only run on 'rendered'. */
+function useAdRender(active: boolean, cycle: number, snippet: string, token: string | undefined, heartbeat: (tok: string) => void) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [phase, setPhase] = useState<AdPhase>('loading')
+  const hbRef = useRef(heartbeat); hbRef.current = heartbeat
+  useEffect(() => {
+    if (!active || !token) { setPhase('loading'); return }
+    let alive = true
+    setPhase('loading')
+    let rendered = false
+    let probeDone = false, probeOk = true, baitDone = false, baitBad = false
+    const started = Date.now()
+    void adDomainReachable(snippet).then(ok => { probeDone = true; probeOk = ok })
+    void adBaitHidden().then(h => { baitDone = true; baitBad = h })
+    const beat = () => { if (alive && rendered) hbRef.current(token) }
+    const poll = setInterval(() => {
+      if (!alive || rendered) return
+      const el = containerRef.current
+      const loaded = !!el?.querySelector('iframe')?.dataset.nwLoaded
+      if (adRenderedIn(el, !!snippet, loaded) && (!probeDone || probeOk) && !baitBad) {
+        rendered = true
+        setPhase('rendered')
+        beat()
+        return
+      }
+      const elapsed = Date.now() - started
+      // Definite block: probe rejected or bait hidden, and nothing rendered.
+      if (elapsed > 2500 && ((probeDone && !probeOk) || (baitDone && baitBad))) {
+        clearInterval(poll); setPhase('blocked'); return
+      }
+      if (elapsed > 8000) { clearInterval(poll); setPhase('blocked') }
+    }, 400)
+    const beats = setInterval(beat, 2000)
+    return () => { alive = false; clearInterval(poll); clearInterval(beats) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, cycle, token])
+  const markIframeLoaded = () => { /* dataset flag read by the poll */ }
+  return { containerRef, phase, markIframeLoaded }
+}
+
 /* Ad step modal: mints a server earn session, shows the ad (admin
-   snippet in a sandboxed iframe, or the built-in Adsterra unit), waits
-   the server minimum, then hands the one-time token to the claim. If
-   ads are disabled server-side it completes immediately. */
+   snippet in a sandboxed iframe, or the built-in Adsterra unit), and
+   only starts the minimum-watch countdown once the ad verifiably
+   renders (anti-adblock). If ads are disabled server-side it completes
+   immediately; if the ad is blocked it shows an honest message and
+   never hands over the token. */
 export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: boolean; onDone: (token?: string) => void; onCancel: () => void }) {
-  const { startEarnSession, t } = useApp()
+  const { startEarnSession, earnSessionHeartbeat, t } = useApp()
   const [token, setToken] = useState<string | undefined>(undefined)
   const [snippet, setSnippet] = useState('')
+  const [minSeconds, setMinSeconds] = useState(8)
   const [wait, setWait] = useState(0)
   const [err, setErr] = useState('')
   const [cycle, setCycle] = useState(0)
+  const [attempt, setAttempt] = useState(0)
+  const { containerRef, phase, markIframeLoaded } = useAdRender(
+    open && !!token, cycle, snippet, token,
+    tok => { void earnSessionHeartbeat(tok) },
+  )
   useEffect(() => {
     if (!open) return
     let alive = true
@@ -94,29 +202,42 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
       if (r.err) { setErr(r.err); return }
       if (!r.adEnabled) { onDone(undefined); return }
       setToken(r.sessionToken); setSnippet(r.adSnippet ?? '')
-      setWait(r.adMinSeconds ?? 8); setCycle(c => c + 1)
+      setMinSeconds(r.adMinSeconds ?? 8); setCycle(c => c + 1)
     })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, kind])
+  }, [open, kind, attempt])
+  // Countdown runs ONLY while the ad is verifiably rendered.
   useEffect(() => {
-    if (!open || wait <= 0) return
+    if (!open || phase !== 'rendered') return
+    setWait(w => (w > 0 ? w : minSeconds))
     const iv = setInterval(() => setWait(w => Math.max(0, w - 1)), 1000)
     return () => clearInterval(iv)
-  }, [open, wait > 0]) // eslint-disable-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, phase, cycle])
   if (!open) return null
+  const blocked = phase === 'blocked' && !!token
   return (
     <Modal open={open} onClose={onCancel} title={t('earn_ad_title')}>
       <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">{t('earn_ad_sub')}</p>
-      <div className="rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
+      <div ref={containerRef} className="rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
         {snippet
-          ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0" />
+          ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
+              onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
           : <AdsterraBanner cycle={cycle} />}
       </div>
+      {blocked ? (
+        <>
+          <p className="text-sm font-bold text-rose-500 mt-3">⚠ {t('earn_ad_blocked_title')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('earn_ad_blocked_body')}</p>
+          <Btn className="w-full py-3.5 mt-4" onClick={() => setAttempt(a => a + 1)}>{t('earn_ad_try_again')}</Btn>
+        </>
+      ) : (
+        <Btn className="w-full py-3.5 mt-4" disabled={!token || phase !== 'rendered' || wait > 0} onClick={() => onDone(token)}>
+          {phase !== 'rendered' ? t('earn_ad_checking') : wait > 0 ? t('earn_ad_wait') + ' ' + wait + 's' : t('earn_ad_ready')}
+        </Btn>
+      )}
       {err && <p className="text-sm font-bold text-rose-500 mt-3">{err}</p>}
-      <Btn className="w-full py-3.5 mt-4" disabled={!token || wait > 0} onClick={() => onDone(token)}>
-        {wait > 0 ? t('earn_ad_wait') + ' ' + wait + 's' : t('earn_ad_ready')}
-      </Btn>
       <Btn variant="ghost" className="w-full py-3 mt-1" onClick={onCancel}>{t('cancel')}</Btn>
     </Modal>
   )
@@ -192,31 +313,8 @@ function AdsterraBanner({ cycle }: { cycle: number }) {
   }, [cycle])
   return <div ref={ref} className="w-[300px] max-w-full min-h-[250px]" />
 }
-const AD_INVOKE_URL = 'https://bauval.org/22/dfa6ed35125429e4aa96f8b0a2ae7b6b'
-async function adBlockerActive(): Promise<boolean> {
-  // 1) Cosmetic-filter bait — AdGuard / uBlock element hiding kills the bait box
-  try {
-    const bait = document.createElement('div')
-    bait.className = 'adsbygoogle ad-banner ad-slot textads banner_ad pub_300x250'
-    bait.style.cssText = 'position:absolute;top:-20px;left:-20px;width:12px;height:12px;pointer-events:none;'
-    document.body.appendChild(bait)
-    await new Promise(r => setTimeout(r, 150))
-    const cs = getComputedStyle(bait)
-    const hidden = bait.offsetHeight === 0 || cs.display === 'none' || cs.visibility === 'hidden'
-    bait.remove()
-    if (hidden) return true
-  } catch { /* ignore */ }
-  // 2) Network test — DNS-level blockers (e.g. AdGuard Private DNS) kill the ad domain itself
-  try {
-    const ctrl = new AbortController()
-    const t = setTimeout(() => ctrl.abort(), 4000)
-    await fetch(AD_INVOKE_URL + '?nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
-    clearTimeout(t)
-    return false
-  } catch { return true }
-}
 export function AdsPage() {
-  const { earnInfo, watchAdReward, startEarnSession, toast, user, t } = useApp()
+  const { earnInfo, watchAdReward, startEarnSession, earnSessionHeartbeat, toast, user, t } = useApp()
   const info = earnInfo()
   const adsPerDay = info.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
   const left = Math.max(0, adsPerDay - info.ads)
@@ -229,41 +327,70 @@ export function AdsPage() {
   const claimLock = useRef(false)
   const [progress, setProgress] = useState(0)
   const [checking, setChecking] = useState(false)
+  const [blockWarn, setBlockWarn] = useState(false)
+  const [snippet, setSnippet] = useState('')
+  const [token, setToken] = useState<string | undefined>(undefined)
+  const [watchSeconds, setWatchSeconds] = useState(10)
+  const sessionRef = useRef<string | undefined>(undefined)
+  // Anti-adblock: progress only advances while the ad verifiably renders.
+  const { containerRef, phase: adPhase, markIframeLoaded } = useAdRender(
+    phase === 'watching', adCycle, snippet, token,
+    tok => { void earnSessionHeartbeat(tok) },
+  )
   useEffect(() => {
     if (left <= 0 && phase === 'done') { try { localStorage.removeItem(pendingKey) } catch { /* ignore */ } setPhase('idle'); setProgress(0) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [left])
-  const [blockWarn, setBlockWarn] = useState(false)
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null)
-  useEffect(() => () => { if (timer.current) clearInterval(timer.current) }, [])
-  const sessionRef = useRef<string | undefined>(undefined)
-  const [snippet, setSnippet] = useState('')
-  const startWatch = async () => {
-    // Mint the server earn session first — the claim needs its token and
-    // the server enforces the minimum watch time from issuance.
-    const sess = await startEarnSession('ad')
-    if (sess.err) { toast({ kind: 'error', title: sess.err }); return }
-    sessionRef.current = sess.sessionToken
-    setSnippet(sess.adSnippet ?? '')
-    setAdCycle(c => c + 1) // a fresh ad for every watch
-    setPhase('watching'); setProgress(0)
-    timer.current = setInterval(() => {
+  // Blocked mid-watch: stop everything, no progress, no cap consumed.
+  useEffect(() => {
+    if (phase === 'watching' && adPhase === 'blocked') {
+      setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
+      setBlockWarn(true)
+    }
+  }, [phase, adPhase])
+  // Progress timer runs ONLY on verified render.
+  useEffect(() => {
+    if (phase !== 'watching' || adPhase !== 'rendered') return
+    const totalTicks = Math.max(10, watchSeconds) * 10
+    const iv = setInterval(() => {
       setProgress(p => {
-        if (p >= 100) {
-          if (timer.current) clearInterval(timer.current)
+        const next = p + 100 / totalTicks
+        if (next >= 100) {
+          clearInterval(iv)
           try { localStorage.setItem(pendingKey, '1') } catch { /* ignore */ }
-          setPhase('done'); return 100
+          setPhase('done')
+          return 100
         }
-        return p + 1
+        return next
       })
     }, 100)
+    return () => clearInterval(iv)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, adPhase, adCycle])
+  const startWatch = async () => {
+    // Mint the server earn session first — the claim needs its token and
+    // the server enforces render heartbeat + minimum watch time.
+    const sess = await startEarnSession('ad')
+    if (sess.err) { toast({ kind: 'error', title: sess.err }); return }
+    if (!sess.adEnabled) {
+      // Ads disabled by admin: claim directly, no ad to block.
+      const r = await watchAdReward(undefined)
+      if (r.err) return toast({ kind: 'error', title: r.err })
+      return toast({ kind: 'success', title: 'Ad reward ✓', body: '+' + fmtPts(r.points ?? 0) + ' · ' + (r.left ?? 0) + ' ads left today' })
+    }
+    sessionRef.current = sess.sessionToken
+    setToken(sess.sessionToken)
+    setSnippet(sess.adSnippet ?? '')
+    setWatchSeconds(Math.max(10, sess.adMinSeconds ?? 8))
+    setAdCycle(c => c + 1) // a fresh ad for every watch
+    setPhase('watching'); setProgress(0)
   }
   const watch = async () => {
     if (checking || phase !== 'idle') return
     setChecking(true)
-    const blocked = await adBlockerActive()
+    const [bait, reachable] = await Promise.all([adBaitHidden(), adDomainReachable(snippet)])
     setChecking(false)
-    if (blocked) { setBlockWarn(true); return }
+    if (bait || !reachable) { setBlockWarn(true); return }
     void startWatch()
   }
   const claim = async () => {
@@ -276,13 +403,14 @@ export function AdsPage() {
       // claim failed (already claimed / cap reached / network) must not
       // leave the page stuck on "Claim reward" forever.
       try { localStorage.removeItem(pendingKey) } catch { /* ignore */ }
-      setPhase('idle'); setProgress(0)
+      setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
       return toast({ kind: 'error', title: r.err })
     }
     try { localStorage.removeItem(pendingKey) } catch { /* ignore */ }
     toast({ kind: 'success', title: 'Ad reward ✓', body: '+' + fmtPts(r.points ?? 0) + ' · ' + (r.left ?? 0) + ' ads left today' })
-    setPhase('idle'); setProgress(0)
+    setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
   }
+  const secondsLeft = Math.ceil((100 - progress) / 100 * Math.max(10, watchSeconds))
   return (
     <div>
       <BackLink />
@@ -290,24 +418,27 @@ export function AdsPage() {
       <EarnSummary />
       <Card className="p-5 lg:max-w-xl lg:mx-auto">
         <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 text-center">Advertisement</p>
-        <div className="relative mt-3 rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
-          {snippet ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0" /> : <AdsterraBanner cycle={adCycle} />}
+        <div ref={containerRef} className="relative mt-3 rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
+          {snippet
+            ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
+                onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
+            : <AdsterraBanner cycle={adCycle} />}
           {phase === 'watching' && <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25"><div className="h-full bg-violet-500 transition-all" style={{ width: progress + '%' }} /></div>}
         </div>
-        {phase === 'watching' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">Your ad is playing — keep this page open…</p>}
+        {phase === 'watching' && adPhase === 'loading' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">{t('earn_ad_checking')}</p>}
+        {phase === 'watching' && adPhase === 'rendered' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">Your ad is playing — keep this page open…</p>}
         <div className="mt-4"><Pips total={adsPerDay} used={Math.min(info.ads, adsPerDay)} /><p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5">{info.ads} of {adsPerDay} ads watched today</p></div>
-        {phase === 'watching' && <p className="text-center text-sm font-bold text-slate-500 dark:text-slate-400 mt-4">Watching ad… {Math.ceil((100 - progress) / 10)}s</p>}
-        {phase === 'idle' && <Btn className="w-full py-3.5 mt-4" busy={checking} disabled={left <= 0 || checking} onClick={watch}>{left <= 0 ? 'No ads left today' : checking ? 'Checking…' : '▶ Watch ad (10s)'}</Btn>}
+        {phase === 'watching' && adPhase === 'rendered' && <p className="text-center text-sm font-bold text-slate-500 dark:text-slate-400 mt-4">Watching ad… {secondsLeft}s</p>}
+        {phase === 'idle' && <Btn className="w-full py-3.5 mt-4" busy={checking} disabled={left <= 0 || checking} onClick={watch}>{left <= 0 ? 'No ads left today' : checking ? 'Checking…' : '▶ Watch ad (' + Math.max(10, watchSeconds) + 's)'}</Btn>}
         {phase === 'done' && <Btn className="w-full py-3.5 mt-4" busy={claiming} disabled={claiming} onClick={claim}>{claiming ? 'Claiming…' : 'Claim reward'}</Btn>}
         {phase === 'done' && <p className="text-xs font-bold text-amber-600 dark:text-amber-400 text-center mt-2">Claim this reward to unlock the next ad.</p>}
         <p className="text-xs text-slate-500 dark:text-slate-400 text-center mt-3">Points convert to USDT from the Earn page once you reach the minimum.</p>
       </Card>
       <EarnHistory />
-      <Modal open={blockWarn} onClose={() => setBlockWarn(false)} title="⚠ Ad Blocker Detected">
-        <p className="text-sm text-slate-500 dark:text-slate-400">It looks like <b>AdGuard</b> or another ad blocker is turned on. While it is active, ads can't load — so ad rewards can't be earned here.</p>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">Please turn off your ad blocker for <b>novawallet.pp.ua</b>. If you use AdGuard Private DNS, set your phone's Private DNS to <b>Automatic</b>. Then tap Try Again.</p>
+      <Modal open={blockWarn} onClose={() => setBlockWarn(false)} title={'⚠ ' + t('earn_ad_blocked_title')}>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t('earn_ad_blocked_body')}</p>
         <div className="flex gap-2 mt-5">
-          <Btn className="flex-1 py-3" onClick={() => { setBlockWarn(false); void watch() }}>Try Again</Btn>
+          <Btn className="flex-1 py-3" onClick={() => { setBlockWarn(false); void watch() }}>{t('earn_ad_try_again')}</Btn>
           <Btn variant="ghost" className="flex-1 py-3" onClick={() => setBlockWarn(false)}>{t('cancel')}</Btn>
         </div>
       </Modal>
@@ -325,11 +456,12 @@ export function SpinPage() {
   const [spinning, setSpinning] = useState(false)
   const [claiming, setClaiming] = useState(false)
   const [lastPrize, setLastPrize] = useState<number | null>(null)
+  const [adOpen, setAdOpen] = useState(false)
   const gradient = 'conic-gradient(from 0deg, ' + WHEEL_PRIZES.map((_, i) => `${SEG_COLORS[i]} ${i * 45}deg ${(i + 1) * 45}deg`).join(', ') + ')'
-  const spin = async () => {
+  const spin = async (sessionToken?: string) => {
     if (claiming || spinning) return
     setClaiming(true)
-    const r = await spinReward().finally(() => setClaiming(false))
+    const r = await spinReward(sessionToken).finally(() => setClaiming(false))
     if (r.err) return toast({ kind: 'error', title: r.err })
     const seg = 45
     const targetMod = (360 - ((r.index ?? 0) * seg + seg / 2) + 360) % 360
@@ -361,8 +493,9 @@ export function SpinPage() {
         </div>
         {lastPrize !== null && <p className="font-extrabold mt-4">{lastPrize > 0 ? '🎉 You won ' + fmtPts(lastPrize) : 'No prize — better luck next spin!'}</p>}
         <div className="w-full mt-4"><Pips total={SPINS_PER_DAY} used={info.spins} /><p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5 text-center">Wheel prizes (pts): {[...new Set(WHEEL_PRIZES)].sort((a, b) => a - b).map(x => bdtToPtsDisplay(x, db.settings.bdtPerUsd, info.pointsPerUsd)).join(' · ')}</p></div>
-        <Btn className="w-full py-3.5 mt-4" busy={claiming} disabled={spinning || claiming || left <= 0} onClick={spin}>{spinning ? 'Spinning…' : claiming ? 'Please wait…' : left <= 0 ? 'No spins left today' : 'Spin now (free)'}</Btn>
+        <Btn className="w-full py-3.5 mt-4" busy={claiming} disabled={spinning || claiming || left <= 0} onClick={() => setAdOpen(true)}>{spinning ? 'Spinning…' : claiming ? 'Please wait…' : left <= 0 ? 'No spins left today' : 'Spin now (free)'}</Btn>
       </Card>
+      <AdStep kind="spin" open={adOpen} onCancel={() => setAdOpen(false)} onDone={tok => { setAdOpen(false); void spin(tok) }} />
       <EarnHistory />
     </div>
   )
@@ -378,6 +511,7 @@ export function TasksPage() {
   const info = earnInfo()
   const [claimingId, setClaimingId] = useState<string | null>(null)
   const [adOpen, setAdOpen] = useState(false)
+  const [pendingClaim, setPendingClaim] = useState<{ kind: 'daily' | 'promo'; id: string; title: string } | null>(null)
   const promo = info.promoTasks ?? []
   const daily = info.dailyTasks ?? []
   const adPerDay = info.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
@@ -385,17 +519,17 @@ export function TasksPage() {
   const adReward = info.adTasks?.rewardPts ?? 50
   const verifiedDone = promo.filter(x => x.claimed).length
   const dailyDone = daily.filter(x => x.claimed).length
-  const claimDaily = async (id: string, title: string) => {
+  const claimDaily = async (id: string, title: string, sessionToken?: string) => {
     if (claimingId) return
     setClaimingId('daily:' + id)
-    const r = await completeDailyTask(id).finally(() => setClaimingId(null))
+    const r = await completeDailyTask(id, sessionToken).finally(() => setClaimingId(null))
     if (r.err) return toast({ kind: 'error', title: r.err })
     toast({ kind: 'success', title: 'Daily task ✓', body: title + ' · +' + fmtPts(r.points ?? 0) })
   }
-  const claimPromo = async (id: string, title: string) => {
+  const claimPromo = async (id: string, title: string, sessionToken?: string) => {
     if (claimingId) return
     setClaimingId('promo:' + id)
-    const r = await completePromoTask(id).finally(() => setClaimingId(null))
+    const r = await completePromoTask(id, sessionToken).finally(() => setClaimingId(null))
     if (r.err) return toast({ kind: 'error', title: r.err })
     toast({ kind: 'success', title: 'Verified task ✓', body: title + ' · +' + fmtPts(r.points ?? 0) })
   }
@@ -426,7 +560,7 @@ export function TasksPage() {
               <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
             </div>
             {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
-              : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={() => void claimPromo(task.id, task.title)}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : task.eligible && task.id !== 'install_app' ? <Btn className="shrink-0" busy={claimingId === 'promo:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'promo', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
               : task.id === 'install_app' ? <Btn className="shrink-0" onClick={() => navigate('/install')}>{t('earn_go')}</Btn>
               : <span className="font-bold text-slate-400 text-sm shrink-0">🔒 {t('earn_locked')}</span>}
           </Card>
@@ -444,7 +578,7 @@ export function TasksPage() {
               <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">Reward {fmtPts(task.pts)}</p>
             </div>
             {task.claimed ? <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm shrink-0">✓ {t('earn_claimed')}</span>
-              : task.eligible ? <Btn className="shrink-0" busy={claimingId === 'daily:' + task.id} disabled={!!claimingId} onClick={() => void claimDaily(task.id, task.title)}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
+              : task.eligible ? <Btn className="shrink-0" busy={claimingId === 'daily:' + task.id} disabled={!!claimingId} onClick={() => setPendingClaim({ kind: 'daily', id: task.id, title: task.title })}>{t('earn_claim')} {fmtPts(task.pts)}</Btn>
               : <Btn className="shrink-0" variant="outline" onClick={() => navigate(task.to)}>{t('earn_go')}</Btn>}
           </Card>
         ))}
@@ -463,6 +597,8 @@ export function TasksPage() {
         <div className="mt-3"><Pips total={adPerDay} used={Math.min(info.ads, adPerDay)} /></div>
       </Card>
       <AdStep kind="ad" open={adOpen} onDone={token => void claimAd(token)} onCancel={() => setAdOpen(false)} />
+      {pendingClaim && <AdStep kind={pendingClaim.kind} open onCancel={() => setPendingClaim(null)}
+        onDone={tok => { const pc = pendingClaim; setPendingClaim(null); if (pc.kind === 'daily') void claimDaily(pc.id, pc.title, tok); else void claimPromo(pc.id, pc.title, tok) }} />}
       <EarnHistory />
     </div>
   )
@@ -571,96 +707,158 @@ export function ScratchPage() {
   )
 }
 
-/* ---------------- Daily Quiz ----------------
-   Questions are fetched from GET /v1/earn/quiz (no answers client-side);
-   answers are sent as an array and the SERVER scores them. */
+/* ---------------- Daily Quiz v2 ----------------
+   One question per screen with a progress bar; answering moves to the
+   next question. 3 wrong answers = disqualified (no points). Points
+   are awarded once at the end by the server. The whole session lives
+   in D1 (refresh-safe/resumable); answers never ship to the client.
+   Ad step comes before starting, like Scratch Card. */
+interface QuizState {
+  quizId?: string; status: string; idx: number; total: number
+  correct: number; wrong: number; maxWrong: number; perCorrectBdt: number
+  points: number | null; question: { q: string; options: string[] } | null
+}
 export function QuizPage() {
-  const { earnInfo, submitQuiz, toast, db, t } = useApp()
+  const { earnInfo, startQuiz, answerQuiz, claimQuiz, toast, db, t } = useApp()
   const info = earnInfo()
-  const playedToday = info.quizDay === todayStr()
-  // Questions come from the server WITHOUT answers; the server scores the
-  // submitted answer indexes. Nothing answer-like ships in the bundle.
-  const [questions, setQuestions] = useState<QuizQ[] | null>(null)
+  const [quiz, setQuiz] = useState<QuizState | null>(null)
   const [loadErr, setLoadErr] = useState(false)
-  const [answers, setAnswers] = useState<(number | null)[]>([])
-  const [claiming, setClaiming] = useState(false)
   const [adOpen, setAdOpen] = useState(false)
-  const [result, setResult] = useState<{ amount: number; correct: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<{ picked: number; correctAnswer: number; wasCorrect: boolean } | null>(null)
   const load = () => {
-    setLoadErr(false); setQuestions(null)
+    setLoadErr(false)
     apiGet('/v1/earn/quiz').then(r => {
-      const raw = r?.questions ?? r?.quiz?.questions ?? r?.items ?? (Array.isArray(r) ? r : null)
-      if (!Array.isArray(raw) || !raw.length) { setLoadErr(true); return }
-      const qs: QuizQ[] = raw.map((x: any) => ({ q: String(x.q ?? x.question ?? ''), options: (x.options ?? x.choices ?? []).map(String) })).filter(x => x.q && x.options.length >= 2)
-      if (!qs.length) { setLoadErr(true); return }
-      setQuestions(qs); setAnswers(qs.map(() => null))
+      if (!r?.quiz) { setLoadErr(true); return }
+      setQuiz(r.quiz as QuizState)
     }).catch(() => setLoadErr(true))
   }
-  useEffect(() => { if (!playedToday) load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const allAnswered = !!questions && answers.length === questions.length && answers.every(a => a !== null)
-  const submit = async (sessionToken?: string) => {
-    if (claiming || !allAnswered || !questions) return
-    setClaiming(true)
-    const r = await submitQuiz(answers as number[], sessionToken).finally(() => setClaiming(false))
+  useEffect(() => { load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const perCorrectPts = quiz ? bdtToPtsDisplay(quiz.perCorrectBdt, db.settings.bdtPerUsd, info.pointsPerUsd) : 0
+  const start = async (sessionToken?: string) => {
+    if (busy) return
+    setBusy(true)
+    const r = await startQuiz(sessionToken).finally(() => setBusy(false))
     if (r.err) return toast({ kind: 'error', title: r.err })
-    setResult({ amount: r.points ?? 0, correct: r.correct ?? 0 })
-    if ((r.points ?? 0) > 0) toast({ kind: 'success', title: t('quiz_reward'), body: (r.correct ?? 0) + '/' + questions.length + ' ' + t('quiz_correct') + ' · +' + fmtPts(r.points ?? 0) + ' · ' + t('quiz_earned') })
-    else toast({ kind: 'info', title: t('quiz_done'), body: (r.correct ?? 0) + '/' + questions.length + ' ' + t('quiz_correct') })
+    if (r.quiz) setQuiz(r.quiz as QuizState)
   }
+  const answer = async (oi: number) => {
+    if (busy || feedback || !quiz?.quizId || quiz.status !== 'active') return
+    setBusy(true)
+    const r = await answerQuiz(quiz.quizId, oi).finally(() => setBusy(false))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    if (r.wasCorrect !== undefined && r.correctAnswer !== undefined) {
+      setFeedback({ picked: oi, correctAnswer: r.correctAnswer, wasCorrect: !!r.wasCorrect })
+      // Brief ✓/✗ feedback, then the next question (or the result).
+      setTimeout(() => {
+        setFeedback(null)
+        if (r.quiz) setQuiz(r.quiz as QuizState)
+        if (r.quiz?.status === 'done' && (r.points ?? 0) > 0) {
+          toast({ kind: 'success', title: t('quiz_reward'), body: r.quiz.correct + '/' + r.quiz.total + ' ' + t('quiz_correct') + ' · +' + fmtPts(r.points ?? 0) })
+        } else if (r.quiz?.status === 'disqualified') {
+          toast({ kind: 'error', title: t('quiz_disqualified_title'), body: t('quiz_disqualified_body') })
+        } else if (r.awardError) {
+          toast({ kind: 'error', title: r.awardError })
+        }
+      }, 950)
+    } else if (r.quiz) setQuiz(r.quiz as QuizState)
+  }
+  const claim = async () => {
+    if (busy || !quiz?.quizId) return
+    setBusy(true)
+    const r = await claimQuiz(quiz.quizId).finally(() => setBusy(false))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    if (r.quiz) setQuiz(r.quiz as QuizState)
+    if ((r.points ?? 0) > 0) toast({ kind: 'success', title: t('quiz_reward'), body: '+' + fmtPts(r.points ?? 0) + ' · ' + t('quiz_earned') })
+  }
+  const lives = quiz ? Math.max(0, quiz.maxWrong - quiz.wrong) : 0
   return (
     <div>
       <BackLink />
-      <PageHead title={t('quiz_title')} sub={`${t('quiz_sub_a')} ${questions?.length ?? ''} ${t('quiz_sub_b')} ${fmtPts(bdtToPtsDisplay(QUIZ_PER_CORRECT, db.settings.bdtPerUsd, info.pointsPerUsd))} ${t('quiz_sub_c')}`} />
+      <PageHead title={t('quiz_title')} sub={quiz ? `${t('quiz_sub_a')} ${quiz.total} ${t('quiz_sub_b')} ${fmtPts(perCorrectPts)} ${t('quiz_sub_c')}` : t('quiz_loading')} />
       <EarnSummary />
-      {result && questions ? (
-        <Card className="p-5 text-center">
-          <span className="text-4xl">{result.amount > 0 ? '🎉' : '📚'}</span>
-          <p className="font-extrabold text-xl mt-2">{result.correct}/{questions.length} {t('quiz_correct')}</p>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{result.amount > 0 ? '+' + fmtPts(result.amount) + ' — ' + t('quiz_earned') + '.' : t('quiz_no_reward')}</p>
-        </Card>
-      ) : playedToday ? (
-        <Card className="p-5 text-center">
-          <span className="text-4xl">✓</span>
-          <p className="font-extrabold text-lg mt-2">{t('quiz_played_title')}</p>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_played_body')}</p>
-        </Card>
-      ) : loadErr ? (
+      {loadErr ? (
         <Card className="p-5 text-center">
           <span className="text-4xl">⚠️</span>
           <p className="font-extrabold text-lg mt-2">{t('quiz_load_error')}</p>
           <Btn className="mt-4 px-6 py-3" onClick={load}>{t('quiz_retry')}</Btn>
         </Card>
-      ) : !questions ? (
+      ) : !quiz ? (
         <Card className="p-5 text-center"><p className="font-bold text-slate-500 dark:text-slate-400">{t('quiz_loading')}</p></Card>
-      ) : (
-        <div className="space-y-3 lg:max-w-3xl lg:mx-auto">
-          <Card className="p-4">
+      ) : quiz.status === 'ready' ? (
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+          <span className="text-5xl">🧠</span>
+          <p className="font-extrabold text-lg mt-3">{quiz.total} {t('quiz_sub_b')} {fmtPts(perCorrectPts)}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">{t('quiz_rules').replace('{n}', String(quiz.maxWrong))}</p>
+          <Btn className="w-full py-3.5 mt-5" busy={busy} disabled={busy} onClick={() => setAdOpen(true)}>{t('quiz_start')}</Btn>
+        </Card>
+      ) : quiz.status === 'active' && quiz.question ? (
+        <div className="lg:max-w-xl lg:mx-auto">
+          <Card className="p-4 mb-3">
             <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
-              <span>Answered</span>
-              <span className="tabular-nums">{answers.filter(a => a !== null).length}/{questions.length}</span>
+              <span className="tabular-nums">{t('quiz_question_of').replace('{n}', String(quiz.idx + 1)).replace('{total}', String(quiz.total))}</span>
+              <span aria-label={lives + ' lives left'} className="text-sm tracking-wider">
+                {Array.from({ length: quiz.maxWrong }).map((_, i) => <span key={i} className={i < lives ? '' : 'opacity-25 grayscale'}>❤️</span>)}
+                <span className="tabular-nums ml-1.5 text-xs">{quiz.correct} ✓ · {quiz.wrong} ✗</span>
+              </span>
             </div>
-            <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={questions.length} aria-valuenow={answers.filter(a => a !== null).length} aria-label="Quiz progress">
-              <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all" style={{ width: (questions.length ? answers.filter(a => a !== null).length / questions.length * 100 : 0) + '%' }} />
+            <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={quiz.total} aria-valuenow={quiz.idx} aria-label="Quiz progress">
+              <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all duration-500" style={{ width: (quiz.total ? quiz.idx / quiz.total * 100 : 0) + '%' }} />
             </div>
           </Card>
-          <div className="grid gap-3 lg:grid-cols-2">
-          {questions.map((item, qi) => (
-            <Card key={qi} className="p-4">
-              <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 tabular-nums">Question {qi + 1} of {questions.length}</p>
-              <p className="font-extrabold text-sm mt-1">{item.q}</p>
-              <div className="grid gap-2 mt-3">
-                {item.options.map((opt, oi) => (
-                  <button key={oi} disabled={claiming} aria-pressed={answers[qi] === oi} onClick={() => setAnswers(a => a.map((v, i) => i === qi ? oi : v))}
-                    className={`text-left min-h-[44px] rounded-2xl border-2 px-4 py-3 text-sm font-bold transition ${answers[qi] === oi ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>{opt}</button>
-                ))}
-              </div>
-            </Card>
-          ))}
-          </div>
-          <Btn className="w-full py-3.5" busy={claiming} disabled={claiming || !allAnswered} onClick={() => setAdOpen(true)}>{claiming ? t('quiz_submitting') : allAnswered ? t('quiz_submit') : t('quiz_answer_all') + ' (' + answers.filter(a => a !== null).length + '/' + questions.length + ')'}</Btn>
+          <Card className="p-5">
+            <p className="font-extrabold text-base leading-relaxed">{quiz.question.q}</p>
+            <div className="grid gap-2.5 mt-4">
+              {quiz.question.options.map((opt, oi) => {
+                const isPicked = feedback?.picked === oi
+                const isCorrect = feedback?.correctAnswer === oi
+                return (
+                  <button key={oi} disabled={busy || !!feedback} onClick={() => void answer(oi)}
+                    className={`text-left min-h-[52px] rounded-2xl border-2 px-4 py-3 text-sm font-bold transition active:scale-[.99] ${
+                      feedback && isCorrect ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : feedback && isPicked ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                      : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
+                    {opt}{feedback && isCorrect ? ' ✓' : feedback && isPicked ? ' ✗' : ''}
+                  </button>
+                )
+              })}
+            </div>
+            {feedback && (
+              <p className={`text-center font-extrabold text-sm mt-4 ${feedback.wasCorrect ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                {feedback.wasCorrect ? '✓ ' + t('quiz_correct_answer') : '✗ ' + t('quiz_wrong_answer')}
+              </p>
+            )}
+          </Card>
         </div>
+      ) : quiz.status === 'disqualified' ? (
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+          <span className="text-4xl">🚫</span>
+          <p className="font-extrabold text-xl mt-2">{t('quiz_disqualified_title')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{quiz.correct}/{quiz.total} {t('quiz_correct')} · {quiz.wrong} ✗</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_disqualified_body')}</p>
+        </Card>
+      ) : quiz.status === 'awaiting_claim' ? (
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+          <span className="text-4xl">🎉</span>
+          <p className="font-extrabold text-xl mt-2">{quiz.correct}/{quiz.total} {t('quiz_correct')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_points_pending')}</p>
+          <Btn className="w-full py-3.5 mt-4" busy={busy} disabled={busy} onClick={claim}>{t('quiz_claim_points')}</Btn>
+        </Card>
+      ) : quiz.status === 'expired' ? (
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+          <span className="text-4xl">⏰</span>
+          <p className="font-extrabold text-xl mt-2">{t('quiz_expired_title')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_expired_body')}</p>
+        </Card>
+      ) : (
+        <Card className="p-5 text-center lg:max-w-xl lg:mx-auto">
+          <span className="text-4xl">{(quiz.points ?? 0) > 0 ? '🎉' : '📚'}</span>
+          <p className="font-extrabold text-xl mt-2">{quiz.correct}/{quiz.total} {t('quiz_correct')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{(quiz.points ?? 0) > 0 ? '+' + fmtPts(quiz.points ?? 0) + ' — ' + t('quiz_earned') + '.' : t('quiz_no_reward')}</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('quiz_played_body')}</p>
+        </Card>
       )}
-      <AdStep kind="quiz" open={adOpen} onCancel={() => setAdOpen(false)} onDone={tok => { setAdOpen(false); void submit(tok) }} />
+      <AdStep kind="quiz" open={adOpen} onCancel={() => setAdOpen(false)} onDone={tok => { setAdOpen(false); void start(tok) }} />
       <EarnHistory />
     </div>
   )

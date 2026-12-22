@@ -153,7 +153,7 @@ export interface Settings {
   earnPoolPct?: number; earnPoolFloorUsdt?: number; earnPoolCapUsdt?: number
   earnAdMinSeconds?: number; earnDrawPrizePts?: number; earnDrawMinDays?: number
   earnIpDailyPtsCap?: number; earnAdEnabled?: boolean; earnConvertRequiresDeposit?: boolean
-  earnDailyTaskPts?: number; earnAdTasksPerDay?: number; earnAdTaskPts?: number
+  earnDailyTaskPts?: number; earnAdTasksPerDay?: number; earnAdTaskPts?: number; earnQuizQuestions?: number; earnQuizPerCorrectBdt?: number; earnQuizMaxWrong?: number
   earnAdSnippetSet?: boolean; earnAdSnippet?: string
 }
 export interface Audit { id: string; actor: string; action: string; detail: string; createdAt: string }

@@ -267,7 +267,17 @@ CREATE TABLE IF NOT EXISTS earn_pool (
   fee_income_bdt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS earn_sessions (
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
-  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT,
+  rendered_at TEXT, last_beat_at TEXT, beats INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS earn_quiz_sessions (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day TEXT NOT NULL,
+  seed TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en',
+  questions TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
+  correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active', points INTEGER,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+  UNIQUE(user_id, day));
+CREATE INDEX IF NOT EXISTS idx_earn_quiz_user ON earn_quiz_sessions(user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS earn_draws (
   week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
   eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',

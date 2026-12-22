@@ -183,7 +183,7 @@ export function EarnPage() {
   const tasksClaimable = promoClaimable + dailyClaimable
   const dailyOptions = [
     { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
-    { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
+    { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 10 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
     { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
     { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: fmtPts(einfo.adTasks?.rewardPts ?? 50) + ' per ad', badge: (einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)) + ' left today' },
     { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },

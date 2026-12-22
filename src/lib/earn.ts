@@ -8,8 +8,8 @@ export const SPINS_PER_DAY = 5
 export const SCRATCH_PER_DAY = 3
 export const WHEEL_PRIZES = [5, 20, 2, 50, 10, 0, 15, 5]
 export const SCRATCH_PRIZES = [0, 5, 10, 5, 25, 5, 50, 10]
-export const QUIZ_PER_CORRECT = 4
+export const QUIZ_PER_CORRECT = 2 // BDT mirror; server cfg quizPerCorrectBdt decides
 
-// Quiz questions come from GET /v1/earn/quiz (no answers in the bundle);
-// the server scores submitted answers. Shape only:
+// Quiz v2: server session (start/answer/claim), one question at a
+// time, 3 wrong = disqualified. Questions/answers never ship client-side.
 export interface QuizQ { q: string; options: string[] }

@@ -1333,8 +1333,11 @@ export default function Admin() {
                 <Input label="Daily task reward (points)" type="number" value={setForm.earnDailyTaskPts ?? 100} onChange={e => setSetForm(s => ({ ...s, earnDailyTaskPts: Number(e.target.value) }))} />
                 <Input label="Ad tasks per day" type="number" value={setForm.earnAdTasksPerDay ?? 5} onChange={e => setSetForm(s => ({ ...s, earnAdTasksPerDay: Number(e.target.value) }))} />
                 <Input label="Ad task reward (points)" type="number" value={setForm.earnAdTaskPts ?? 50} onChange={e => setSetForm(s => ({ ...s, earnAdTaskPts: Number(e.target.value) }))} />
+                <Input label="Quiz questions per day" type="number" value={setForm.earnQuizQuestions ?? 10} onChange={e => setSetForm(s => ({ ...s, earnQuizQuestions: Number(e.target.value) }))} />
+                <Input label="Quiz reward per correct (BDT)" type="number" step="0.5" value={setForm.earnQuizPerCorrectBdt ?? 2} onChange={e => setSetForm(s => ({ ...s, earnQuizPerCorrectBdt: Number(e.target.value) }))} />
+                <Input label="Quiz max wrong (disqualify)" type="number" value={setForm.earnQuizMaxWrong ?? 3} onChange={e => setSetForm(s => ({ ...s, earnQuizMaxWrong: Number(e.target.value) }))} />
               </div>
-              <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Ad step before check-in / quiz / scratch
+              <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Ad step before earn rewards (check-in, quiz, scratch, spin, tasks)
                 <input type="checkbox" checked={setForm.earnAdEnabled ?? true} onChange={e => setSetForm(s => ({ ...s, earnAdEnabled: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
               <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Converting points needs a deposit / Level 2
                 <input type="checkbox" checked={setForm.earnConvertRequiresDeposit ?? true} onChange={e => setSetForm(s => ({ ...s, earnConvertRequiresDeposit: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>

@@ -186,11 +186,14 @@ interface Ctx {
   earnInfo: () => EarnState
   claimCheckin: (sessionToken?: string) => Promise<{ err?: string; amount?: number; points?: number; streak?: number; reducedRate?: boolean }>
   watchAdReward: (sessionToken?: string) => Promise<{ err?: string; amount?: number; points?: number; left?: number; reducedRate?: boolean }>
-  spinReward: () => Promise<{ err?: string; prize?: number; points?: number; index?: number; left?: number; reducedRate?: boolean }>
+  spinReward: (sessionToken?: string) => Promise<{ err?: string; prize?: number; points?: number; index?: number; left?: number; reducedRate?: boolean }>
   scratchDraw: (sessionToken?: string) => Promise<{ err?: string; prize?: number; points?: number; left?: number; reducedRate?: boolean }>
-  completeDailyTask: (taskId: string) => Promise<{ err?: string; points?: number; reducedRate?: boolean }>
-  completePromoTask: (taskId: string) => Promise<{ err?: string; points?: number }>
-  submitQuiz: (answers: number[], sessionToken?: string) => Promise<{ err?: string; amount?: number; points?: number; correct?: number; reducedRate?: boolean }>
+  completeDailyTask: (taskId: string, sessionToken?: string) => Promise<{ err?: string; points?: number; reducedRate?: boolean }>
+  completePromoTask: (taskId: string, sessionToken?: string) => Promise<{ err?: string; points?: number }>
+  earnSessionHeartbeat: (sessionToken: string) => Promise<{ err?: string; beats?: number }>
+  startQuiz: (sessionToken?: string) => Promise<{ err?: string; quiz?: any }>
+  answerQuiz: (quizId: string, answer: number) => Promise<{ err?: string; quiz?: any; wasCorrect?: boolean; correctAnswer?: number; points?: number; awardError?: string }>
+  claimQuiz: (quizId: string) => Promise<{ err?: string; quiz?: any; points?: number }>
   startEarnSession: (kind: string) => Promise<{ err?: string; sessionToken?: string; adEnabled?: boolean; adMinSeconds?: number; adSnippet?: string }>
   convertPoints: (points?: number) => Promise<{ err?: string; points?: number; amountUsdt?: number }>
   setLoanFee: (loanId: string, amount: number) => Promise<string | null>
@@ -2259,7 +2262,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     adClaimBusy = true
     try { return await watchAdRewardRun(sessionToken) } finally { adClaimBusy = false }
   }
-  const spinReward: Ctx['spinReward'] = async () => {
+  const spinReward: Ctx['spinReward'] = async (sessionToken) => {
     if (!user) return { err: 'Not signed in' }
     let left = 0
     let proceed = false
@@ -2274,7 +2277,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!proceed) return { err: 'No free spins left today — come back tomorrow.' }
     // Server rolls first; prize/index drive the wheel animation. A
     // zero prize still records the attempt server-side.
-    const { r, err } = await claimEarn('spin')
+    const { r, err } = await claimEarn('spin', { sessionToken })
     if (err) { rollbackEarn(snap); return { err } }
     const prize = r?.prize ?? r?.amount ?? 0
     const idx = typeof r?.index === 'number' ? r.index : WHEEL_PRIZES.indexOf(prize)
@@ -2297,20 +2300,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (err) { rollbackEarn(snap); return { err } }
     return { prize: r?.prize ?? r?.points ?? 0, points: r?.points ?? 0, left, reducedRate: !!r?.reducedRate }
   }
-  const completeDailyTask: Ctx['completeDailyTask'] = async (taskId) => {
+  const completeDailyTask: Ctx['completeDailyTask'] = async (taskId, sessionToken) => {
     if (!user) return { err: 'Not signed in' }
     const snap = snapEarn()
     mutate(d => {
       const st = earnStateIn(d, user.id)
       if (st.dailyTasks) st.dailyTasks = st.dailyTasks.map(x => x.id === taskId ? { ...x, claimed: true } : x)
     })
-    const { r, err } = await claimEarn('daily', { taskId })
+    const { r, err } = await claimEarn('daily', { taskId, sessionToken })
     if (err) { rollbackEarn(snap); return { err } }
     return { points: r?.points ?? 0, reducedRate: !!r?.reducedRate }
   }
-  const completePromoTask: Ctx['completePromoTask'] = async (taskId) => {
+  const completePromoTask: Ctx['completePromoTask'] = async (taskId, sessionToken) => {
     if (!user) return { err: 'Not signed in' }
-    const { r, err } = await claimEarn('promo', { taskId })
+    const { r, err } = await claimEarn('promo', { taskId, sessionToken })
     if (err) return { err }
     return { points: r?.points ?? 0 }
   }
@@ -2330,21 +2333,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { points: r?.points ?? 0, amountUsdt: r?.amountUsdt ?? 0 }
     } catch (e: any) { return { err: e.message } }
   }
-  const submitQuiz: Ctx['submitQuiz'] = async (answers, sessionToken) => {
+  const earnSessionHeartbeat: Ctx['earnSessionHeartbeat'] = async (sessionToken) => {
+    try {
+      const r = await apiPost('/v1/earn/session/heartbeat', { sessionToken })
+      return { beats: r?.beats ?? 0 }
+    } catch (e: any) { return { err: e.message } }
+  }
+  // Quiz v2: server session — start (after ad step), answer one by one,
+  // points awarded by the server at the end / disqualified at 3 wrong.
+  const startQuiz: Ctx['startQuiz'] = async (sessionToken) => {
     if (!user) return { err: 'Not signed in' }
-    let proceed = false
-    const snap = snapEarn()
-    mutate(d => {
-      const st = earnStateIn(d, user.id)
-      if (st.quizDay === todayStr()) return
-      st.quizDay = todayStr()
-      proceed = true
-    })
-    if (!proceed) return { err: 'You already played the quiz today.' }
-    // Server scores the answers; even a zero score records the attempt.
-    const { r, err } = await claimEarn('quiz', { answers, sessionToken })
-    if (err) { rollbackEarn(snap); return { err } }
-    return { amount: r?.amount ?? 0, points: r?.points ?? 0, correct: r?.correct, reducedRate: !!r?.reducedRate }
+    try {
+      const r = await apiPost('/v1/earn/quiz/start', { lang, ...(sessionToken ? { sessionToken } : {}) })
+      return { quiz: r?.quiz }
+    } catch (e: any) { return { err: e.message } }
+  }
+  const answerQuiz: Ctx['answerQuiz'] = async (quizId, answer) => {
+    if (!user) return { err: 'Not signed in' }
+    try {
+      const r = await apiPost('/v1/earn/quiz/answer', { quizId, answer })
+      applyMoneyResult(r)
+      persistPendingRef.current = dbRef.current; flushPersistRef.current()
+      return { quiz: r?.quiz, wasCorrect: r?.wasCorrect, correctAnswer: r?.correctAnswer, points: r?.points, awardError: r?.awardError }
+    } catch (e: any) { return { err: e.message } }
+  }
+  const claimQuiz: Ctx['claimQuiz'] = async (quizId) => {
+    if (!user) return { err: 'Not signed in' }
+    try {
+      const r = await apiPost('/v1/earn/quiz/claim', { quizId })
+      applyMoneyResult(r)
+      persistPendingRef.current = dbRef.current; flushPersistRef.current()
+      return { quiz: r?.quiz, points: r?.points ?? 0 }
+    } catch (e: any) { return { err: e.message } }
   }
   const setLoanFee: Ctx['setLoanFee'] = async (loanId, amount) => {
     try { const r = await apiPost('/v1/loan/fee', { loanId, action: 'set', amount }); applyMoneyResult(r); return null }
@@ -2842,7 +2862,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value: Ctx = {
     db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,
     addDeposit: guardBusy('Adding money…', addDeposit), decideDeposit, settleDepositExternal, requestWithdraw: guardBusy('Requesting cash out…', requestWithdraw), decideWithdraw, directWithdraw: guardBusy('Processing payment…', directWithdraw), stake: guardBusy('Staking…', stake), unstake: guardBusy('Unstaking…', unstake), swap: guardBusy('Swapping…', swap), sendMoney: guardBusy('Sending money…', sendMoney), verifyTxPin, buyCrypto: guardBusy('Buying crypto…', buyCrypto), sellCrypto: guardBusy('Selling crypto…', sellCrypto),
-    applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeDailyTask, completePromoTask, startEarnSession, convertPoints, submitQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
+    applyLoan: guardBusy('Submitting loan application…', applyLoan), earnInfo, claimAppBonus, claimCheckin, watchAdReward, spinReward, scratchDraw, completeDailyTask, completePromoTask, startEarnSession, earnSessionHeartbeat, convertPoints, startQuiz, answerQuiz, claimQuiz, decideLoan, repayLoan: guardBusy('Processing repayment…', repayLoan), setLoanFee, submitLoanFee, confirmLoanFee, submitKyc, decideKyc, setUserStatus, adjustBalance, txHold, txUnhold, txCancel, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked,
     updateProfile, changePassword, changePin, stepUp, revokeSession, joinCardWishlist, leaveCardWishlist, adminRemoveWishlist, adminDeleteUser, markTicketRead, toggleWatch, markAllRead, markRead,
     publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, checkUsername, addTicket, replyTicket, startChatVerify, setChatVerify, sendChatPin, deleteTicket, resolveTicket, broadcast, setAdminScope, setAdminRole, adminErrors, resetDemo, refreshServer, hydrated, ensureDirectory,
     requestUpgrade, decideUpgrade, updateLevelDef, setUserLevel, adminResetPin, setUserLoanLimit,

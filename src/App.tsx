@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 'react'
 import { AppProvider, useApp } from './lib/store'
 import InstallBanner from './components/InstallBanner'
+import PushPrompt from './components/PushPrompt'
 import Layout, { canPrefetch, onIdle, prefetchChunk, routeLoaders } from './components/Layout'
 import { AppSkeleton, LockLoader, PageLoader } from './components/LogoLoader'
 import { Toasts } from './components/ui'
@@ -105,16 +106,9 @@ function SystemNotifier() {
   const navigate = useNavigate()
   const known = useRef<Set<string> | null>(null)
   const lastUser = useRef<string | null>(null)
-  // 1) Permission — requested when the app is opened with a signed-in account.
-  useEffect(() => {
-    if (!user) return
-    try {
-      if (!('Notification' in window) || Notification.permission !== 'default') return
-      if (sessionStorage.getItem('nova.notifAsked')) return
-      sessionStorage.setItem('nova.notifAsked', '1')
-      Notification.requestPermission().catch(() => {})
-    } catch { /* unsupported — in-app notifications still work */ }
-  }, [user])
+  // 1) Permission is asked by PushPrompt from a real tap — a load-time
+  // requestPermission() here was silently ignored by Chrome, so the dialog
+  // never appeared and no device ever subscribed.
   // 2) Mirror new notifications to the OS while the tab is in the background.
   useEffect(() => {
     if (!user) { known.current = null; lastUser.current = null; return }
@@ -214,6 +208,7 @@ export default function App() {
         <LockGate />
         <SystemNotifier />
         <InstallBanner />
+        <PushPrompt />
         <IdlePrefetch />
         <Suspense fallback={<LocalizedLoader />}>
         <Routes>

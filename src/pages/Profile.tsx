@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowUp, Award, Coins, Bell, Camera, Car, CheckCircle2, ChevronRight, Clock, CreditCard, Crown, Download, FileText, Fingerprint, Globe, Hash, HelpCircle, Hourglass, KeyRound, Landmark, Lock, LogOut, Mail, MessageCircle, Pencil, ScanFace, Send, ShieldCheck, Smartphone, Trash2, Upload, UserRound, Wallet, Loader2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { promptInstall } from '../lib/install'
-import { apiPost } from '../lib/api'
+import { enablePush, disablePush, currentSubscription, pushPermission } from '../lib/push'
 import { useMarket } from '../lib/market'
 import { Avatar, Badge, Btn, Card, Input, Modal, ModalActions, ModalDesc, ModalRow, PinBoxes, Select, useConfirm } from '../components/ui'
 import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
@@ -123,27 +123,23 @@ export default function Profile() {
     return next
   })
   const [pushOn, setPushOn] = useState(false); const [pushBusy, setPushBusy] = useState(false)
-  useEffect(() => { try { navigator.serviceWorker?.ready.then(reg => reg.pushManager.getSubscription()).then(sub => setPushOn(!!sub)).catch(() => {}) } catch { /* push unsupported */ } }, [])
+  const [pushDenied, setPushDenied] = useState(false)
+  useEffect(() => { setPushDenied(pushPermission() === 'denied'); currentSubscription().then(sub => setPushOn(!!sub)).catch(() => {}) }, [])
   const togglePush = async (on: boolean) => {
     setPushBusy(true)
     try {
-      const reg = await navigator.serviceWorker.ready
       if (on) {
-        const key = db.settings.vapidPublic
-        if (!key) { toast({ kind: 'error', title: 'Push is not configured yet' }); return }
-        const perm = await Notification.requestPermission()
-        if (perm !== 'granted') { toast({ kind: 'error', title: 'Notification permission was not granted' }); return }
-        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) as BufferSource })
-        const r = await apiPost('/v1/push/subscribe', sub.toJSON())
-        if (r?.ok === false) throw new Error('subscribe failed')
-        setPushOn(true); toast({ kind: 'success', title: 'Push notifications on', body: 'This device will now get alerts even when the app is closed.' })
+        if (!db.settings.vapidPublic) { toast({ kind: 'error', title: 'Push is not configured yet' }); return }
+        const r = await enablePush(db.settings.vapidPublic)
+        if (r === 'granted') { setPushOn(true); setPushDenied(false); toast({ kind: 'success', title: t('push_on_title'), body: t('push_on_body') }) }
+        else if (r === 'denied') { setPushDenied(true); toast({ kind: 'info', title: t('push_denied_hint') }) }
+        else if (r === 'unsupported') toast({ kind: 'info', title: t('push_ios_hint') })
+        else if (r !== 'dismissed') toast({ kind: 'error', title: t('push_error') })
       } else {
-        const sub = await reg.pushManager.getSubscription()
-        if (sub) { await apiPost('/v1/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe() }
+        await disablePush()
         setPushOn(false); toast({ kind: 'success', title: 'Push notifications off' })
       }
-    } catch { toast({ kind: 'error', title: 'Could not change push notifications on this device' }) }
-    finally { setPushBusy(false) }
+    } finally { setPushBusy(false) }
   }
   const [kycStep, setKycStep] = useState(1)
   const [kycDocType, setKycDocType] = useState('nid')
@@ -612,7 +608,7 @@ export default function Profile() {
         <div className="space-y-2.5">
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Push notifications (this device)
             <input type="checkbox" checked={pushOn} disabled={pushBusy} onChange={e => void togglePush(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
-            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Get notified even when the app is closed — money received, approvals, support replies.</span></ModalRow>
+            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Get notified even when the app is closed — money received, approvals, support replies.</span>{pushDenied && <span className="block text-xs text-amber-600 dark:text-amber-400 mt-1">{t('push_denied_hint')}</span>}</ModalRow>
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Transaction alerts
             <input type="checkbox" checked={emailPrefs.txEmails} onChange={e => void setTxEmails(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
             <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email — saved to your account.</span></ModalRow>

@@ -4,6 +4,14 @@ import { Activity, AlertTriangle, ArrowDownCircle, ArrowLeft, ArrowLeftRight, Ar
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Empty, Modal, iconBtnCls } from './ui'
 import { fmtDateTime } from '../lib/utils'
+import { APP_VERSION } from '../lib/version'
+
+/** Current app version, shown above the admin profile card in the
+ * drawer/sidebar footer (owner's request). Transparent background —
+ * plain muted text, no card. Shared by Admin.tsx and AdminShell. */
+export function AdminVersionLabel() {
+  return <p className="bg-transparent pb-2 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">Version {APP_VERSION}</p>
+}
 
 export const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -184,6 +192,7 @@ export default function AdminShell() {
             <AdminMenuNav tabs={visibleTabs} badges={tabBadges} active={tab} onGo={goTab} />
           </nav>
           <div className="mt-auto pt-4">
+            <AdminVersionLabel />
             <div className="flex items-center gap-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 p-3">
               <Avatar name={user.name} photo={user.photo} />
               <div className="flex-1 min-w-0"><p className="font-extrabold text-sm truncate">{user.name}</p><p className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</p></div>

@@ -13,7 +13,7 @@ import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 const CRYPTO_COINS = ['USDT', 'USDC', 'DAI', 'BUSD', 'BTC', 'ETH', 'BNB', 'TRX', 'LTC', 'DOGE', 'XRP', 'SOL', 'ADA', 'DOT', 'MATIC', 'AVAX', 'LINK', 'ATOM', 'XLM', 'TON']
 import type { AutoChecks, PayMethod } from '../lib/types'
 
-import { TABS, SCOPE_TABS, AdminMenuNav } from '../components/AdminShell'
+import { TABS, SCOPE_TABS, AdminMenuNav, AdminVersionLabel } from '../components/AdminShell'
 
 /** Per-user feature blocks (server keys in extras.featureBlocks /
     overview blockedFeatures) with their admin-facing labels. */
@@ -1019,6 +1019,7 @@ export default function Admin() {
             <AdminMenuNav tabs={visibleTabs} badges={tabBadges} active={tab} onGo={(id) => { setTab(id); setMenuOpen(false) }} />
           </nav>
           <div className="mt-auto pt-4">
+            <AdminVersionLabel />
             <div className="flex items-center gap-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 p-3">
               <Avatar name={user.name} photo={user.photo} />
               <div className="flex-1 min-w-0"><p className="font-extrabold text-sm truncate">{user.name}</p><p className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</p></div>

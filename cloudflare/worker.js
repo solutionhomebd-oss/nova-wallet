@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 105;
+const LATEST_APP_VERSION = 106;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -2231,62 +2231,66 @@ async function getEarnCfg(db) {
 let _earnSchemaReady = null;
 function ensureEarnSchema(db) {
   if (!_earnSchemaReady) {
-    _earnSchemaReady = db.batch([
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_points (
-        user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
-        total_earned INTEGER NOT NULL DEFAULT 0, total_converted INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`),
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_ledger (
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, delta_pts INTEGER NOT NULL,
-        reason TEXT NOT NULL, kind TEXT NOT NULL, claim_key TEXT UNIQUE,
-        idempotency_key TEXT UNIQUE, balance_after INTEGER, ip TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_ledger_user ON earn_ledger(user_id, created_at DESC)"),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_ledger_ip ON earn_ledger(ip, created_at DESC)"),
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_pool (
-        day TEXT PRIMARY KEY, budget_pts INTEGER NOT NULL, spent_pts INTEGER NOT NULL DEFAULT 0,
-        fee_income_bdt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_sessions (
-        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
-        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`),
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_draws (
-        week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
-        eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',
-        drawn_at TEXT NOT NULL DEFAULT (datetime('now')))`),
-      db.prepare(`CREATE TABLE IF NOT EXISTS earn_quiz_sessions (
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day TEXT NOT NULL,
-        seed TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en',
-        questions TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
-        correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'active', points INTEGER,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-        UNIQUE(user_id, day))`),
-      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_quiz_user ON earn_quiz_sessions(user_id, created_at DESC)"),
-    ]).then(async () => {
-      // Additive columns for the ad-render heartbeat (anti-adblock):
-      // rendered_at = first client-verified ad render, beats = heartbeat
-      // count. ALTERs are idempotent via try/catch (duplicate column).
+    _earnSchemaReady = (async () => {
+      // NEVER all-or-nothing: a live table created by an older deploy may
+      // lack columns the indexes reference (e.g. earn_ledger.ip). In one
+      // db.batch() that single CREATE INDEX rejected the whole batch, the
+      // ALTER migrations chained in .then() never ran, and every earn
+      // call then failed forever (session mint 500 + points zeroed in
+      // loadEarnState, owner bug 2026-12-22). Order is tables, then
+      // additive columns, then indexes — each statement isolated, and
+      // this function never throws: a schema hiccup must not kill earn.
+      const run = async (sql) => { try { await db.prepare(sql).run(); } catch (e) { try { console.error("earn schema", sql.slice(0, 60), String(e?.message || e)); } catch { /* ignore */ } } };
+      for (const sql of [
+        `CREATE TABLE IF NOT EXISTS earn_points (
+          user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+          total_earned INTEGER NOT NULL DEFAULT 0, total_converted INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+        `CREATE TABLE IF NOT EXISTS earn_ledger (
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, delta_pts INTEGER NOT NULL,
+          reason TEXT NOT NULL, kind TEXT NOT NULL, claim_key TEXT UNIQUE,
+          idempotency_key TEXT UNIQUE, balance_after INTEGER, ip TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+        `CREATE TABLE IF NOT EXISTS earn_pool (
+          day TEXT PRIMARY KEY, budget_pts INTEGER NOT NULL, spent_pts INTEGER NOT NULL DEFAULT 0,
+          fee_income_bdt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+        `CREATE TABLE IF NOT EXISTS earn_sessions (
+          token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`,
+        `CREATE TABLE IF NOT EXISTS earn_draws (
+          week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
+          eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',
+          drawn_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+        `CREATE TABLE IF NOT EXISTS earn_quiz_sessions (
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day TEXT NOT NULL,
+          seed TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en',
+          questions TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
+          correct INTEGER NOT NULL DEFAULT 0, wrong INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active', points INTEGER,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+          UNIQUE(user_id, day))`,
+      ]) await run(sql);
+      // Additive columns (older live tables): idempotent via try/catch
+      // (duplicate column). Must run BEFORE any index on these columns.
       const addCols = [
         ["earn_sessions", ["used_at TEXT", "rendered_at TEXT", "last_beat_at TEXT", "beats INTEGER NOT NULL DEFAULT 0"]],
-        ["earn_ledger", ["claim_key TEXT", "idempotency_key TEXT", "balance_after INTEGER", "ip TEXT"]],
+        ["earn_ledger", ["claim_key TEXT", "idempotency_key TEXT", "balance_after INTEGER", "ip TEXT", "created_at TEXT"]],
         ["earn_points", ["total_earned INTEGER NOT NULL DEFAULT 0", "total_converted INTEGER NOT NULL DEFAULT 0", "updated_at TEXT"]],
         ["earn_pool", ["spent_pts INTEGER NOT NULL DEFAULT 0", "fee_income_bdt INTEGER NOT NULL DEFAULT 0"]],
         ["earn_draws", ["winner_id TEXT", "prize_pts INTEGER NOT NULL DEFAULT 0", "eligible_count INTEGER NOT NULL DEFAULT 0", "status TEXT NOT NULL DEFAULT 'drawn'", "drawn_at TEXT"]],
         ["earn_quiz_sessions", ["points INTEGER", "lang TEXT NOT NULL DEFAULT 'en'"]],
       ];
       for (const [table, cols] of addCols) {
-        for (const col of cols) {
-          try { await db.prepare("ALTER TABLE " + table + " ADD COLUMN " + col).run(); } catch { /* exists */ }
-        }
+        for (const col of cols) await run("ALTER TABLE " + table + " ADD COLUMN " + col);
       }
-      // Unique indexes the claim-slot/idempotency design relies on, in
-      // case the live ledger predates them (CREATE TABLE IF NOT EXISTS
-      // never retrofits an existing table).
       for (const idx of [
+        "CREATE INDEX IF NOT EXISTS idx_earn_ledger_user ON earn_ledger(user_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_earn_ledger_ip ON earn_ledger(ip, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_earn_quiz_user ON earn_quiz_sessions(user_id, created_at DESC)",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_claim_key ON earn_ledger(claim_key)",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_idem_key ON earn_ledger(idempotency_key)",
-      ]) { try { await db.prepare(idx).run(); } catch { /* duplicates pre-exist; claim checks still guard */ } }
-    }).catch((e) => { _earnSchemaReady = null; throw e; });
+      ]) await run(idx);
+    })().catch((e) => { _earnSchemaReady = null; try { console.error("earn schema failed", String(e?.message || e)); } catch { /* ignore */ } });
   }
   return _earnSchemaReady;
 }
@@ -2322,8 +2326,15 @@ async function ensureEarnPool(db, cfg, rate) {
   return row || { day: b.day, budget_pts: budgetPts, spent_pts: 0, fee_income_bdt: feeBdt };
 }
 async function earnPointsBalance(db, uid) {
-  const r = await db.prepare("SELECT balance, total_earned, total_converted FROM earn_points WHERE user_id = ?").bind(uid).first();
-  return { balance: Number(r?.balance || 0), totalEarned: Number(r?.total_earned || 0), totalConverted: Number(r?.total_converted || 0) };
+  try {
+    const r = await db.prepare("SELECT balance, total_earned, total_converted FROM earn_points WHERE user_id = ?").bind(uid).first();
+    return { balance: Number(r?.balance || 0), totalEarned: Number(r?.total_earned || 0), totalConverted: Number(r?.total_converted || 0) };
+  } catch {
+    // Older live table without the totals columns: the balance itself
+    // must still display — never report 0 for a schema-shape problem.
+    const r = await db.prepare("SELECT balance FROM earn_points WHERE user_id = ?").bind(uid).first();
+    return { balance: Number(r?.balance || 0), totalEarned: Number(r?.balance || 0), totalConverted: 0 };
+  }
 }
 // Credit points with pool spend (daily kinds) or without (promo/install/
 // draw/admin). Pool is spent FIRST with a guarded atomic UPDATE (hard
@@ -2934,7 +2945,8 @@ async function loadEarnState(db, uid) {
   // secondary slice (pool/draw/facts) must never zero the balance or
   // resurrect claimed tasks on refresh (owner bug 2026-12-22).
   let pts = { balance: 0, totalEarned: 0, totalConverted: 0 };
-  try { await ensureEarnSchema(db); pts = await earnPointsBalance(db, uid); } catch { /* keep zeros */ }
+  try { await ensureEarnSchema(db); } catch { /* ensure never blocks the balance read */ }
+  try { pts = await earnPointsBalance(db, uid); } catch (e) { try { console.error("earn balance", String(e?.message || e)); } catch { /* ignore */ } }
   try {
     const cfg = await getEarnCfg(db);
     const settings = await getSettings(db);
@@ -7294,6 +7306,11 @@ async function dispatchFetch(request, env, ctx) {
       }
       return json(request, { error: "not_found" }, 404);
     } catch (e) {
-      return json(request, { error: "server_error", detail: serverErr(e, "Something went wrong \u2014 please try again.") }, 500);
+      // Earn failures carry a safe, diagnosable detail (path + message)
+      // so a generic toast never hides the root cause again.
+      const earnDetail = path.startsWith("/v1/earn/") || path === "/v1/app-bonus/claim"
+        ? "Something went wrong \u2014 please try again. (" + path + ": " + String(e?.message || e).slice(0, 160) + ")"
+        : "Something went wrong \u2014 please try again.";
+      return json(request, { error: "server_error", detail: serverErr(e, earnDetail) }, 500);
     }
 }

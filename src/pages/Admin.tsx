@@ -111,6 +111,120 @@ function AutoCheckChips({ c, loan }: { c?: AutoChecks; loan?: boolean }) {
   )
 }
 
+
+/* Earn overhaul admin card (2026-12-22): daily pool, points totals,
+   top holders, recent ledger, weekly draw trigger, manual point
+   adjustment and the ad-network snippet. Data from GET /v1/admin/earn
+   (D1 source of truth); settings numbers live in the form above. */
+function EarnAdminCard({ updateSettings, toast }: { updateSettings: (s: any) => Promise<string | null>; toast: (t: any) => void }) {
+  const [data, setData] = useState<any>(null)
+  const [err, setErr] = useState('')
+  const [snippet, setSnippet] = useState<string | null>(null)
+  const [busy, setBusy] = useState('')
+  const [adjUser, setAdjUser] = useState('')
+  const [adjPts, setAdjPts] = useState('')
+  const [adjReason, setAdjReason] = useState('')
+  const load = () => {
+    apiGet('/v1/admin/earn').then(r => { setData(r?.earnAdmin ?? null); if (snippet === null) setSnippet(r?.earnAdmin?.config?.adSnippet ?? '') })
+      .catch((e: any) => setErr(e.message))
+  }
+  useEffect(load, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const pts = (n: number) => Math.round(n).toLocaleString('en-US') + ' pts'
+  const saveSnippet = async () => {
+    setBusy('snippet')
+    const e = await updateSettings({ earnAdSnippet: snippet ?? '' }).finally(() => setBusy(''))
+    if (e) return toast({ kind: 'error', title: 'Ad snippet not saved', body: e })
+    toast({ kind: 'success', title: 'Ad snippet saved', body: snippet ? 'Your ad code now shows before check-in, quiz and scratch claims.' : 'Snippet cleared — the built-in Adsterra unit will show.' })
+    load()
+  }
+  const adjust = async () => {
+    const deltaPts = Math.round(Number(adjPts))
+    if (!adjUser.trim() || !deltaPts || !adjReason.trim()) return toast({ kind: 'error', title: 'Fill user ID, points and reason' })
+    setBusy('adjust')
+    try {
+      await apiPost('/v1/admin/earn/adjust', { userId: adjUser.trim(), deltaPts, reason: adjReason.trim(), idempotencyKey: 'adm-earn-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10) })
+      toast({ kind: 'success', title: 'Points adjusted', body: (deltaPts > 0 ? '+' : '') + deltaPts.toLocaleString('en-US') + ' pts' })
+      setAdjPts(''); setAdjReason(''); load()
+    } catch (e: any) { toast({ kind: 'error', title: e.message }) } finally { setBusy('') }
+  }
+  const triggerDraw = async () => {
+    setBusy('draw')
+    try {
+      const r = await apiPost('/v1/admin/earn/draw', {})
+      toast({ kind: 'success', title: r?.draw?.already ? 'Draw already done for last week' : 'Weekly draw complete', body: r?.draw?.winnerId ? 'Winner credited ' + pts(r.draw.prizePts ?? 0) : 'No eligible users last week.' })
+      load()
+    } catch (e: any) { toast({ kind: 'error', title: e.message }) } finally { setBusy('') }
+  }
+  return (
+    <Card className="p-5 space-y-4 mt-4">
+      <h3 className="font-extrabold">⭐ Earn points, pool &amp; draw</h3>
+      {err && <p className="text-sm font-bold text-rose-500">{err}</p>}
+      {!data && !err && <p className="text-sm text-slate-500 dark:text-slate-400">Loading earn data…</p>}
+      {data && (
+        <>
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Today's pool ({data.pool.day})</p>
+              <p className="font-extrabold tabular-nums mt-1">{pts(data.pool.remainingPts)} left</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">Budget {pts(data.pool.budgetPts)} · spent {pts(data.pool.spentPts)} · yesterday's fees {data.pool.feeIncomeBdt.toLocaleString('en-US')} BDT</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Points outstanding</p>
+              <p className="font-extrabold tabular-nums mt-1">{pts(data.totals.outstandingPts)}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">Earned {pts(data.totals.earnedPts)} · converted {pts(data.totals.convertedPts)} · {data.totals.usersWithPoints} users</p>
+            </div>
+          </div>
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">Top point holders</p>
+            {data.holders.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No points yet.</p> : (
+              <div className="space-y-1.5">{data.holders.slice(0, 10).map((h: any) => (
+                <button key={h.userId} onClick={() => setAdjUser(h.userId)} className="w-full flex justify-between gap-3 text-sm rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800/70 text-left">
+                  <span className="font-bold truncate">{h.name || h.username} <span className="text-slate-400 font-semibold">@{h.username}</span></span>
+                  <span className="font-extrabold tabular-nums shrink-0">{pts(h.balance)}</span>
+                </button>
+              ))}</div>
+            )}
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-3">
+            <p className="font-extrabold text-sm">Adjust a user's points (audited)</p>
+            <Input label="User ID (tap a holder above to fill)" value={adjUser} onChange={e => setAdjUser(e.target.value)} />
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Input label="Points (+ add / − remove)" type="number" value={adjPts} onChange={e => setAdjPts(e.target.value)} />
+              <Input label="Reason (required)" value={adjReason} onChange={e => setAdjReason(e.target.value)} placeholder="e.g. Goodwill for a failed claim" />
+            </div>
+            <Btn className="w-full min-h-11" busy={busy === 'adjust'} disabled={!!busy} onClick={adjust}>Apply adjustment</Btn>
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-3">
+            <p className="font-extrabold text-sm">Weekly lucky draw</p>
+            {data.draws.length === 0 ? <p className="text-xs text-slate-500 dark:text-slate-400">No draws yet. The draw runs automatically every week (cron); trigger it here if a week was missed.</p> : (
+              <div className="space-y-1.5 text-sm">{data.draws.map((d: any) => (
+                <p key={d.weekKey} className="flex justify-between gap-3"><span className="font-semibold">Week of {d.weekKey} · {d.eligibleCount} eligible</span><span className="font-bold tabular-nums">{d.status === 'drawn' ? pts(d.prizePts) + ' won' : 'No eligible users'}</span></p>
+              ))}</div>
+            )}
+            <Btn variant="outline" className="w-full min-h-11" busy={busy === 'draw'} disabled={!!busy} onClick={triggerDraw}>Run last week's draw now</Btn>
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-3">
+            <p className="font-extrabold text-sm">Ad network code (Adsterra)</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Paste your ad unit code here — it shows before check-in, quiz and scratch claims, and the server enforces the minimum watch time. Leave empty to use the built-in Adsterra unit. Turn ads off entirely with the switch in the settings form above.</p>
+            <textarea value={snippet ?? ''} onChange={e => setSnippet(e.target.value)} rows={5} spellCheck={false}
+              className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-xs font-mono"
+              placeholder={'<script type="text/javascript">\n  atOptions = { ... };\n</script>\n<script src="https://..."></script>'} />
+            <Btn className="w-full min-h-11" busy={busy === 'snippet'} disabled={!!busy || snippet === null} onClick={saveSnippet}>Save ad code</Btn>
+          </div>
+          <div>
+            <p className="text-xs font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">Recent points activity</p>
+            {data.recent.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">Nothing yet.</p> : (
+              <div className="space-y-1.5">{data.recent.slice(0, 15).map((r: any, i: number) => (
+                <p key={i} className="flex justify-between gap-3 text-sm"><span className="truncate"><b>@{r.username || '—'}</b> · {r.reason}</span><span className={`font-extrabold tabular-nums shrink-0 ${r.deltaPts >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>{r.deltaPts >= 0 ? '+' : ''}{pts(r.deltaPts)}</span></p>
+              ))}</div>
+            )}
+          </div>
+        </>
+      )}
+    </Card>
+  )
+}
+
 export default function Admin() {
   const { user, db, t: tr, lang, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer, adminRemoveWishlist } = useApp()
   const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
@@ -1149,6 +1263,23 @@ export default function Admin() {
                 <Input label="Min loan (USDT)" type="number" value={Math.round(setForm.minLoan / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, minLoan: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
                 <Input label="Max loan / limit (USDT)" type="number" value={Math.round(setForm.maxLoan / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, maxLoan: Math.round(Number(e.target.value) * s.bdtPerUsd), loanLimit: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
               </div>
+              <h4 className="font-extrabold pt-2">⭐ Earn points &amp; pool</h4>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <Input label="Points per 1 USDT" type="number" value={setForm.earnPointsPerUsd ?? 1000} onChange={e => setSetForm(s => ({ ...s, earnPointsPerUsd: Number(e.target.value) }))} />
+                <Input label="Minimum points to convert" type="number" value={setForm.earnMinConvertPts ?? 1000} onChange={e => setSetForm(s => ({ ...s, earnMinConvertPts: Number(e.target.value) }))} />
+                <Input label="Reduced rate % (no deposit / Level 1)" type="number" value={setForm.earnReducedRatePct ?? 25} onChange={e => setSetForm(s => ({ ...s, earnReducedRatePct: Number(e.target.value) }))} />
+                <Input label="Daily pool = % of yesterday's fees" type="number" value={setForm.earnPoolPct ?? 20} onChange={e => setSetForm(s => ({ ...s, earnPoolPct: Number(e.target.value) }))} />
+                <Input label="Pool daily floor (USDT)" type="number" step="0.5" value={setForm.earnPoolFloorUsdt ?? 1} onChange={e => setSetForm(s => ({ ...s, earnPoolFloorUsdt: Number(e.target.value) }))} />
+                <Input label="Pool daily cap (USDT, 0 = none)" type="number" step="0.5" value={setForm.earnPoolCapUsdt ?? 0} onChange={e => setSetForm(s => ({ ...s, earnPoolCapUsdt: Number(e.target.value) }))} />
+                <Input label="Ad minimum watch (seconds)" type="number" value={setForm.earnAdMinSeconds ?? 8} onChange={e => setSetForm(s => ({ ...s, earnAdMinSeconds: Number(e.target.value) }))} />
+                <Input label="Per-IP daily points cap" type="number" value={setForm.earnIpDailyPtsCap ?? 5000} onChange={e => setSetForm(s => ({ ...s, earnIpDailyPtsCap: Number(e.target.value) }))} />
+                <Input label="Weekly draw prize (points)" type="number" value={setForm.earnDrawPrizePts ?? 5000} onChange={e => setSetForm(s => ({ ...s, earnDrawPrizePts: Number(e.target.value) }))} />
+                <Input label="Draw needs check-ins (days/week)" type="number" value={setForm.earnDrawMinDays ?? 5} onChange={e => setSetForm(s => ({ ...s, earnDrawMinDays: Number(e.target.value) }))} />
+              </div>
+              <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Ad step before check-in / quiz / scratch
+                <input type="checkbox" checked={setForm.earnAdEnabled ?? true} onChange={e => setSetForm(s => ({ ...s, earnAdEnabled: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
+              <label className="flex items-center justify-between rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Converting points needs a deposit / Level 2
+                <input type="checkbox" checked={setForm.earnConvertRequiresDeposit ?? true} onChange={e => setSetForm(s => ({ ...s, earnConvertRequiresDeposit: e.target.checked }))} className="w-5 h-5 accent-violet-600" /></label>
               <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 flex items-center justify-between gap-3 flex-wrap">
                 <p className="text-sm font-semibold"><CreditCard size={15} className="inline -mt-0.5 mr-1.5 text-violet-500" aria-hidden />Payment methods (bank accounts & crypto wallets) are managed in their own tab.</p>
                 <Btn variant="outline" className="min-h-11" onClick={() => setTab('payments')}>Open Payment Methods</Btn>
@@ -1158,6 +1289,7 @@ export default function Admin() {
               <Btn className="w-full min-h-11" busy={saveKey === 'settings'} disabled={!!saveKey} onClick={() => { const seed = JSON.parse(setSeed || '{}'); const { payMethods: _pm, features: _feat, ...rest } = setForm; const changed: Record<string, unknown> = {}; for (const [k, v] of Object.entries(rest)) if (JSON.stringify(v) !== JSON.stringify(seed[k])) changed[k] = v; if (!Object.keys(changed).length) return toast({ kind: 'info', title: 'No changes to save' }); void (async () => { const err = await updateSettings(changed as Partial<typeof setForm>); if (err) return toast({ kind: 'error', title: 'Settings not saved', body: err }); toast({ kind: 'success', title: 'Settings saved' }); setSetSeed(JSON.stringify({ ...db.settings, ...changed })) })() }}>Save settings</Btn>
               <p className="text-xs text-slate-500 dark:text-slate-400">Payment methods supported: Bank Transfer and Crypto Deposit — the same in every region. Cryptocurrencies: 32 coins with live market data. Admin roles: Full (owner), Finance, Content, Support — enforced by the server on every request.</p>
             </Card>
+            <EarnAdminCard updateSettings={updateSettings} toast={toast} />
           </div>
         )}
 

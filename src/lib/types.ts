@@ -78,7 +78,22 @@ export interface Loan {
 }
 export interface LoanInfo { applicantName: string; phone: string; whatsapp: string; nid: string; photo: string; guarantorName: string; guarantorPhone: string; idType: string; idPhoto: string }
 
-export interface EarnState { userId: string; day: string; lastCheckin: string; streak: number; ads: number; spins: number; scratches: number; tasksDone: string[]; quizDay: string }
+export interface PromoTaskState { id: string; title: string; desc: string; pts: number; eligible: boolean; claimed: boolean }
+export interface EarnState {
+  userId: string; day: string; lastCheckin: string; streak: number; ads: number; spins: number; scratches: number; tasksDone: string[]; quizDay: string
+  // Earn overhaul (2026-12-22): points, pool, gating, promo tasks, draw.
+  // All server-authoritative (state.earn from D1); optional so older
+  // cached states still parse.
+  points?: number; pointsTotalEarned?: number; pointsTotalConverted?: number
+  pointsPerUsd?: number; minConvertPts?: number
+  fullRate?: boolean; hasDeposit?: boolean; reducedRatePct?: number
+  convertRequiresDeposit?: boolean; canConvert?: boolean
+  pool?: { budgetPts: number; spentPts: number; remainingPts: number; exhausted: boolean }
+  ad?: { enabled: boolean; minSeconds: number; hasSnippet: boolean }
+  promoTasks?: PromoTaskState[]
+  draw?: { prizePts: number; minDays: number; weekCheckins: number; eligible: boolean; nextDrawAt: string; lastWinner: { name: string; prizePts: number; weekKey: string; drawnAt: string } | null }
+  recentLedger?: { deltaPts: number; reason: string; kind: string; createdAt: string }[]
+}
 export interface PayMethod {
   id: string
   kind: 'bank' | 'crypto' | 'binance' | 'mfs'
@@ -129,6 +144,13 @@ export interface Settings {
   /** Web Push application key (public) + Turnstile site key, served by the Worker. */
   vapidPublic?: string
   turnstileSiteKey?: string
+  // Earn overhaul config (Admin → Settings; snippet body never ships in
+  // the state poll, only whether one is set).
+  earnPointsPerUsd?: number; earnMinConvertPts?: number; earnReducedRatePct?: number
+  earnPoolPct?: number; earnPoolFloorUsdt?: number; earnPoolCapUsdt?: number
+  earnAdMinSeconds?: number; earnDrawPrizePts?: number; earnDrawMinDays?: number
+  earnIpDailyPtsCap?: number; earnAdEnabled?: boolean; earnConvertRequiresDeposit?: boolean
+  earnAdSnippetSet?: boolean; earnAdSnippet?: string
 }
 export interface Audit { id: string; actor: string; action: string; detail: string; createdAt: string }
 export interface SessionInfo { id: string; device: string; ip: string; createdAt: string; lastSeenAt: string | null }

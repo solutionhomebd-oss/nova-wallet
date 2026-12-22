@@ -2149,11 +2149,235 @@ async function handleLoanFee(request, env, auth, body) {
   return apiErr(request, "invalid_request", "Unknown fee action.", 400);
 }
 
+// ---- Earn overhaul (2026-12-22, owner-approved all 6 reforms) -------------
+// 1) Activity gating: full points only with an approved deposit or
+//    Level 2+; everyone else earns at a reduced rate and cannot convert
+//    until they deposit (server-enforced, admin-changeable).
+// 2) Points, not cash: every reward lands in earn_points via an
+//    append-only earn_ledger (unique claim_key per claim slot, unique
+//    idempotency_key). Points convert to USDT balance only at/above the
+//    minimum, atomically, with ledger + transaction records both sides.
+// 3) Ad step: check-in/quiz/scratch/ad claims need a server-issued
+//    one-time earn session (issued when the ad step starts, minimum
+//    watch time enforced server-side, single-use, short expiry) whenever
+//    ads are enabled. Admin pastes the ad-network snippet in Settings;
+//    empty snippet = the built-in Adsterra unit the app already ships.
+// 4) Promo tasks verified against D1 facts (referrals, approved deposit,
+//    stake total, KYC, install), claimable once each.
+// 5) Daily pool: budget = poolPct% of yesterday's fee income (+ admin
+//    floor, optional cap), tracked in earn_pool and spent with a guarded
+//    atomic UPDATE before any credit — the pool can never overspend.
+// 6) Streak bonus scaling + weekly lucky draw (eligible: check-in on
+//    >= drawMinDays days that week), crypto-random winner, one draw per
+//    week enforced by PRIMARY KEY, prize in points, announced via news
+//    + winner notification. Cron runs it; admin can trigger manually.
+// Anti-scam: amounts are always server-decided (client sends only kind /
+// taskId / quiz answers / session token / idempotency key); per-day caps
+// are unique claim slots, not counters; IP velocity + per-IP daily
+// points cap; points balance CHECK >= 0 and guarded debits; honor tasks
+// stay the lowest value; admin point adjustments are audited.
 const EARN_CAPS = {
-  checkin: { perDay: 1, max: 100 }, ad: { perDay: 10, max: 50 },
-  spin: { perDay: 5, max: 150 }, scratch: { perDay: 3, max: 150 },
-  task: { perDay: 20, max: 250 }, quiz: { perDay: 1, max: 250 },
+  checkin: { perDay: 1 }, ad: { perDay: 10 },
+  spin: { perDay: 5 }, scratch: { perDay: 3 },
+  task: { perDay: 20 }, quiz: { perDay: 1 }, promo: { perDay: 20 },
 };
+const EARN_AD_KINDS = new Set(["checkin", "quiz", "scratch", "ad"]);
+const EARN_DEFAULTS = {
+  pointsPerUsd: 1000, minConvertPts: 1000, reducedRatePct: 25,
+  convertRequiresDeposit: true, poolPct: 20, poolFloorUsdt: 1, poolCapUsdt: 0,
+  adEnabled: true, adSnippet: "", adMinSeconds: 8,
+  drawPrizePts: 5000, drawMinDays: 5, ipDailyPtsCap: 5000,
+  streakBonusPerDay: 10, streakBonusCap: 100,
+};
+async function getEarnCfg(db) {
+  const p = await getSettingKey(db, "earn", {});
+  const num = (v, d, lo, hi) => { const n = Number(v); return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+  return {
+    pointsPerUsd: Math.round(num(p.pointsPerUsd, 1000, 10, 1000000)),
+    minConvertPts: Math.round(num(p.minConvertPts, 1000, 1, 10000000)),
+    reducedRatePct: num(p.reducedRatePct, 25, 0, 100),
+    convertRequiresDeposit: p.convertRequiresDeposit !== false,
+    poolPct: num(p.poolPct, 20, 0, 100),
+    poolFloorUsdt: num(p.poolFloorUsdt, 1, 0, 100000),
+    poolCapUsdt: num(p.poolCapUsdt, 0, 0, 1000000),
+    adEnabled: p.adEnabled !== false,
+    adSnippet: typeof p.adSnippet === "string" ? p.adSnippet.slice(0, 20000) : "",
+    adMinSeconds: Math.round(num(p.adMinSeconds, 8, 0, 120)),
+    drawPrizePts: Math.round(num(p.drawPrizePts, 5000, 0, 10000000)),
+    drawMinDays: Math.round(num(p.drawMinDays, 5, 1, 7)),
+    ipDailyPtsCap: Math.round(num(p.ipDailyPtsCap, 5000, 0, 10000000)),
+    streakBonusPerDay: Math.round(num(p.streakBonusPerDay, 10, 0, 10000)),
+    streakBonusCap: Math.round(num(p.streakBonusCap, 100, 0, 100000)),
+  };
+}
+let _earnSchemaReady = null;
+function ensureEarnSchema(db) {
+  if (!_earnSchemaReady) {
+    _earnSchemaReady = db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_points (
+        user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+        total_earned INTEGER NOT NULL DEFAULT 0, total_converted INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_ledger (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, delta_pts INTEGER NOT NULL,
+        reason TEXT NOT NULL, kind TEXT NOT NULL, claim_key TEXT UNIQUE,
+        idempotency_key TEXT UNIQUE, balance_after INTEGER, ip TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_ledger_user ON earn_ledger(user_id, created_at DESC)"),
+      db.prepare("CREATE INDEX IF NOT EXISTS idx_earn_ledger_ip ON earn_ledger(ip, created_at DESC)"),
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_pool (
+        day TEXT PRIMARY KEY, budget_pts INTEGER NOT NULL, spent_pts INTEGER NOT NULL DEFAULT 0,
+        fee_income_bdt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_sessions (
+        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+        created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS earn_draws (
+        week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
+        eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',
+        drawn_at TEXT NOT NULL DEFAULT (datetime('now')))`),
+    ]).catch((e) => { _earnSchemaReady = null; throw e; });
+  }
+  return _earnSchemaReady;
+}
+// Legacy BDT reward -> points at current rate (value parity: 1000 pts = $1).
+const bdtToPts = (bdt, cfg, rate) => Math.max(0, Math.round(bdt * cfg.pointsPerUsd / (Number(rate) || 121)));
+async function earnEligibility(db, uid) {
+  const [u, dep] = await Promise.all([
+    db.prepare("SELECT level FROM users WHERE id = ?").bind(uid).first(),
+    db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(uid).first(),
+  ]);
+  const level = Number(u?.level || 1);
+  return { level, hasDeposit: !!dep, full: !!dep || level >= 2 };
+}
+// Today's pool row, created once from yesterday's fee income. INSERT OR
+// IGNORE + re-read makes concurrent creation safe; the budget is frozen
+// for the day once created (settings changes apply next day).
+async function ensureEarnPool(db, cfg, rate) {
+  const b = dhakaDayBounds();
+  let row = await db.prepare("SELECT * FROM earn_pool WHERE day = ?").bind(b.day).first();
+  if (row) return row;
+  const y = dhakaDayBounds(-1);
+  const feeRow = await db.prepare(
+    "SELECT COALESCE(SUM(fee), 0) AS t FROM transactions WHERE status = 'completed' AND fee > 0 AND created_at >= ? AND created_at < ?"
+  ).bind(y.start, y.end).first();
+  const feeBdt = Math.round(Number(feeRow?.t || 0));
+  let budgetUsdt = (feeBdt / (Number(rate) || 121)) * cfg.poolPct / 100;
+  budgetUsdt = Math.max(budgetUsdt, cfg.poolFloorUsdt);
+  if (cfg.poolCapUsdt > 0) budgetUsdt = Math.min(budgetUsdt, cfg.poolCapUsdt);
+  const budgetPts = Math.floor(budgetUsdt * cfg.pointsPerUsd);
+  await db.prepare("INSERT OR IGNORE INTO earn_pool (day, budget_pts, spent_pts, fee_income_bdt) VALUES (?, ?, 0, ?)")
+    .bind(b.day, budgetPts, feeBdt).run();
+  row = await db.prepare("SELECT * FROM earn_pool WHERE day = ?").bind(b.day).first();
+  return row || { day: b.day, budget_pts: budgetPts, spent_pts: 0, fee_income_bdt: feeBdt };
+}
+async function earnPointsBalance(db, uid) {
+  const r = await db.prepare("SELECT balance, total_earned, total_converted FROM earn_points WHERE user_id = ?").bind(uid).first();
+  return { balance: Number(r?.balance || 0), totalEarned: Number(r?.total_earned || 0), totalConverted: Number(r?.total_converted || 0) };
+}
+// Credit points with pool spend (daily kinds) or without (promo/install/
+// draw/admin). Pool is spent FIRST with a guarded atomic UPDATE (hard
+// cap, no race overspend); if the ledger insert then loses a unique
+// claim-slot race, the pool spend is refunded. Returns
+// { ok, pts, balance } or { ok:false, error }.
+async function creditPoints(db, { uid, pts, reason, kind, claimKey, idemKey, ip, usePool, cfg, rate }) {
+  pts = Math.round(Number(pts) || 0);
+  if (pts < 0) return { ok: false, error: "invalid_amount" };
+  let poolDay = null;
+  if (usePool && pts > 0) {
+    const pool = await ensureEarnPool(db, cfg, rate);
+    poolDay = pool.day;
+    const remaining = Number(pool.budget_pts) - Number(pool.spent_pts);
+    if (remaining <= 0) return { ok: false, error: "pool_exhausted" };
+    if (pts > remaining) pts = remaining; // last claim of the day takes what's left
+    const spend = await db.prepare("UPDATE earn_pool SET spent_pts = spent_pts + ? WHERE day = ? AND spent_pts + ? <= budget_pts")
+      .bind(pts, poolDay, pts).run();
+    if (!spend?.meta?.changes) return { ok: false, error: "pool_exhausted" };
+  }
+  const refundPool = async () => {
+    if (poolDay && pts > 0) {
+      await db.prepare("UPDATE earn_pool SET spent_pts = MAX(spent_pts - ?, 0) WHERE day = ?").bind(pts, poolDay).run().catch(() => {});
+    }
+  };
+  try {
+    const cur = await earnPointsBalance(db, uid);
+    await db.batch([
+      db.prepare(`INSERT INTO earn_points (user_id, balance, total_earned, total_converted, updated_at) VALUES (?, ?, ?, 0, ?)
+        ON CONFLICT(user_id) DO UPDATE SET balance = balance + ?, total_earned = total_earned + ?, updated_at = excluded.updated_at`)
+        .bind(uid, pts, pts, nowISO(), pts, pts),
+      db.prepare(`INSERT INTO earn_ledger (id, user_id, delta_pts, reason, kind, claim_key, idempotency_key, balance_after, ip, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(crypto.randomUUID(), uid, pts, reason, kind, claimKey || null, idemKey || null, cur.balance + pts, ip || null, nowISO()),
+    ]);
+  } catch (e) {
+    await refundPool();
+    const msg = String(e?.message || e);
+    if (/unique/i.test(msg) && /claim_key/i.test(msg)) return { ok: false, error: "already_claimed" };
+    if (/unique/i.test(msg) && /idempotency/i.test(msg)) return { ok: false, error: "idempotent_replay" };
+    throw e;
+  }
+  const after = await earnPointsBalance(db, uid);
+  return { ok: true, pts, balance: after.balance };
+}
+// sha256Hex is defined with the email-OTP helpers below (hoisted).
+// Issue a one-time earn session for the ad step. The raw token goes to
+// the client; only its hash is stored.
+async function handleEarnSession(request, env, auth, body) {
+  const db = env.DB;
+  const maint = await maintenanceGate(request, db, auth);
+  if (maint) return maint;
+  if (await featureBlocked(db, auth.uid, "earn")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
+  const kind = String(body.kind || "");
+  if (!EARN_AD_KINDS.has(kind)) return apiErr(request, "invalid_request", "Unknown reward kind.", 400);
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  // Rate limit session minting so tokens can't be farmed in bulk.
+  const recent = await db.prepare("SELECT COUNT(*) AS c FROM earn_sessions WHERE user_id = ? AND created_at > ?")
+    .bind(auth.uid, new Date(Date.now() - 3600000).toISOString()).first();
+  if (Number(recent?.c || 0) >= 40) return apiErr(request, "rate_limited", "Too many reward sessions right now. Please wait a while.", 429);
+  const token = crypto.randomUUID() + crypto.randomUUID().replace(/-/g, "");
+  const now = Date.now();
+  await db.prepare("INSERT INTO earn_sessions (token_hash, user_id, kind, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256Hex(token), auth.uid, kind, new Date(now).toISOString(), new Date(now + 10 * 60000).toISOString()).run();
+  // Opportunistic cleanup of expired sessions (cheap, indexed by PK scan
+  // of a small table; runs only on session mint).
+  await db.prepare("DELETE FROM earn_sessions WHERE expires_at < ?").bind(new Date(now - 3600000).toISOString()).run().catch(() => {});
+  return json(request, {
+    ok: true, sessionToken: token, kind,
+    adEnabled: cfg.adEnabled, adMinSeconds: cfg.adMinSeconds,
+    adSnippet: cfg.adEnabled ? cfg.adSnippet : "",
+  });
+}
+// Consume a session token atomically. Returns { ok } or { error, detail }.
+// release() un-consumes it when the claim later fails for a non-fraud
+// reason (cap reached, pool empty) so the user need not re-watch.
+async function consumeEarnSession(db, uid, kind, token, cfg) {
+  if (!cfg.adEnabled) return { ok: true, release: async () => {} };
+  if (!token || typeof token !== "string") {
+    return { error: "ad_required", detail: "Please watch the short ad first, then claim your reward." };
+  }
+  const hash = await sha256Hex(token);
+  const row = await db.prepare("SELECT * FROM earn_sessions WHERE token_hash = ?").bind(hash).first();
+  if (!row || row.user_id !== uid || row.kind !== kind) {
+    return { error: "ad_required", detail: "Please watch the short ad first, then claim your reward." };
+  }
+  if (row.used_at) return { error: "ad_required", detail: "That ad session was already used. Please watch again." };
+  const ageMs = Date.now() - Date.parse(isoOf(row.created_at));
+  if (Date.now() > Date.parse(isoOf(row.expires_at))) {
+    return { error: "ad_required", detail: "That ad session expired. Please watch again." };
+  }
+  if (ageMs < cfg.adMinSeconds * 1000) {
+    return { error: "too_soon", detail: "Please watch the ad fully before claiming." };
+  }
+  const upd = await db.prepare("UPDATE earn_sessions SET used_at = ? WHERE token_hash = ? AND used_at IS NULL")
+    .bind(nowISO(), hash).run();
+  if (!upd?.meta?.changes) return { error: "ad_required", detail: "That ad session was already used. Please watch again." };
+  return {
+    ok: true,
+    release: async () => {
+      await db.prepare("UPDATE earn_sessions SET used_at = NULL WHERE token_hash = ?").bind(hash).run().catch(() => {});
+    },
+  };
+}
 
 async function handleAppBonus(request, env, auth) {
   const db = env.DB;
@@ -2164,31 +2388,29 @@ async function handleAppBonus(request, env, auth) {
   if (!me) return apiErr(request, "account_not_found", "Account not found.", 404);
   if (me.status === "suspended" || me.status === "frozen") return apiErr(request, "account_restricted", "Your account is " + me.status + ". Contact support.", 400);
   if (me.app_bonus_at) return json(request, { ok: true, already: true, state: await loadState(db, auth.uid) });
-  const wallet = await getWallet(db, auth.uid);
-  if (!wallet) return apiErr(request, "wallet_not_found", "Wallet not found.", 404);
-  const settings = await getSettings(db);
-  const amount = Math.round(2 * (Number(settings.bdtPerUsd) || 121));
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  // Install bonus is now POINTS (2000 pts = $2 at the default rate) so
+  // every earn path follows the same convert-at-threshold rule.
+  const pts = 2 * cfg.pointsPerUsd;
   const claimAt = nowISO();
   const claim = await db.prepare("UPDATE users SET app_bonus_at = ? WHERE id = ? AND app_bonus_at IS NULL").bind(claimAt, auth.uid).run();
   if (!claim?.meta?.changes) return json(request, { ok: true, already: true, state: await loadState(db, auth.uid) });
-  const t = txStmt(db, { userId: auth.uid, category: "earn", title: "App install bonus", amount, note: "app_bonus", ip: clientIp(request) });
-  try {
-    await db.batch([adjStmt(db, wallet.id, "BDT", amount), t.stmt]);
-  } catch (e) {
+  const res = await creditPoints(db, {
+    uid: auth.uid, pts, reason: "App install bonus", kind: "install",
+    claimKey: "install:" + auth.uid, ip: clientIp(request), usePool: false, cfg,
+  }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+  if (!res.ok && res.error !== "already_claimed") {
     await db.prepare("UPDATE users SET app_bonus_at = NULL WHERE id = ? AND app_bonus_at = ?").bind(auth.uid, claimAt).run().catch(() => {});
     return apiErr(request, "server_error", "Bonus failed \u2014 please try again.", 500);
   }
-  await notifyServer(db, auth.uid, "earn", "\u{1F389} $2 app bonus added", "Thanks for installing the NovaWallet app — your $2 install bonus is in your balance.", "/transactions");
-  await sendUserEmail(env, db, auth.uid, "account", "Your $2 app install bonus \u{1F389}", "You got the $2 app bonus!", ["Thanks for installing the NovaWallet app.", "Your $2 install bonus has been added to your available balance."], fmtTk(amount));
-  return json(request, { ok: true, credited: true, amount, state: await loadState(db, auth.uid) });
+  await notifyServer(db, auth.uid, "earn", "\u{1F389} " + pts.toLocaleString("en-US") + " points added", "Thanks for installing the NovaWallet app — your $2 install bonus arrived as " + pts.toLocaleString("en-US") + " points. Convert points to USDT from the Earn page.", "/earn");
+  return json(request, { ok: true, credited: true, points: pts, amount: 0, state: await loadState(db, auth.uid) });
 }
 
-// Earn rewards are decided ENTIRELY server-side (audit fix 2026-12-21):
-// the client only says which activity it did. Amounts mirror the app's
-// earn config (src/lib/earn.ts). Every claim — including zero-prize
-// spin/scratch/quiz attempts — writes an earn transaction so the daily
-// caps are enforceable; the insert itself is guarded by the cap count so
-// parallel claims cannot exceed it.
+// Earn rewards are decided ENTIRELY server-side: the client only says
+// which activity it did. Legacy BDT amounts mirror the app's earn config
+// (src/lib/earn.ts) and convert to points at the live rate.
 const EARN_TASKS_SERVER = {
   first_deposit: { reward: 25, title: "Task reward: Make your first deposit" },
   install_app: { reward: 15, title: "Task reward: Install the NovaWallet app" },
@@ -2199,6 +2421,41 @@ const EARN_TASKS_SERVER = {
   share: { reward: 12, title: "Task reward: Share NovaWallet" },
   rate: { reward: 25, title: "Task reward: Rate us 5 stars" },
 };
+// Promo tasks: verified against D1 facts, points fixed server-side,
+// claimable once each, exempt from the daily pool (marketing cost with
+// a hard once-only cap per account).
+const PROMO_TASKS_SERVER = {
+  invite_1: { pts: 500, title: "Invite your first friend", desc: "A friend joins NovaWallet with your referral code" },
+  invite_5: { pts: 1000, title: "Invite 5 friends", desc: "Five friends join with your referral code" },
+  first_deposit: { pts: 500, title: "Make your first deposit", desc: "Add money and get it approved" },
+  stake_50: { pts: 1000, title: "Stake $50 or more", desc: "Start a stake of at least 50 USDT" },
+  kyc_verified: { pts: 500, title: "Verify your identity (KYC)", desc: "Complete KYC verification" },
+  install_app: { pts: 0, title: "Install the NovaWallet app", desc: "Claimed from the Install page as 2,000 points" },
+};
+async function promoFacts(db, uid, rate) {
+  const [refRow, depRow, stakeRow, kycRow, uRow] = await Promise.all([
+    db.prepare("SELECT COUNT(*) AS c FROM referrals r JOIN users u ON u.id = r.referred_id WHERE r.referrer_id = ? AND u.status = 'active'").bind(uid).first(),
+    db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(uid).first(),
+    db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM stakes WHERE user_id = ? AND status IN ('active', 'completed', 'matured')").bind(uid).first(),
+    db.prepare("SELECT status FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(uid).first(),
+    db.prepare("SELECT app_bonus_at FROM users WHERE id = ?").bind(uid).first(),
+  ]);
+  return {
+    referrals: Number(refRow?.c || 0),
+    hasDeposit: !!depRow,
+    stakeBdt: Number(stakeRow?.t || 0),
+    stakeUsdt: Number(stakeRow?.t || 0) / (Number(rate) || 121),
+    kycVerified: kycRow?.status === "verified",
+    installed: !!uRow?.app_bonus_at,
+  };
+}
+const promoEligible = (id, f) => id === "invite_1" ? f.referrals >= 1
+  : id === "invite_5" ? f.referrals >= 5
+  : id === "first_deposit" ? f.hasDeposit
+  : id === "stake_50" ? f.stakeUsdt >= 50
+  : id === "kyc_verified" ? f.kycVerified
+  : id === "install_app" ? f.installed
+  : false;
 const CHECKIN_REWARDS_SERVER = [10, 15, 20, 25, 30, 40, 50];
 const WHEEL_PRIZES_SERVER = [5, 20, 2, 50, 10, 0, 15, 5];
 const SCRATCH_PRIZES_SERVER = [0, 5, 10, 5, 25, 5, 50, 10];
@@ -2207,20 +2464,20 @@ const QUIZ_POOL_SERVER = [
   { q: "What should you never share with anyone?", options: ["Your username", "Your referral code", "Your PIN or password", "Your NovaWallet address"], a: 2 },
   { q: "How many paisa are in one taka?", options: ["10", "100", "50", "1000"], a: 1 },
   { q: "What is KYC verification for?", options: ["Faster internet", "Free money", "Confirming your identity", "Changing your username"], a: 2 },
-  { q: "If a price goes up after you buy a coin, your holding is worth…", options: ["Less", "More", "Exactly the same", "Zero"], a: 1 },
+  { q: "If a price goes up after you buy a coin, your holding is worth\u2026", options: ["Less", "More", "Exactly the same", "Zero"], a: 1 },
   { q: "What does APY mean in staking?", options: ["Annual percentage yield", "A payment year", "Account password yearly", "Automatic price yearly"], a: 0 },
   { q: "Which of these is a stablecoin?", options: ["BTC", "ETH", "DOGE", "USDT"], a: 3 },
   { q: "What happens if you send money to a wrong address?", options: ["It always comes back", "It may be lost", "The bank refunds it", "Nothing happens"], a: 1 },
-  { q: "A strong password should be…", options: ["Your birth date", "123456", "Long and unique", "Your phone number"], a: 2 },
+  { q: "A strong password should be\u2026", options: ["Your birth date", "123456", "Long and unique", "Your phone number"], a: 2 },
   { q: "What is a referral bonus?", options: ["A loan", "A reward for inviting friends", "A tax", "A withdrawal fee"], a: 1 },
-  { q: "EMI on a loan is…", options: ["A monthly instalment", "An email address", "A coin", "A bonus"], a: 0 },
+  { q: "EMI on a loan is\u2026", options: ["A monthly instalment", "An email address", "A coin", "A bonus"], a: 0 },
   { q: "Which is safest before approving a payment request from a stranger?", options: ["Pay quickly", "Share your OTP", "Verify who they are first", "Send double"], a: 2 },
-  { q: "Bitcoin's smallest unit is called…", options: ["Wei", "Satoshi", "Paisa", "Cent"], a: 1 },
+  { q: "Bitcoin's smallest unit is called\u2026", options: ["Wei", "Satoshi", "Paisa", "Cent"], a: 1 },
   { q: "What does a wallet balance of 0 mean?", options: ["Account deleted", "No money available", "Loan approved", "KYC verified"], a: 1 },
-  { q: "Diversifying investments means…", options: ["Putting everything in one coin", "Spreading across different assets", "Never investing", "Borrowing to invest"], a: 1 },
+  { q: "Diversifying investments means\u2026", options: ["Putting everything in one coin", "Spreading across different assets", "Never investing", "Borrowing to invest"], a: 1 },
   { q: "What should you check before a cash out?", options: ["The destination number", "The weather", "Your wallpaper", "Nothing"], a: 0 },
-  { q: "Interest on a loan is…", options: ["Free money", "The cost of borrowing", "A referral reward", "A deposit bonus"], a: 1 },
-  { q: "Two-factor authentication adds…", options: ["A second password check", "More fees", "A second account", "Faster prices"], a: 0 },
+  { q: "Interest on a loan is\u2026", options: ["Free money", "The cost of borrowing", "A referral reward", "A deposit bonus"], a: 1 },
+  { q: "Two-factor authentication adds\u2026", options: ["A second password check", "More fees", "A second account", "Faster prices"], a: 0 },
 ];
 const QUIZ_PER_CORRECT_SERVER = 4;
 // Today's 5 questions: deterministic rotation seeded by the Dhaka date,
@@ -2240,28 +2497,58 @@ function todaysQuiz() {
 async function handleEarnQuiz(request, env, auth) {
   return json(request, { ok: true, questions: todaysQuiz().map(({ q, options }) => ({ q, options })) });
 }
-// Server-authoritative earn counters for state.earn, computed from the
-// earn claim records (transactions category='earn', note='earn:<kind>')
-// on Dhaka day boundaries.
+// Dhaka ISO-week helpers for the lucky draw. Week key = Monday's date
+// (Dhaka), which is unambiguous and sorts chronologically.
+function dhakaWeek(offsetWeeks = 0) {
+  const b = dhakaDayBounds();
+  const d = new Date(b.day + "T12:00:00Z");
+  const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
+  d.setUTCDate(d.getUTCDate() - dow + offsetWeeks * 7);
+  const monday = d.toISOString().slice(0, 10);
+  const start = new Date(monday + "T00:00:00+06:00").toISOString();
+  return { key: monday, start, end: new Date(Date.parse(start) + 7 * 86400e3).toISOString() };
+}
+// Server-authoritative earn state for state.earn: counters from the
+// points ledger (+ legacy earn transactions for pre-overhaul history),
+// points balance, pool status, gating, promo tasks and draw info.
 async function loadEarnState(db, uid) {
   const b = dhakaDayBounds();
-  const empty = { day: b.day, streak: 0, checkinStreak: 0, lastCheckin: "", checkedInToday: false, adsToday: 0, spinsToday: 0, scratchesToday: 0, tasksDone: [], completedTaskIds: [], quizDay: "", quizPlayedToday: false };
+  const empty = { day: b.day, streak: 0, checkinStreak: 0, lastCheckin: "", checkedInToday: false, adsToday: 0, spinsToday: 0, scratchesToday: 0, tasksDone: [], completedTaskIds: [], quizDay: "", quizPlayedToday: false, points: 0, pointsTotalEarned: 0, pointsTotalConverted: 0 };
   try {
-    const rows = await db.prepare(
-      "SELECT note, title, created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND (created_at >= ? OR note IN ('earn:checkin', 'earn:task')) ORDER BY created_at DESC LIMIT 1000"
-    ).bind(uid, b.start).all();
+    await ensureEarnSchema(db);
+    const cfg = await getEarnCfg(db);
+    const settings = await getSettings(db);
+    const rate = settings.bdtPerUsd;
+    const [ledgerRows, legacyRows, pts, pool, elig, facts, drawRow, promoRows, recentRows] = await Promise.all([
+      db.prepare("SELECT kind, claim_key, created_at FROM earn_ledger WHERE user_id = ? AND delta_pts >= 0 AND (created_at >= ? OR kind IN ('checkin', 'task', 'promo')) ORDER BY created_at DESC LIMIT 1000").bind(uid, b.start).all(),
+      db.prepare("SELECT note, title, created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note IN ('earn:checkin', 'earn:task') ORDER BY created_at DESC LIMIT 1000").bind(uid).all(),
+      earnPointsBalance(db, uid),
+      ensureEarnPool(db, cfg, rate),
+      earnEligibility(db, uid),
+      promoFacts(db, uid, rate),
+      db.prepare("SELECT * FROM earn_draws ORDER BY week_key DESC LIMIT 1").bind().first(),
+      db.prepare("SELECT claim_key FROM earn_ledger WHERE user_id = ? AND kind = 'promo'").bind(uid).all(),
+      db.prepare("SELECT delta_pts, reason, kind, created_at FROM earn_ledger WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10").bind(uid).all(),
+    ]);
     const dayOf = (r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10);
     const checkinDays = new Set();
-    const taskTitles = new Set();
+    const taskIds = new Set();
     let adsToday = 0, spinsToday = 0, scratchesToday = 0, quizPlayedToday = false;
-    for (const r of rows.results) {
+    for (const r of ledgerRows.results) {
       const d = dayOf(r);
-      if (r.note === "earn:checkin") checkinDays.add(d);
-      else if (r.note === "earn:task") taskTitles.add(r.title);
-      else if (d === b.day && r.note === "earn:ad") adsToday++;
-      else if (d === b.day && r.note === "earn:spin") spinsToday++;
-      else if (d === b.day && r.note === "earn:scratch") scratchesToday++;
-      else if (d === b.day && r.note === "earn:quiz") quizPlayedToday = true;
+      if (r.kind === "checkin") checkinDays.add(d);
+      else if (r.kind === "task" && r.claim_key) taskIds.add(String(r.claim_key).split(":")[2] || "");
+      else if (d === b.day && r.kind === "ad") adsToday++;
+      else if (d === b.day && r.kind === "spin") spinsToday++;
+      else if (d === b.day && r.kind === "scratch") scratchesToday++;
+      else if (d === b.day && r.kind === "quiz") quizPlayedToday = true;
+    }
+    for (const r of legacyRows.results) {
+      if (r.note === "earn:checkin") checkinDays.add(dayOf(r));
+      else if (r.note === "earn:task") {
+        const hit = Object.entries(EARN_TASKS_SERVER).find(([, t]) => t.title === r.title);
+        if (hit) taskIds.add(hit[0]);
+      }
     }
     const checkedInToday = checkinDays.has(b.day);
     const yesterday = dhakaDayBounds(-1).day;
@@ -2271,13 +2558,42 @@ async function loadEarnState(db, uid) {
       while (checkinDays.has(dhakaDayBounds(offset).day)) { streak++; offset--; }
     }
     const sortedCheckins = [...checkinDays].sort();
-    const tasksDone = Object.entries(EARN_TASKS_SERVER).filter(([, t]) => taskTitles.has(t.title)).map(([id]) => id);
+    const tasksDone = [...taskIds].filter(Boolean);
+    const promoDone = new Set(promoRows.results.map((r) => String(r.claim_key || "").split(":")[2] || ""));
+    const week = dhakaWeek(0);
+    const weekCheckins = [...checkinDays].filter((d) => d >= week.key).length;
+    let lastWinner = null;
+    if (drawRow?.winner_id) {
+      const w = await db.prepare("SELECT u.username AS username, p.full_name AS name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.id = ?").bind(drawRow.winner_id).first();
+      lastWinner = { name: w?.name || w?.username || "A NovaWallet user", prizePts: Number(drawRow.prize_pts), weekKey: drawRow.week_key, drawnAt: isoOf(drawRow.drawn_at) };
+    }
     return {
       day: b.day, streak, checkinStreak: streak,
       lastCheckin: sortedCheckins.length ? sortedCheckins[sortedCheckins.length - 1] : "",
       checkedInToday, adsToday, spinsToday, scratchesToday,
       tasksDone, completedTaskIds: tasksDone,
       quizDay: quizPlayedToday ? b.day : "", quizPlayedToday,
+      points: pts.balance, pointsTotalEarned: pts.totalEarned, pointsTotalConverted: pts.totalConverted,
+      pointsPerUsd: cfg.pointsPerUsd, minConvertPts: cfg.minConvertPts,
+      fullRate: elig.full, hasDeposit: elig.hasDeposit, level: elig.level,
+      reducedRatePct: cfg.reducedRatePct, convertRequiresDeposit: cfg.convertRequiresDeposit,
+      canConvert: pts.balance >= cfg.minConvertPts && (!cfg.convertRequiresDeposit || elig.full),
+      pool: {
+        budgetPts: Number(pool.budget_pts), spentPts: Number(pool.spent_pts),
+        remainingPts: Math.max(0, Number(pool.budget_pts) - Number(pool.spent_pts)),
+        exhausted: Number(pool.spent_pts) >= Number(pool.budget_pts),
+      },
+      ad: { enabled: cfg.adEnabled, minSeconds: cfg.adMinSeconds, hasSnippet: !!cfg.adSnippet },
+      promoTasks: Object.entries(PROMO_TASKS_SERVER).map(([id, t]) => ({
+        id, title: t.title, desc: t.desc, pts: id === "install_app" ? 2 * cfg.pointsPerUsd : t.pts,
+        eligible: promoEligible(id, facts), claimed: id === "install_app" ? facts.installed : promoDone.has(id),
+      })),
+      draw: {
+        prizePts: cfg.drawPrizePts, minDays: cfg.drawMinDays,
+        weekCheckins, eligible: weekCheckins >= cfg.drawMinDays,
+        nextDrawAt: week.end, lastWinner,
+      },
+      recentLedger: recentRows.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, createdAt: isoOf(r.created_at) })),
     };
   } catch { return empty; }
 }
@@ -2292,114 +2608,363 @@ async function handleEarnClaim(request, env, auth, body) {
   const kind = String(body.kind || "");
   const cap = EARN_CAPS[kind];
   if (!cap) return apiErr(request, "invalid_request", "Unknown reward kind.", 400);
-  // IP velocity soft cap (audit-3 #23): more than 20 earn claims in an
-  // hour from one IP across all accounts looks like a farm, not a family.
-  if (auth.role !== "admin") {
-    const earnIp = clientIp(request);
-    if (earnIp) {
-      try {
-        const recent = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE category = 'earn' AND ip = ? AND created_at > ?")
-          .bind(earnIp, new Date(Date.now() - 3600000).toISOString()).first();
-        if (Number(recent?.c || 0) >= 20) return apiErr(request, "rate_limited", "Too many reward claims from this connection right now. Please wait a while and try again.", 429);
-      } catch { /* velocity check never blocks on its own failure */ }
-    }
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const settings = await getSettings(db);
+  const rate = settings.bdtPerUsd;
+  const ip = clientIp(request);
+  // IP velocity: >20 earn claims/hour from one IP across all accounts
+  // looks like a farm, not a family. Ledger-based (points era).
+  if (auth.role !== "admin" && ip) {
+    try {
+      const recent = await db.prepare("SELECT COUNT(*) AS c FROM earn_ledger WHERE ip = ? AND delta_pts >= 0 AND created_at > ?")
+        .bind(ip, new Date(Date.now() - 3600000).toISOString()).first();
+      if (Number(recent?.c || 0) >= 20) return apiErr(request, "rate_limited", "Too many reward claims from this connection right now. Please wait a while and try again.", 429);
+    } catch { /* velocity check never blocks on its own failure */ }
   }
   const b = dhakaDayBounds();
-  let amount = 0, title = "Earn reward";
+  const elig = await earnEligibility(db, auth.uid);
+  let bdtAmount = 0, fixedPts = null, title = "Earn reward";
   const extra = {};
+  let claimKey = null;
+  const todayCount = async (k) => {
+    const r = await db.prepare("SELECT COUNT(*) AS c FROM earn_ledger WHERE user_id = ? AND kind = ? AND created_at >= ? AND created_at < ?")
+      .bind(auth.uid, k, b.start, b.end).first();
+    return Number(r?.c || 0);
+  };
   if (kind === "checkin") {
-    // Streak from claim history: consecutive Dhaka days ending yesterday.
-    const rows = await db.prepare("SELECT created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:checkin' ORDER BY created_at DESC LIMIT 14").bind(auth.uid).all();
-    const days = new Set(rows.results.map((r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10)));
-    if (days.has(b.day)) return apiErr(request, "already_claimed", "Already claimed today — come back tomorrow.", 400);
+    const rows = await db.prepare("SELECT created_at FROM earn_ledger WHERE user_id = ? AND kind = 'checkin' ORDER BY created_at DESC LIMIT 60").bind(auth.uid).all();
+    const legacy = await db.prepare("SELECT created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:checkin' ORDER BY created_at DESC LIMIT 60").bind(auth.uid).all();
+    const days = new Set([...rows.results, ...legacy.results].map((r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10)));
+    if (days.has(b.day)) return apiErr(request, "already_claimed", "Already claimed today \u2014 come back tomorrow.", 400);
     let streak = 1;
-    for (let i = 1; i <= 13; i++) {
+    for (let i = 1; i <= 59; i++) {
       if (days.has(dhakaDayBounds(-i).day)) streak++;
       else break;
     }
-    amount = CHECKIN_REWARDS_SERVER[(streak - 1) % CHECKIN_REWARDS_SERVER.length];
+    bdtAmount = CHECKIN_REWARDS_SERVER[(streak - 1) % CHECKIN_REWARDS_SERVER.length];
     title = "Daily check-in reward (day " + streak + ")";
     extra.streak = streak;
+    extra.streakBonusPts = Math.min(cfg.streakBonusCap, cfg.streakBonusPerDay * (streak - 1));
+    claimKey = "checkin:" + auth.uid + ":" + b.day;
   } else if (kind === "ad") {
-    // One watch takes 10s, so two ad claims can never legitimately land
-    // seconds apart — this stops a stuck/double-firing claim button (or an
-    // old cached build) from draining several rewards for a single watch.
-    const lastAd = await db.prepare("SELECT MAX(created_at) AS last FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:ad'").bind(auth.uid).first();
+    const lastAd = await db.prepare("SELECT MAX(created_at) AS last FROM earn_ledger WHERE user_id = ? AND kind = 'ad'").bind(auth.uid).first();
     if (lastAd?.last && Date.now() - Date.parse(isoOf(lastAd.last)) < 8000) return apiErr(request, "too_soon", "Please watch the ad fully before claiming again.", 400);
-    amount = 2 + cryptoRandInt(7);
+    bdtAmount = 2 + cryptoRandInt(7);
     title = "Watched ad reward";
   } else if (kind === "spin") {
     const index = cryptoRandInt(WHEEL_PRIZES_SERVER.length);
-    amount = WHEEL_PRIZES_SERVER[index];
+    bdtAmount = WHEEL_PRIZES_SERVER[index];
     title = "Spin Wheel reward";
-    extra.index = index; extra.prize = amount;
+    extra.index = index;
   } else if (kind === "scratch") {
-    amount = SCRATCH_PRIZES_SERVER[cryptoRandInt(SCRATCH_PRIZES_SERVER.length)];
+    bdtAmount = SCRATCH_PRIZES_SERVER[cryptoRandInt(SCRATCH_PRIZES_SERVER.length)];
     title = "Scratch card reward";
-    extra.prize = amount;
   } else if (kind === "quiz") {
     const answers = Array.isArray(body.answers) ? body.answers : null;
     const quiz = todaysQuiz();
     if (!answers || answers.length !== quiz.length) return apiErr(request, "invalid_request", "Please answer all quiz questions.", 400);
     const correct = quiz.reduce((n, item, i) => n + (Number(answers[i]) === item.a ? 1 : 0), 0);
-    amount = correct * QUIZ_PER_CORRECT_SERVER;
+    bdtAmount = correct * QUIZ_PER_CORRECT_SERVER;
     title = "Daily quiz reward (" + correct + "/" + quiz.length + " correct)";
     extra.correct = correct;
+    claimKey = "quiz:" + auth.uid + ":" + b.day;
   } else if (kind === "task") {
-    const task = EARN_TASKS_SERVER[String(body.taskId || "")];
+    const taskId = String(body.taskId || "");
+    const task = EARN_TASKS_SERVER[taskId];
     if (!task) return apiErr(request, "invalid_request", "Unknown task.", 400);
-    const dupT = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?").bind(auth.uid, task.title).first();
-    if (Number(dupT?.c ?? 0) > 0) return apiErr(request, "already_claimed", "Task already completed.", 400);
-    if (body.taskId === "first_deposit") {
-      const dep = await db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(auth.uid).first();
-      if (!dep) return apiErr(request, "task_locked", "Make your first deposit first — this task unlocks once a deposit is approved.", 400);
-    } else if (body.taskId === "install_app") {
-      const uu = await db.prepare("SELECT app_bonus_at AS ab FROM users WHERE id = ?").bind(auth.uid).first();
-      if (!uu?.ab) return apiErr(request, "task_locked", "Install the app and claim your $2 bonus first.", 400);
+    if (taskId === "first_deposit" && !elig.hasDeposit) {
+      return apiErr(request, "task_locked", "Make your first deposit first \u2014 this task unlocks once a deposit is approved.", 400);
     }
-    amount = task.reward;
+    if (taskId === "install_app") {
+      const uu = await db.prepare("SELECT app_bonus_at AS ab FROM users WHERE id = ?").bind(auth.uid).first();
+      if (!uu?.ab) return apiErr(request, "task_locked", "Install the app and claim your install bonus first.", 400);
+    }
+    // Legacy money-era completion also counts as done.
+    const legacy = await db.prepare("SELECT COUNT(*) AS c FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?").bind(auth.uid, task.title).first();
+    if (Number(legacy?.c || 0) > 0) return apiErr(request, "already_claimed", "Task already completed.", 400);
+    bdtAmount = task.reward;
     title = task.title;
+    claimKey = "task:" + auth.uid + ":" + taskId;
+  } else if (kind === "promo") {
+    const taskId = String(body.taskId || "");
+    const task = PROMO_TASKS_SERVER[taskId];
+    if (!task || taskId === "install_app") return apiErr(request, "invalid_request", "Unknown task.", 400);
+    const facts = await promoFacts(db, auth.uid, rate);
+    if (!promoEligible(taskId, facts)) {
+      return apiErr(request, "task_locked", "This task is not complete yet \u2014 finish it first, then claim.", 400);
+    }
+    fixedPts = task.pts;
+    title = "Promo task: " + task.title;
+    claimKey = "promo:" + auth.uid + ":" + taskId;
   }
-  if (amount > cap.max) amount = cap.max;
+  // Daily cap via claim slots: slot N is unique, so parallel claims
+  // cannot both take the same slot and the cap cannot be exceeded.
+  if (!claimKey) {
+    const used = await todayCount(kind);
+    if (used >= cap.perDay) return apiErr(request, "daily_limit", "Daily limit reached for this reward.", 400);
+    claimKey = kind + ":" + auth.uid + ":" + b.day + ":" + (used + 1);
+  } else if (kind === "task" || kind === "promo") {
+    const used = await todayCount(kind);
+    if (used >= cap.perDay) return apiErr(request, "daily_limit", "Daily limit reached for this reward.", 400);
+  }
+  // Points: promo tasks pay fixed points at full rate for everyone (they
+  // ARE the activity we want); daily kinds pay full rate only to
+  // depositors / Level 2+, reduced rate otherwise.
+  let pts = fixedPts != null ? fixedPts : bdtToPts(bdtAmount, cfg, rate) + (extra.streakBonusPts || 0);
+  const reduced = kind !== "promo" && !elig.full;
+  if (reduced && pts > 0) pts = Math.max(1, Math.floor(pts * cfg.reducedRatePct / 100));
+  extra.reducedRate = reduced;
+  extra.fullRate = elig.full;
+  // Per-IP daily points cap (multi-account farm brake).
+  if (auth.role !== "admin" && ip && cfg.ipDailyPtsCap > 0 && pts > 0) {
+    const ipRow = await db.prepare("SELECT COALESCE(SUM(delta_pts), 0) AS t FROM earn_ledger WHERE ip = ? AND delta_pts > 0 AND created_at >= ? AND created_at < ?")
+      .bind(ip, b.start, b.end).first();
+    if (Number(ipRow?.t || 0) + pts > cfg.ipDailyPtsCap) {
+      return apiErr(request, "rate_limited", "Daily reward limit reached for this connection. Please try again tomorrow.", 429);
+    }
+  }
+  // Ad session gate (check-in/quiz/scratch/ad) when ads are enabled.
+  let session = { ok: true, release: async () => {} };
+  if (EARN_AD_KINDS.has(kind)) {
+    session = await consumeEarnSession(db, auth.uid, kind, body.sessionToken, cfg);
+    if (!session.ok) return apiErr(request, session.error, session.detail, 400);
+  }
+  const res = await creditPoints(db, {
+    uid: auth.uid, pts, reason: title, kind, claimKey,
+    idemKey: idemKeyOf(body), ip, usePool: kind !== "promo", cfg, rate,
+  }).catch((e) => ({ ok: false, error: "server_error", detail: serverErr(e, "Claim failed \u2014 please try again.") }));
+  if (!res.ok) {
+    await session.release();
+    if (res.error === "pool_exhausted") {
+      return apiErr(request, "pool_exhausted", "Today's reward pool is finished \u2014 rewards refill tomorrow. Thank you for understanding.", 400);
+    }
+    if (res.error === "already_claimed") {
+      return apiErr(request, kind === "task" || kind === "promo" ? "already_claimed" : "daily_limit",
+        kind === "task" || kind === "promo" ? "Task already completed." : "Daily limit reached for this reward.", 400);
+    }
+    if (res.error === "idempotent_replay") {
+      const claimState = await loadState(db, auth.uid, true);
+      return json(request, { ok: true, idempotentReplay: true, points: 0, amount: 0, earn: claimState?.earn, state: claimState });
+    }
+    return apiErr(request, "server_error", res.detail || "Claim failed \u2014 please try again.", 500);
+  }
+  if (kind === "spin" || kind === "scratch") { extra.prize = res.pts; extra.prizePts = res.pts; }
+  const claimState = await loadState(db, auth.uid, true);
+  return json(request, {
+    ok: true, points: res.pts, amount: 0, balancePoints: res.balance,
+    ...extra, earn: claimState?.earn, state: claimState,
+  });
+}
+
+// Convert points -> USDT balance. Atomic guarded debit first (points can
+// never go negative), then ledger + wallet credit + transaction in one
+// batch; any failure refunds the debit. Idempotency key required-ish:
+// a replayed key returns the original result without double-crediting.
+async function handleEarnConvert(request, env, auth, body) {
+  const db = env.DB;
+  const maint = await maintenanceGate(request, db, auth);
+  if (maint) return maint;
+  if (await featureBlocked(db, auth.uid, "earn")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
+  const sge = await statusGate(db, auth.uid, { moneyIn: true });
+  if (sge) return apiErr(request, "account_restricted", sge, 400);
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const settings = await getSettings(db);
+  const rate = settings.bdtPerUsd;
+  const idemKey = idemKeyOf(body);
+  if (idemKey) {
+    const hit = await db.prepare("SELECT * FROM earn_ledger WHERE idempotency_key = ?").bind(idemKey).first();
+    if (hit) {
+      if (hit.user_id !== auth.uid) return apiErr(request, "idempotency_conflict", "This submission was already recorded under a different account.", 409);
+      const state = await loadState(db, auth.uid, true);
+      return json(request, { ok: true, idempotentReplay: true, points: Math.abs(Number(hit.delta_pts)), earn: state?.earn, state });
+    }
+  }
+  const elig = await earnEligibility(db, auth.uid);
+  if (cfg.convertRequiresDeposit && !elig.full) {
+    return apiErr(request, "deposit_required", "Make your first deposit (or reach Level 2) to convert points to USDT. Your points are safe and keep growing.", 400);
+  }
+  const bal = await earnPointsBalance(db, auth.uid);
+  let pts = body.points == null ? bal.balance : Math.floor(Number(body.points));
+  if (!isFinite(pts) || pts <= 0) return apiErr(request, "invalid_amount", "Enter a valid points amount.", 400);
+  if (pts < cfg.minConvertPts) {
+    return apiErr(request, "below_minimum", "You need at least " + cfg.minConvertPts.toLocaleString("en-US") + " points to convert (" + cfg.pointsPerUsd.toLocaleString("en-US") + " points = 1 USDT).", 400);
+  }
+  if (pts > bal.balance) return apiErr(request, "insufficient_points", "You have " + bal.balance.toLocaleString("en-US") + " points.", 400);
+  const bdtCredit = Math.floor(pts * rate / cfg.pointsPerUsd);
+  if (bdtCredit <= 0) return apiErr(request, "invalid_amount", "That points amount is too small to convert.", 400);
   const wallet = await getWallet(db, auth.uid);
   if (!wallet) return apiErr(request, "wallet_not_found", "Wallet not found.", 404);
-  // Guarded claim insert: the row is written only if today's count for this
-  // kind is still under the cap — the check and the write are one atomic
-  // statement, so parallel claims cannot both slip through.
-  const pub = pubId("TXN");
-  const txId = crypto.randomUUID();
+  const debit = await db.prepare(
+    "UPDATE earn_points SET balance = balance - ?, total_converted = total_converted + ?, updated_at = ? WHERE user_id = ? AND balance >= ?"
+  ).bind(pts, pts, nowISO(), auth.uid, pts).run();
+  if (!debit?.meta?.changes) return apiErr(request, "insufficient_points", "Not enough points \u2014 please refresh and try again.", 400);
+  const t = txStmt(db, {
+    userId: auth.uid, category: "earn", title: "Points converted to USDT",
+    amount: bdtCredit, note: "points_convert", ip: clientIp(request),
+  });
+  try {
+    await db.batch([
+      adjStmt(db, wallet.id, "BDT", bdtCredit),
+      t.stmt,
+      db.prepare(`INSERT INTO earn_ledger (id, user_id, delta_pts, reason, kind, claim_key, idempotency_key, balance_after, ip, created_at)
+        VALUES (?, ?, ?, ?, 'convert', NULL, ?, ?, ?, ?)`)
+        .bind(crypto.randomUUID(), auth.uid, -pts, "Converted " + pts.toLocaleString("en-US") + " points to USDT", idemKey, bal.balance - pts, clientIp(request) || null, nowISO()),
+    ]);
+  } catch (e) {
+    await db.prepare("UPDATE earn_points SET balance = balance + ?, total_converted = MAX(total_converted - ?, 0), updated_at = ? WHERE user_id = ?")
+      .bind(pts, pts, nowISO(), auth.uid).run().catch(() => {});
+    if (idemKey && /unique/i.test(String(e?.message || e))) {
+      const state = await loadState(db, auth.uid, true);
+      return json(request, { ok: true, idempotentReplay: true, points: pts, earn: state?.earn, state });
+    }
+    return apiErr(request, "server_error", serverErr(e, "Conversion failed \u2014 please try again."), 500);
+  }
+  const state = await loadState(db, auth.uid, true);
+  return json(request, {
+    ok: true, points: pts, amountBdt: bdtCredit,
+    amountUsdt: Math.round(pts / cfg.pointsPerUsd * 1e6) / 1e6,
+    earn: state?.earn, state,
+  });
+}
+
+// Weekly lucky draw for a finished week. INSERT OR IGNORE on the week
+// PRIMARY KEY is the single-run lock: cron, opportunistic and admin
+// triggers race safely and exactly one draw (and one prize) happens.
+async function runWeeklyDraw(db, env, weekKey) {
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const week = weekKey
+    ? { key: weekKey, start: new Date(weekKey + "T00:00:00+06:00").toISOString(), end: new Date(Date.parse(new Date(weekKey + "T00:00:00+06:00").toISOString()) + 7 * 86400e3).toISOString() }
+    : dhakaWeek(-1);
+  if (Date.now() < Date.parse(week.end)) return { ok: false, error: "week_not_finished" };
+  const existing = await db.prepare("SELECT * FROM earn_draws WHERE week_key = ?").bind(week.key).first();
+  if (existing) return { ok: true, already: true, draw: existing };
+  // Eligible: check-in on >= drawMinDays distinct Dhaka days that week
+  // (ledger era + legacy money-era check-ins), active non-admin users.
+  const rows = await db.prepare(
+    `SELECT user_id, COUNT(DISTINCT date(created_at, '+6 hours')) AS days FROM (
+       SELECT user_id, created_at FROM earn_ledger WHERE kind = 'checkin' AND created_at >= ? AND created_at < ?
+       UNION ALL
+       SELECT user_id, created_at FROM transactions WHERE category = 'earn' AND note = 'earn:checkin' AND created_at >= ? AND created_at < ?
+     ) GROUP BY user_id HAVING days >= ?`
+  ).bind(week.start, week.end, week.start, week.end, cfg.drawMinDays).all();
+  let eligible = rows.results.map((r) => r.user_id);
+  if (eligible.length) {
+    const marks = eligible.map(() => "?").join(",");
+    const okRows = await db.prepare("SELECT id FROM users WHERE id IN (" + marks + ") AND role = 'user' AND status = 'active'").bind(...eligible).all();
+    const okSet = new Set(okRows.results.map((r) => r.id));
+    eligible = eligible.filter((id) => okSet.has(id));
+  }
+  const winner = eligible.length ? eligible[cryptoRandInt(eligible.length)] : null;
   const ins = await db.prepare(
-    `INSERT INTO transactions (id, public_id, user_id, category, title, amount, fee, currency, status, note, counterparty, method, created_at, ip)
-     SELECT ?, ?, ?, 'earn', ?, ?, 0, 'BDT', 'completed', ?, NULL, NULL, ?, ?
-     WHERE (SELECT COUNT(*) FROM transactions WHERE user_id = ? AND category = 'earn' AND note = ? AND created_at >= ? AND created_at < ?) < ?
-       AND (? = '' OR NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND category = 'earn' AND title = ?))
-       AND (? <> 'ad' OR NOT EXISTS (SELECT 1 FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:ad' AND created_at > ?))`
-  ).bind(txId, pub, auth.uid, title, amount, "earn:" + kind, nowISO(), clientIp(request) || null,
-    auth.uid, "earn:" + kind, b.start, b.end, cap.perDay,
-    kind === "task" ? title : "", auth.uid, title,
-    kind, auth.uid, new Date(Date.now() - 8000).toISOString()).run();
+    "INSERT OR IGNORE INTO earn_draws (week_key, winner_id, prize_pts, eligible_count, status, drawn_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ).bind(week.key, winner, winner ? cfg.drawPrizePts : 0, eligible.length, winner ? "drawn" : "no_eligible", nowISO()).run();
   if (!ins?.meta?.changes) {
-    if (kind === "ad") {
-      const lastAd2 = await db.prepare("SELECT MAX(created_at) AS last FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:ad'").bind(auth.uid).first();
-      if (lastAd2?.last && Date.now() - Date.parse(isoOf(lastAd2.last)) < 8000) return apiErr(request, "too_soon", "Please watch the ad fully before claiming again.", 400);
-    }
-    return apiErr(request, kind === "task" ? "already_claimed" : "daily_limit", kind === "task" ? "Task already completed." : "Daily limit reached for this reward.", 400);
+    const again = await db.prepare("SELECT * FROM earn_draws WHERE week_key = ?").bind(week.key).first();
+    return { ok: true, already: true, draw: again };
   }
-  if (amount > 0) {
+  if (winner && cfg.drawPrizePts > 0) {
+    const settings = await getSettings(db);
+    await creditPoints(db, {
+      uid: winner, pts: cfg.drawPrizePts, reason: "Weekly lucky draw prize (" + week.key + ")",
+      kind: "draw", claimKey: "draw:" + week.key, usePool: false, cfg, rate: settings.bdtPerUsd,
+    });
+    const w = await db.prepare("SELECT u.username AS username, p.full_name AS name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.id = ?").bind(winner).first();
+    const winnerName = w?.name || w?.username || "A NovaWallet user";
     try {
-      await db.prepare(
-        `INSERT INTO wallet_balances (wallet_id, currency, available, locked) VALUES (?, 'BDT', ?, 0)
-         ON CONFLICT(wallet_id, currency) DO UPDATE SET available = available + ?`
-      ).bind(wallet.id, amount, amount).run();
+      await db.prepare("INSERT INTO news (id, title, category, excerpt, body, source, featured, gradient, created_at) VALUES (?, ?, 'Earn', ?, ?, 'NovaWallet', 0, 'from-violet-600 via-purple-600 to-indigo-600', ?)")
+        .bind(pubId("NWS"), "\u{1F3C6} Weekly lucky draw winner",
+          winnerName + " won " + cfg.drawPrizePts.toLocaleString("en-US") + " points in this week's lucky draw.",
+          winnerName + " won " + cfg.drawPrizePts.toLocaleString("en-US") + " points in the weekly lucky draw for checking in at least " + cfg.drawMinDays + " days. Check in daily on the Earn page to enter next week's draw.",
+          nowISO()).run();
+    } catch { /* announcement is best effort */ }
+    await notifyServer(db, winner, "earn", "\u{1F3C6} You won the weekly lucky draw!", cfg.drawPrizePts.toLocaleString("en-US") + " points were added to your Earn balance. Convert them to USDT from the Earn page.", "/earn");
+  }
+  return { ok: true, already: false, weekKey: week.key, winnerId: winner, eligibleCount: eligible.length, prizePts: winner ? cfg.drawPrizePts : 0 };
+}
+
+// Admin Earn overview: pool, totals, top holders, recent ledger, draw.
+async function handleAdminEarn(request, env, auth) {
+  const db = env.DB;
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const settings = await getSettings(db);
+  const pool = await ensureEarnPool(db, cfg, settings.bdtPerUsd);
+  const [totals, holders, recent, draws] = await Promise.all([
+    db.prepare("SELECT COALESCE(SUM(balance),0) AS outstanding, COALESCE(SUM(total_earned),0) AS earned, COALESCE(SUM(total_converted),0) AS converted, COUNT(*) AS users FROM earn_points").first(),
+    db.prepare(`SELECT p.user_id, p.balance, p.total_earned, u.username, pr.full_name AS name FROM earn_points p
+      JOIN users u ON u.id = p.user_id LEFT JOIN user_profiles pr ON pr.user_id = p.user_id
+      ORDER BY p.balance DESC LIMIT 20`).all(),
+    db.prepare(`SELECT l.delta_pts, l.reason, l.kind, l.created_at, l.ip, u.username FROM earn_ledger l
+      LEFT JOIN users u ON u.id = l.user_id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 50`).all(),
+    db.prepare("SELECT * FROM earn_draws ORDER BY week_key DESC LIMIT 8").all(),
+  ]);
+  return json(request, {
+    ok: true,
+    earnAdmin: {
+      config: cfg,
+      pool: { day: pool.day, budgetPts: Number(pool.budget_pts), spentPts: Number(pool.spent_pts), remainingPts: Math.max(0, Number(pool.budget_pts) - Number(pool.spent_pts)), feeIncomeBdt: Number(pool.fee_income_bdt) },
+      totals: { outstandingPts: Number(totals?.outstanding || 0), earnedPts: Number(totals?.earned || 0), convertedPts: Number(totals?.converted || 0), usersWithPoints: Number(totals?.users || 0) },
+      holders: holders.results.map((r) => ({ userId: r.user_id, name: r.name || "", username: r.username, balance: Number(r.balance), totalEarned: Number(r.total_earned) })),
+      recent: recent.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, username: r.username || "", ip: r.ip || "", createdAt: isoOf(r.created_at) })),
+      draws: draws.results.map((r) => ({ weekKey: r.week_key, winnerId: r.winner_id, prizePts: Number(r.prize_pts), eligibleCount: Number(r.eligible_count), status: r.status, drawnAt: isoOf(r.drawn_at) })),
+    },
+  });
+}
+// Admin manual points adjustment (audited, target-guarded, idempotent).
+async function handleAdminEarnAdjust(request, env, auth, body) {
+  const db = env.DB;
+  if (!scopeAllowed(auth, ["finance"])) return apiErr(request, "scope_denied", "Your admin scope cannot do this.", 403);
+  const targetId = String(body.userId || "");
+  const delta = Math.round(Number(body.deltaPts));
+  const reason = String(body.reason || "").trim().slice(0, 200);
+  if (!targetId) return apiErr(request, "invalid_request", "userId required.", 400);
+  if (!isFinite(delta) || delta === 0 || Math.abs(delta) > 1000000) return apiErr(request, "invalid_amount", "Enter a non-zero points amount (max 1,000,000).", 400);
+  if (!reason) return apiErr(request, "invalid_request", "A reason is required for point adjustments.", 400);
+  const target = await getUserRow(db, targetId);
+  if (!target) return apiErr(request, "user_not_found", "User not found.", 404);
+  const tg = await adminTargetGuard(request, db, auth, targetId, target);
+  if (tg) return tg;
+  await ensureEarnSchema(db);
+  const cfg = await getEarnCfg(db);
+  const idemKey = idemKeyOf(body);
+  if (delta > 0) {
+    const res = await creditPoints(db, {
+      uid: targetId, pts: delta, reason: "Admin adjustment: " + reason, kind: "admin",
+      idemKey, ip: clientIp(request), usePool: false, cfg,
+    });
+    if (!res.ok && res.error !== "idempotent_replay") return apiErr(request, "server_error", "Adjustment failed.", 500);
+  } else {
+    const debit = await db.prepare(
+      "UPDATE earn_points SET balance = balance + ?, updated_at = ? WHERE user_id = ? AND balance >= ?"
+    ).bind(delta, nowISO(), targetId, -delta).run();
+    if (!debit?.meta?.changes) return apiErr(request, "insufficient_points", "User does not have that many points.", 400);
+    try {
+      const bal = await earnPointsBalance(db, targetId);
+      await db.prepare(`INSERT INTO earn_ledger (id, user_id, delta_pts, reason, kind, claim_key, idempotency_key, balance_after, ip, created_at)
+        VALUES (?, ?, ?, ?, 'admin', NULL, ?, ?, ?, ?)`)
+        .bind(crypto.randomUUID(), targetId, delta, "Admin adjustment: " + reason, idemKey, bal.balance, clientIp(request) || null, nowISO()).run();
     } catch (e) {
-      await db.prepare("DELETE FROM transactions WHERE id = ?").bind(txId).run().catch(() => {});
-      return apiErr(request, "server_error", serverErr(e, "Claim failed \u2014 please try again."), 500);
+      await db.prepare("UPDATE earn_points SET balance = balance - ?, updated_at = ? WHERE user_id = ?").bind(delta, nowISO(), targetId).run().catch(() => {});
+      if (idemKey && /unique/i.test(String(e?.message || e))) {
+        return json(request, { ok: true, idempotentReplay: true, overview: await overviewFor(db, auth, true) });
+      }
+      return apiErr(request, "server_error", serverErr(e, "Adjustment failed."), 500);
     }
   }
-  // Lite state on purpose: the full state (content, tickets, notifications)
-  // made the reward toast arrive seconds late on mobile connections.
-  const claimState = await loadState(db, auth.uid, true);
-  return json(request, { ok: true, amount, ...extra, earn: claimState?.earn, state: claimState });
+  await auditLog(db, auth, "earn.points_adjust", targetId + " · " + (delta > 0 ? "+" : "") + delta + " pts · " + reason);
+  await notifyServer(db, targetId, "earn", "Points " + (delta > 0 ? "added" : "adjusted"), (delta > 0 ? "+" : "") + delta.toLocaleString("en-US") + " points — " + reason, "/earn");
+  return json(request, { ok: true, balancePoints: (await earnPointsBalance(db, targetId)).balance, overview: await overviewFor(db, auth, true) });
+}
+async function handleAdminEarnDraw(request, env, auth, body) {
+  if (!scopeAllowed(auth, ["finance"])) return apiErr(request, "scope_denied", "Your admin scope cannot do this.", 403);
+  const weekKey = typeof body.weekKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.weekKey) ? body.weekKey : null;
+  const res = await runWeeklyDraw(env.DB, env, weekKey);
+  if (!res.ok) return apiErr(request, res.error || "draw_failed", "That week has not finished yet.", 400);
+  await auditLog(env.DB, auth, "earn.draw_trigger", (weekKey || dhakaWeek(-1).key) + (res.already ? " · already drawn" : " · winner " + (res.winnerId || "none")));
+  return json(request, { ok: true, draw: res, overview: await overviewFor(env.DB, auth, true) });
 }
 
 // ---- Phase 3: content, tickets, levels, notifications, RBAC --------------------
@@ -2471,7 +3036,7 @@ async function loadContent(db, newsLimit = 50) {
   // inline — the news detail page reads them from this payload, there
   // is no per-article endpoint); the admin overview keeps the full 50
   // so older items stay editable.
-  const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels] = await Promise.all([
+  const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels, earnCfg] = await Promise.all([
     getSettings(db),
     getSettingKey(db, "maintenance", { enabled: false }),
     getSettingKey(db, "platform", { name: "NovaWallet" }),
@@ -2484,6 +3049,7 @@ async function loadContent(db, newsLimit = 50) {
     getSettingKey(db, "push", {}),
     getSettingKey(db, "turnstile", {}),
     getSettingKey(db, "levels", null),
+    getEarnCfg(db),
   ]);
   return {
     settings: {
@@ -2496,6 +3062,13 @@ async function loadContent(db, newsLimit = 50) {
       firstDepositBonusPct: promo.firstDepositBonusPct,
       vapidPublic: push.vapidPublic || "",
       turnstileSiteKey: turnstile.sitekey || "",
+      earnPointsPerUsd: earnCfg.pointsPerUsd, earnMinConvertPts: earnCfg.minConvertPts,
+      earnReducedRatePct: earnCfg.reducedRatePct, earnPoolPct: earnCfg.poolPct,
+      earnPoolFloorUsdt: earnCfg.poolFloorUsdt, earnPoolCapUsdt: earnCfg.poolCapUsdt,
+      earnAdMinSeconds: earnCfg.adMinSeconds, earnDrawPrizePts: earnCfg.drawPrizePts,
+      earnDrawMinDays: earnCfg.drawMinDays, earnIpDailyPtsCap: earnCfg.ipDailyPtsCap,
+      earnAdEnabled: earnCfg.adEnabled, earnConvertRequiresDeposit: earnCfg.convertRequiresDeposit,
+      earnAdSnippetSet: !!earnCfg.adSnippet,
     },
     news: newsRows.results.map((n) => ({
       id: n.id, title: n.title, category: n.category, excerpt: n.excerpt, body: n.body,
@@ -3368,6 +3941,9 @@ async function handleAdminDeleteUser(request, env, auth, body) {
     d("DELETE FROM loan_repayments WHERE loan_id IN (SELECT id FROM loans WHERE user_id = ?) OR transaction_id IN (SELECT id FROM transactions WHERE user_id = ?)", U, U),
     d("DELETE FROM transaction_ledger WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id = ?) OR transaction_id IN (SELECT public_id FROM transactions WHERE user_id = ?)", U, U),
     d("DELETE FROM transfers WHERE from_user = ? OR to_user = ?", U, U),
+    d("DELETE FROM earn_ledger WHERE user_id = ?", U),
+    d("DELETE FROM earn_points WHERE user_id = ?", U),
+    d("DELETE FROM earn_sessions WHERE user_id = ?", U),
     d("DELETE FROM support_tickets WHERE user_id = ?", U),
     d("DELETE FROM notifications WHERE user_id = ?", U),
     d("DELETE FROM deposits WHERE user_id = ?", U),
@@ -3805,7 +4381,20 @@ async function handleAdminSettings(request, env, auth, body) {
     range("stepUpThresholdBdt", "Step-up threshold", 0, 100000000),
     range("firstDepositBonusPct", "First deposit bonus percent", 0, 200),
     range("firstDepositBonusCapUsdt", "First deposit bonus cap (USDT)", 0, 100000),
+    range("earnPointsPerUsd", "Earn points per USDT", 10, 1000000),
+    range("earnMinConvertPts", "Earn minimum convert points", 1, 10000000),
+    range("earnReducedRatePct", "Earn reduced rate percent", 0, 100),
+    range("earnPoolPct", "Earn pool percent of fees", 0, 100),
+    range("earnPoolFloorUsdt", "Earn pool daily floor (USDT)", 0, 100000),
+    range("earnPoolCapUsdt", "Earn pool daily cap (USDT)", 0, 1000000),
+    range("earnAdMinSeconds", "Earn ad minimum seconds", 0, 120),
+    range("earnDrawPrizePts", "Earn draw prize points", 0, 10000000),
+    range("earnDrawMinDays", "Earn draw minimum check-in days", 1, 7),
+    range("earnIpDailyPtsCap", "Earn per-IP daily points cap", 0, 10000000),
   ]) if (e) return bad(e);
+  if (s.earnAdEnabled != null && typeof s.earnAdEnabled !== "boolean") return bad("Earn ads enabled must be true or false.");
+  if (s.earnConvertRequiresDeposit != null && typeof s.earnConvertRequiresDeposit !== "boolean") return bad("Earn convert-requires-deposit must be true or false.");
+  if (s.earnAdSnippet != null && (typeof s.earnAdSnippet !== "string" || s.earnAdSnippet.length > 20000)) return bad("Earn ad snippet must be text up to 20,000 characters.");
   if (s.maintenance != null && typeof s.maintenance !== "boolean") return bad("Maintenance must be true or false.");
   if (s.platformName != null && (typeof s.platformName !== "string" || !s.platformName.trim() || s.platformName.trim().length > 40)) {
     return bad("Platform name must be 1-40 characters.");
@@ -3818,11 +4407,11 @@ async function handleAdminSettings(request, env, auth, body) {
     }
   }
   // Current values (for merged validation + old->new audit).
-  const [curFees, curReferral, curLoan, curRates, curMaint, curPlatform, curFeatures, curSecurity, curPromo, curPayMethods] = await Promise.all([
+  const [curFees, curReferral, curLoan, curRates, curMaint, curPlatform, curFeatures, curSecurity, curPromo, curPayMethods, curEarn] = await Promise.all([
     getSettingKey(db, "fees", {}), getSettingKey(db, "referral", {}), getSettingKey(db, "loan", {}),
     getSettingKey(db, "rates", {}), getSettingKey(db, "maintenance", { enabled: false }),
     getSettingKey(db, "platform", { name: "NovaWallet" }), getFeatures(db),
-    getSettingKey(db, "security", {}), getSettingKey(db, "promo", {}), getSettingKey(db, "paymethods", []),
+    getSettingKey(db, "security", {}), getSettingKey(db, "promo", {}), getSettingKey(db, "paymethods", []), getSettingKey(db, "earn", {}),
   ]);
   const mergedLoan = {
     rate_pct: s.loanRatePct ?? curLoan.rate_pct ?? 12,
@@ -3933,6 +4522,31 @@ async function handleAdminSettings(request, env, auth, body) {
     writes.push(["promo", v]);
     note("firstDepositBonusPct", curPromo.firstDepositBonusPct ?? 100, v.firstDepositBonusPct);
     note("firstDepositBonusCapUsdt", curPromo.firstDepositBonusCapUsdt ?? 100, v.firstDepositBonusCapUsdt);
+  }
+  const earnKeys = ["earnPointsPerUsd", "earnMinConvertPts", "earnReducedRatePct", "earnPoolPct", "earnPoolFloorUsdt", "earnPoolCapUsdt", "earnAdMinSeconds", "earnDrawPrizePts", "earnDrawMinDays", "earnIpDailyPtsCap", "earnAdEnabled", "earnConvertRequiresDeposit", "earnAdSnippet"];
+  if (earnKeys.some((k) => s[k] != null)) {
+    const v = {
+      pointsPerUsd: s.earnPointsPerUsd ?? curEarn.pointsPerUsd ?? 1000,
+      minConvertPts: s.earnMinConvertPts ?? curEarn.minConvertPts ?? 1000,
+      reducedRatePct: s.earnReducedRatePct ?? curEarn.reducedRatePct ?? 25,
+      poolPct: s.earnPoolPct ?? curEarn.poolPct ?? 20,
+      poolFloorUsdt: s.earnPoolFloorUsdt ?? curEarn.poolFloorUsdt ?? 1,
+      poolCapUsdt: s.earnPoolCapUsdt ?? curEarn.poolCapUsdt ?? 0,
+      adMinSeconds: s.earnAdMinSeconds ?? curEarn.adMinSeconds ?? 8,
+      drawPrizePts: s.earnDrawPrizePts ?? curEarn.drawPrizePts ?? 5000,
+      drawMinDays: s.earnDrawMinDays ?? curEarn.drawMinDays ?? 5,
+      ipDailyPtsCap: s.earnIpDailyPtsCap ?? curEarn.ipDailyPtsCap ?? 5000,
+      adEnabled: s.earnAdEnabled ?? curEarn.adEnabled ?? true,
+      convertRequiresDeposit: s.earnConvertRequiresDeposit ?? curEarn.convertRequiresDeposit ?? true,
+      adSnippet: s.earnAdSnippet ?? curEarn.adSnippet ?? "",
+    };
+    writes.push(["earn", v]);
+    // Audit every change except the snippet body (length only).
+    for (const k of Object.keys(v)) {
+      if (k === "adSnippet") {
+        if (String(curEarn.adSnippet || "") !== String(v.adSnippet || "")) changes.push("earnAdSnippet: " + String(curEarn.adSnippet || "").length + " chars -> " + String(v.adSnippet || "").length + " chars");
+      } else note("earn." + k, curEarn[k] ?? EARN_DEFAULTS[k], v[k]);
+    }
   }
   if (cleanPayMethods) {
     writes.push(["paymethods", cleanPayMethods]);
@@ -4076,6 +4690,7 @@ const BACKUP_TABLES = [
   "kyc_submissions", "support_tickets", "ticket_messages",
   "level_upgrade_requests", "notifications", "news", "banners",
   "audit_logs", "email_log", "client_errors", "user_sessions",
+  "earn_points", "earn_ledger", "earn_pool", "earn_draws",
 ];
 const RESTORE_CLEAR_TABLES = ["password_otps", "step_up_grants", "email_verifications", "email_changes"];
 const isSecretSettingKey = (k) => /private|secret|token|password/i.test(String(k || "")) || String(k || "").startsWith("pinreset:");
@@ -5911,6 +6526,7 @@ export default {
     ctx.waitUntil((async () => {
       try { await supportSweep(env2.DB, env2); } catch (e) { console.error("scheduled sweep", String(e?.message || e)); }
       try { await pruneOldData(env2.DB); } catch (e) { console.error("scheduled prune", String(e?.message || e)); }
+      try { await runWeeklyDraw(env2.DB, env2, null); } catch (e) { console.error("scheduled draw", String(e?.message || e)); }
     })());
   },
 };
@@ -6029,7 +6645,7 @@ async function dispatchFetch(request, env, ctx) {
       const SESSION_REQUIRED = new Set([
         "/v1/send", "/v1/deposit", "/v1/withdraw", "/v1/direct-withdraw",
         "/v1/trade/buy", "/v1/trade/sell", "/v1/swap", "/v1/stake", "/v1/unstake",
-        "/v1/loan/apply", "/v1/loan/repay", "/v1/loan/fee", "/v1/earn/claim",
+        "/v1/loan/apply", "/v1/loan/repay", "/v1/loan/fee", "/v1/earn/claim", "/v1/earn/session", "/v1/earn/convert",
         "/v1/app-bonus/claim", "/v1/kyc/submit", "/v1/profile/pin", "/v1/pin/verify",
         "/v1/stepup", "/v1/paymethods/save", "/v1/paymethods/delete",
         "/v1/cards/wishlist", "/v1/cards/wishlist/remove", "/v1/email-change/start", "/v1/email-change/verify-current",
@@ -6070,6 +6686,10 @@ async function dispatchFetch(request, env, ctx) {
       if (path === "/v1/admin/pending" && request.method === "GET") {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return json(request, { ok: true, pending: await loadPending(env.DB) });
+      }
+      if (path === "/v1/admin/earn" && request.method === "GET") {
+        if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+        return await handleAdminEarn(request, env, auth);
       }
       if (path === "/v1/earn/quiz" && request.method === "GET") {
         return await handleEarnQuiz(request, env, auth);
@@ -6123,6 +6743,8 @@ async function dispatchFetch(request, env, ctx) {
           case "/v1/loan/repay": return await handleLoanRepay(request, env, auth, body);
           case "/v1/loan/fee": return await handleLoanFee(request, env, auth, body);
           case "/v1/earn/claim": return await handleEarnClaim(request, env, auth, body);
+          case "/v1/earn/session": return await handleEarnSession(request, env, auth, body);
+          case "/v1/earn/convert": return await handleEarnConvert(request, env, auth, body);
           case "/v1/app-bonus/claim": return await handleAppBonus(request, env, auth);
           case "/v1/kyc/submit": return await handleKycSubmit(request, env, auth, body);
           case "/v1/paymethods/save": return await handlePayMethodSave(request, env, auth, body);
@@ -6193,6 +6815,8 @@ async function dispatchFetch(request, env, ctx) {
             case "/v1/admin/banners/delete": return await handleAdminBannerDelete(request, env, auth, body);
             case "/v1/admin/banners/move": return await handleAdminBannerMove(request, env, auth, body);
             case "/v1/admin/settings": return await handleAdminSettings(request, env, auth, body);
+            case "/v1/admin/earn/adjust": return await handleAdminEarnAdjust(request, env, auth, body);
+            case "/v1/admin/earn/draw": return await handleAdminEarnDraw(request, env, auth, body);
             case "/v1/admin/broadcast": return await handleAdminBroadcast(request, env, auth, body);
             case "/v1/admin/set-scope": return await handleAdminSetScope(request, env, auth, body);
             case "/v1/admin/set-role": return await handleAdminSetRole(request, env, auth, body);

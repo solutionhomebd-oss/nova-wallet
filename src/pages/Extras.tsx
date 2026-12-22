@@ -6,6 +6,7 @@ import { useApp } from '../lib/store'
 import { floorFee } from '../lib/api'
 import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
+import { fmtPts, bdtToPtsDisplay, EarnHistory } from './EarnPages'
 import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
 import { byNewest, fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt } from '../lib/utils'
@@ -153,22 +154,81 @@ const PLANS = [
   { days: 180, apy: 16, label: '180 days', note: 'Max return' },
 ]
 export function EarnPage() {
-  const { user, db, earnInfo, t } = useApp()
+  const { user, db, earnInfo, convertPoints, toast, t } = useApp()
+  const [converting, setConverting] = useState(false)
   if (!user) return null
   const einfo = earnInfo()
-  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
+  const pts = einfo.points ?? 0
+  const perUsd = einfo.pointsPerUsd ?? 1000
+  const minConvert = einfo.minConvertPts ?? 1000
+  const ptsOf = (bdt: number) => fmtPts(bdtToPtsDisplay(bdt, db.settings.bdtPerUsd, perUsd))
+  const convert = async () => {
+    if (converting) return
+    setConverting(true)
+    const r = await convertPoints().finally(() => setConverting(false))
+    if (r.err) return toast({ kind: 'error', title: r.err })
+    toast({ kind: 'success', title: '🎉 ' + fmtPts(r.points ?? 0) + ' → ' + (r.amountUsdt ?? 0).toFixed(2) + ' USDT', body: t('earn_converted') })
+  }
   const todayL = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
   const rewardOptions = [
-    { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + usd(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
-    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: usd(2) + '–' + usd(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
-    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + usd(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
+    { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
+    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: ptsOf(2) + '–' + ptsOf(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
+    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
     { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: 'Simple tasks, real rewards', badge: Math.max(EARN_TASKS.length - einfo.tasksDone.length, 0) + ' open' },
     { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
-    { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + usd(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
+    { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
   ]
   return (
     <div>
-      <PageHead title="Earn" sub="Rewards and fun ways to earn free USDT every day." />
+      <PageHead title="Earn" sub={'Earn points every day — ' + perUsd.toLocaleString('en-US') + ' ' + t('earn_how_points')} />
+      {/* Points balance + convert */}
+      <Card className="p-5 mb-4 !bg-gradient-to-br from-violet-600/10 to-cyan-500/10 !border-violet-200/60 dark:!border-violet-500/20">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">⭐ {t('earn_points_balance')}</p>
+            <p className="text-3xl font-extrabold tabular-nums mt-1">{fmtPts(pts)}</p>
+            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-0.5">≈ {(pts / perUsd).toFixed(2)} USDT · {t('earn_convert_min')} {fmtPts(minConvert)}</p>
+          </div>
+          <div className="text-right shrink-0">
+            <p className="text-lg font-extrabold">🔥 {einfo.streak}</p>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{t('earn_streak')}</p>
+            <span className={`inline-block mt-1.5 text-[11px] font-extrabold px-2 py-0.5 rounded-full ${einfo.fullRate ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>{einfo.fullRate ? t('earn_full_rate') : t('earn_reduced_rate') + ' ' + (einfo.reducedRatePct ?? 25) + '%'}</span>
+          </div>
+        </div>
+        <div className="mt-4">
+          <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={minConvert} aria-valuenow={Math.min(pts, minConvert)} aria-label={t('earn_convert')}>
+            <div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all" style={{ width: Math.min(100, pts / Math.max(1, minConvert) * 100) + '%' }} />
+          </div>
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums">{fmtPts(Math.min(pts, minConvert))} / {fmtPts(minConvert)} {t('earn_progress_to')}</p>
+        </div>
+        <Btn className="w-full py-3.5 mt-4" busy={converting} disabled={converting || !einfo.canConvert} onClick={convert}>{converting ? t('earn_converting') : t('earn_convert') + (pts >= minConvert ? ' · ' + fmtPts(pts) + ' → ' + (pts / perUsd).toFixed(2) + ' USDT' : '')}</Btn>
+        {!einfo.fullRate && (
+          <div className="mt-3 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 p-3.5 flex items-center gap-3 flex-wrap">
+            <p className="text-xs font-semibold flex-1 min-w-[200px]">{t('earn_reduced_note')}</p>
+            <Link to="/add" className="inline-flex items-center min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-semibold">{t('earn_deposit_cta')}</Link>
+          </div>
+        )}
+        {einfo.pool && (
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-3 tabular-nums">{einfo.pool.exhausted ? '⏸ ' + t('earn_pool_done') : '🎁 ' + t('earn_pool') + ': ' + fmtPts(einfo.pool.remainingPts) + ' ' + t('earn_pool_left')}</p>
+        )}
+      </Card>
+      {/* Weekly lucky draw */}
+      {einfo.draw && (
+        <Card className="p-5 mb-6">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <p className="font-extrabold">🏆 {t('earn_draw_title')}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{t('earn_draw_need')} {einfo.draw.minDays} {t('earn_draw_days')} · {einfo.draw.weekCheckins}/{einfo.draw.minDays} ✓</p>
+              {einfo.draw.lastWinner && <p className="text-xs font-bold mt-1.5">{t('earn_draw_last')}: {einfo.draw.lastWinner.name} · {fmtPts(einfo.draw.lastWinner.prizePts)}</p>}
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">{t('earn_draw_prize')}</p>
+              <p className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtPts(einfo.draw.prizePts)}</p>
+              {einfo.draw.eligible && <span className="inline-block mt-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">✓ {t('earn_draw_entered')}</span>}
+            </div>
+          </div>
+        </Card>
+      )}
       <h3 className="font-extrabold mb-3">{t('earn_grow')}</h3>
       <div className="grid grid-cols-3 gap-2.5 mb-6 lg:max-w-3xl">
         <Link to="/crypto" className="block">
@@ -190,11 +250,11 @@ export function EarnPage() {
             <span className="text-2xl">📲</span>
             <p className="font-extrabold text-sm mt-1.5">{t('act_install')}</p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">{t('earn_install_sub')}</p>
-            <span className="inline-block mt-2 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300">{user.appBonusAt ? t('install_claimed') : '$2 bonus'}</span>
+            <span className="inline-block mt-2 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300">{user.appBonusAt ? t('install_claimed') : '2,000 pts bonus'}</span>
           </Card>
         </Link>
       </div>
-      <h3 className="font-extrabold mb-3">Rewards — earn free USDT</h3>
+      <h3 className="font-extrabold mb-3">Rewards — earn points daily</h3>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 mb-6">
         {rewardOptions.map(o => (
           <Link key={o.to} to={o.to} className="block">
@@ -207,6 +267,7 @@ export function EarnPage() {
           </Link>
         ))}
       </div>
+      <EarnHistory />
     </div>
   )
 }
@@ -546,7 +607,7 @@ export function InstallPage() {
           <span className="inline-block rounded-[26px] bg-white/15 backdrop-blur p-2.5 shadow-lg ring-1 ring-white/25"><LogoMark size={64} /></span>
           <h2 className="font-extrabold text-2xl mt-4 tracking-tight">{t('install_title')}</h2>
           <p className="text-sm text-white/85 mt-1.5 leading-relaxed max-w-sm mx-auto">{t('install_body')}</p>
-          <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-amber-400 text-amber-950 shadow"><Sparkles size={13} aria-hidden /> $2 bonus</p>
+          <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-amber-400 text-amber-950 shadow"><Sparkles size={13} aria-hidden /> 2,000 pts bonus ($2)</p>
           {appInstalled ? (
             <div className="mt-6">
               <div className="rounded-2xl bg-emerald-400/20 ring-1 ring-emerald-300/40 text-emerald-100 font-extrabold py-3.5 px-4 flex items-center justify-center gap-2"><CheckCircle2 size={18} aria-hidden /> {t('install_done')}</div>

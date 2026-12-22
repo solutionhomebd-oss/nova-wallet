@@ -248,3 +248,27 @@ INSERT OR IGNORE INTO currencies VALUES
 INSERT OR IGNORE INTO crypto_assets VALUES ('BTC','Bitcoin','bitcoin',1),('ETH','Ethereum','ethereum',1),('USDT','Tether','tether',1),('BNB','BNB','binancecoin',1),('SOL','Solana','solana',1),('XRP','XRP','ripple',1);
 INSERT OR IGNORE INTO admin_roles (id, name) VALUES
  ('role-super-admin','super_admin'),('role-finance','finance'),('role-content','content'),('role-support','support');
+
+-- Earn overhaul (2026-12-22): points ledger, daily pool, ad sessions, draw.
+-- Created lazily by ensureEarnSchema() in worker.js; mirrored here.
+CREATE TABLE IF NOT EXISTS earn_points (
+  user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+  total_earned INTEGER NOT NULL DEFAULT 0, total_converted INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS earn_ledger (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, delta_pts INTEGER NOT NULL,
+  reason TEXT NOT NULL, kind TEXT NOT NULL, claim_key TEXT UNIQUE,
+  idempotency_key TEXT UNIQUE, balance_after INTEGER, ip TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS idx_earn_ledger_user ON earn_ledger(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_earn_ledger_ip ON earn_ledger(ip, created_at DESC);
+CREATE TABLE IF NOT EXISTS earn_pool (
+  day TEXT PRIMARY KEY, budget_pts INTEGER NOT NULL, spent_pts INTEGER NOT NULL DEFAULT 0,
+  fee_income_bdt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS earn_sessions (
+  token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE IF NOT EXISTS earn_draws (
+  week_key TEXT PRIMARY KEY, winner_id TEXT, prize_pts INTEGER NOT NULL DEFAULT 0,
+  eligible_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'drawn',
+  drawn_at TEXT NOT NULL DEFAULT (datetime('now')));

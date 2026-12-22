@@ -308,21 +308,25 @@ export const PinBoxes = ({ value, onChange, label, onEnter, shake = false, lengt
 export const OtpBoxes = (props: Omit<Parameters<typeof PinBoxes>[0], 'length' | 'showDigits'> & { length?: number }) => (
   <PinBoxes length={6} showDigits {...props} />
 )
-/** On-screen numeric keypad for the lock screen — big, thumb-friendly keys. */
+/** On-screen numeric keypad for the lock screen — big, thumb-friendly keys.
+ * Fluid: key height/digit size scale with viewport height (dvh clamps), so
+ * tall phones get bigger keys instead of a dead gap and small phones still
+ * fit one screen. 568px→41px keys, 844px→61px, 915px→66px, capped 80px. */
 export const PinPad = ({ onDigit, onBackspace, leftCell }: { onDigit: (d: string) => void; onBackspace: () => void; leftCell?: React.ReactNode }) => {
   const letters: Record<string, string> = { '2': 'ABC', '3': 'DEF', '4': 'GHI', '5': 'JKL', '6': 'MNO', '7': 'PQRS', '8': 'TUV', '9': 'WXYZ' }
-  const keyCls = "min-h-12 h-12 rounded-2xl bg-gradient-to-b from-white to-slate-100 dark:from-slate-800 dark:to-slate-900 border border-slate-200/90 dark:border-slate-700/70 shadow-[0_2px_10px_rgba(15,23,42,0.08)] active:scale-95 active:border-violet-400 active:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] transition flex flex-col items-center justify-center leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950"
+  const keyCls = "h-[clamp(2.5rem,7.2dvh,5rem)] rounded-2xl bg-gradient-to-b from-white to-slate-100 dark:from-slate-800 dark:to-slate-900 border border-slate-200/90 dark:border-slate-700/70 shadow-[0_2px_10px_rgba(15,23,42,0.08)] active:scale-95 active:border-violet-400 active:shadow-[0_0_0_4px_rgba(139,92,246,0.15)] transition flex flex-col items-center justify-center leading-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950"
+  const digitCls = "text-[clamp(1.125rem,2.8dvh,1.75rem)] font-extrabold text-slate-800 dark:text-slate-100"
   return (
-    <div className="grid grid-cols-3 gap-1.5 max-w-[264px] mx-auto">
+    <div className="grid grid-cols-3 gap-[clamp(0.375rem,1.2dvh,0.75rem)] w-full max-w-[min(21rem,100%)] mx-auto">
       {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(d => (
         <button key={d} type="button" onClick={() => onDigit(d)} className={keyCls}>
-          <span className="text-lg font-extrabold text-slate-800 dark:text-slate-100">{d}</span>
-          {letters[d] && <span className="text-[11px] font-bold tracking-[.14em] text-slate-500 dark:text-slate-400 mt-0.5">{letters[d]}</span>}
+          <span className={digitCls}>{d}</span>
+          {letters[d] && <span className="text-[clamp(0.625rem,1.4dvh,0.75rem)] font-bold tracking-[.14em] text-slate-500 dark:text-slate-400 mt-0.5">{letters[d]}</span>}
         </button>
       ))}
-      <span className="h-12 flex items-center justify-center">{leftCell}</span>
-      <button type="button" onClick={() => onDigit('0')} className={keyCls}><span className="text-lg font-extrabold text-slate-800 dark:text-slate-100">0</span></button>
-      <button type="button" aria-label="Delete last digit" onClick={onBackspace} className="min-h-12 h-12 min-w-11 rounded-2xl text-slate-500 dark:text-slate-400 text-lg font-bold active:scale-95 transition flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500">⌫</button>
+      <span className="h-[clamp(2.5rem,7.2dvh,5rem)] flex items-center justify-center">{leftCell}</span>
+      <button type="button" onClick={() => onDigit('0')} className={keyCls}><span className={digitCls}>0</span></button>
+      <button type="button" aria-label="Delete last digit" onClick={onBackspace} className="h-[clamp(2.5rem,7.2dvh,5rem)] min-w-11 rounded-2xl text-slate-500 dark:text-slate-400 text-[clamp(1.125rem,2.8dvh,1.75rem)] font-bold active:scale-95 transition flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500">⌫</button>
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 're
 import { AppProvider, useApp } from './lib/store'
 import InstallBanner from './components/InstallBanner'
 import Layout, { canPrefetch, onIdle, prefetchChunk, routeLoaders } from './components/Layout'
-import { AppSkeleton, PageLoader } from './components/LogoLoader'
+import { AppSkeleton, LockLoader, PageLoader } from './components/LogoLoader'
 import { Toasts } from './components/ui'
 import { prefetchFirebase } from './lib/firebase'
 import Auth from './pages/Auth'
@@ -89,7 +89,7 @@ function LockGate() {
       }
     }
   }, [locked, user, navigate, pathname])
-  return locked && user ? <Suspense fallback={<AppSkeleton />}><LockScreen /></Suspense> : null
+  return locked && user ? <Suspense fallback={<LockLoader />}><LockScreen /></Suspense> : null
 }
 
 /** OS-level notifications: ask permission once the user is signed in, and mirror

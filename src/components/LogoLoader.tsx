@@ -44,6 +44,22 @@ export function PageLoader({ label, compact = false }: { label?: string; compact
   )
 }
 
+/** Full-screen logo loader for the lock screen (owner order: no skeleton
+ * on this page) — wave logo inside a spinning violet ring, brand name
+ * below, on the lock screen's own backdrop so the handoff doesn't jump. */
+export function LockLoader() {
+  return (
+    <div className="fixed inset-0 z-[100] h-dvh flex flex-col items-center justify-center gap-5 bg-slate-100 dark:bg-slate-950" role="status" aria-busy="true" aria-label="Loading">
+      <div className="relative flex items-center justify-center">
+        <span aria-hidden="true" className="absolute w-32 h-32 rounded-full border-[3px] border-violet-500/20 border-t-violet-500 border-r-cyan-400 animate-spin" />
+        <span aria-hidden="true" className="absolute w-32 h-32 rounded-full bg-violet-500/15 blur-2xl animate-pulse" />
+        <span className="relative animate-pulse"><LogoLoader size={72} /></span>
+      </div>
+      <p className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">Nova<span className="text-violet-500">Wallet</span></p>
+    </div>
+  )
+}
+
 /** Shimmer skeleton for lazy app routes: header bar + balance card +
  * action row + content cards + bottom nav, matching Layout's shape so the
  * page doesn't jump when the chunk lands. Inside Layout (header/nav

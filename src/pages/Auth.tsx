@@ -254,8 +254,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     { icon: Gift, t: t('act_referral'), d: t('feat_ref_d') },
   ]
   const payWays = [
-    { icon: Landmark, label: 'Bank transfer' }, { icon: Bitcoin, label: 'Crypto deposit' },
-    { icon: Repeat, label: '16 crypto networks' }, { icon: Globe, label: 'Same in every country' },
+    { icon: Repeat, label: 'Binance deposit' }, { icon: Bitcoin, label: 'USDT crypto networks' },
+    { icon: Landmark, label: 'Bank transfer' }, { icon: Globe, label: 'bKash / Nagad & MFS where available' },
   ]
   const stats: [string, string][] = [[t('stat_users_v'), t('stat_users')], [t('stat_fees_v'), t('stat_fees')], [t('stat_apy_v'), t('stat_apy')], [t('stat_speed_v'), t('stat_speed')]]
   const pillars = [
@@ -303,7 +303,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
           {features.map(f => (
             <div key={f.t} className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-5 hover:shadow-xl hover:-translate-y-0.5 transition-all">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-600 to-cyan-500 text-white flex items-center justify-center mb-3 shadow-lg shadow-violet-600/20"><f.icon size={20} /></div>
-              <p className="font-bold text-slate-900 dark:text-white">{f.t}</p><p className="text-xs text-slate-500 mt-1 leading-relaxed">{f.d}</p>
+              <h3 className="font-bold text-slate-900 dark:text-white">{f.t}</h3><p className="text-xs text-slate-500 mt-1 leading-relaxed">{f.d}</p>
             </div>
           ))}
         </div>
@@ -324,7 +324,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
             {pillars.map(p => (
               <div key={p.t} className="rounded-3xl bg-gradient-to-b from-white to-slate-50 dark:from-slate-900 dark:to-slate-900/60 border border-slate-200/70 dark:border-slate-800 p-6">
                 <div className="w-12 h-12 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center justify-center mb-4"><p.icon size={22} /></div>
-                <p className="font-extrabold text-slate-900 dark:text-white">{p.t}</p>
+                <h3 className="font-extrabold text-slate-900 dark:text-white">{p.t}</h3>
                 <p className="text-sm text-slate-500 mt-1.5 leading-relaxed">{p.d}</p>
               </div>
             ))}
@@ -337,10 +337,54 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
             {steps.map(([st, sd], i) => (
               <div key={st} className="relative rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-6">
                 <span className="absolute -top-3 left-5 w-8 h-8 rounded-full bg-gradient-to-br from-violet-600 to-cyan-500 text-white text-sm font-extrabold flex items-center justify-center shadow-lg shadow-violet-600/25">{i + 1}</span>
-                <p className="font-extrabold text-slate-900 dark:text-white mt-1">{st}</p>
+                <h3 className="font-extrabold text-slate-900 dark:text-white mt-1">{st}</h3>
                 <p className="text-sm text-slate-500 mt-1.5 leading-relaxed">{sd}</p>
               </div>
             ))}
+          </div>
+        </div>
+
+
+        {/* SEO content: what NovaWallet is + FAQs. The FAQ text matches the
+            FAQPage structured data and <noscript> content in index.html —
+            keep all three in sync when editing. */}
+        <div className="mt-14 text-left">
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white text-center">What is NovaWallet?</h2>
+          <div className="mt-4 max-w-3xl mx-auto space-y-3 text-sm sm:text-base text-slate-500 dark:text-slate-400 leading-relaxed">
+            <p><strong className="text-slate-700 dark:text-slate-200">NovaWallet</strong> is a crypto wallet and digital finance app at <strong className="text-slate-700 dark:text-slate-200">novawallet.pp.ua</strong>, built with Bangladesh users in mind. Hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account — with balances shown in USDT and a Bangladeshi taka (৳) equivalent.</p>
+            <p>Add money through Binance, crypto networks, bank transfer, or mobile financial services such as bKash or Nagad where available, then send money to other NovaWallet users, cash out through supported channels, or grow your balance with staking plans earning up to 16% APY depending on the term.</p>
+            <p lang="bn">বাংলাদেশের ব্যবহারকারীদের জন্য তৈরি NovaWallet-এ USDT জমা, পাঠানো, ক্রিপ্টো কেনাবেচা ও রিওয়ার্ড এক অ্যাকাউন্টেই পাওয়া যায়।</p>
+          </div>
+          <h2 className="mt-12 text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white text-center">NovaWallet frequently asked questions</h2>
+          <div className="mt-6 max-w-3xl mx-auto space-y-3">
+              <details key={"What is NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">What is NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">NovaWallet is a crypto wallet and digital finance app at novawallet.pp.ua, built with Bangladesh users in mind. It lets you hold and send USDT, trade 32+ cryptocurrencies, stake for rewards, apply for loans and earn daily rewards from one account.</p>
+              </details>
+              <details key={"How can I deposit money into NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">How can I deposit money into NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Open Add Money and choose an available channel: Binance, a crypto network, bank transfer, or mobile financial services such as bKash or Nagad where available. Deposits are made in USDT (minimum $10, maximum 10,000 USDT per deposit) and are credited after verification or approval.</p>
+              </details>
+              <details key={"Do I need KYC to use NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Do I need KYC to use NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">You can create a NovaWallet account and get started without completing KYC. Some features and bonuses require identity verification, and the referral sign-up bonus is paid after the invited user completes KYC.</p>
+              </details>
+              <details key={"How does NovaWallet staking work?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">How does NovaWallet staking work?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">You can stake your balance in flexible or fixed-term plans. Longer plans can earn up to 16% APY, depending on the plan you choose. Rates and plan terms can change, so check the current plan details in the app before staking.</p>
+              </details>
+              <details key={"Can I get a loan from NovaWallet?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Can I get a loan from NovaWallet?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Eligible Level 2 and higher accounts can apply for a NovaWallet loan in the app. Your limit depends on your account level and eligibility, applications are reviewed, and the repayment terms are shown before you accept.</p>
+              </details>
+              <details key={"How does the NovaWallet referral bonus work?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">How does the NovaWallet referral bonus work?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Share your NovaWallet referral link with a friend. When your friend registers and completes KYC, they receive a $5 bonus and you receive a $10 bonus, subject to the referral terms shown in the app.</p>
+              </details>
+              <details key={"Is NovaWallet made for Bangladesh?"} className="group rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-5 py-4">
+                <summary className="cursor-pointer list-none font-bold text-slate-900 dark:text-white flex items-center justify-between gap-3">Is NovaWallet made for Bangladesh?<span className="text-violet-600 transition-transform group-open:rotate-45" aria-hidden="true">+</span></summary>
+                <p className="mt-2.5 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">Yes. NovaWallet is designed for users in Bangladesh as well as internationally: balances are shown in USDT with a Bangladeshi taka equivalent, and local deposit options such as bank transfer and mobile financial services are offered where available.</p>
+              </details>
           </div>
         </div>
 
@@ -352,7 +396,12 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
 
         <p className="mt-10 text-xs text-slate-400 flex items-center justify-center gap-1.5"><Repeat size={12} /> {t('market_note')}</p>
         <p className="mt-3 text-xs text-slate-400">{t('footer_note')} · support@novawallet.pp.ua</p>
-        <p className="mt-2 text-xs font-semibold"><Link to="/terms" className="text-violet-600 dark:text-violet-400 hover:underline">{t('join_terms_word')}</Link><span className="text-slate-300 dark:text-slate-600 mx-2">·</span><Link to="/privacy" className="text-violet-600 dark:text-violet-400 hover:underline">{t('join_privacy_word')}</Link></p>
+        <nav aria-label="NovaWallet" className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-semibold">
+          <Link to="/register" className="text-violet-600 dark:text-violet-400 hover:underline">Create a free NovaWallet account</Link>
+          <Link to="/login" className="text-violet-600 dark:text-violet-400 hover:underline">Log in to NovaWallet</Link>
+          <Link to="/terms" className="text-violet-600 dark:text-violet-400 hover:underline">NovaWallet Terms of Service</Link>
+          <Link to="/privacy" className="text-violet-600 dark:text-violet-400 hover:underline">NovaWallet Privacy Policy</Link>
+        </nav>
       </section>
     </div>
   )

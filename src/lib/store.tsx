@@ -238,8 +238,9 @@ interface Ctx {
       by email. Returns the server's { sent, emailed } counts (either may be
       absent on an older server) or an error string. */
   broadcast: (title: string, body: string, email?: boolean) => Promise<{ sent?: number; emailed?: number; emailQueued?: number; emailNotQueued?: number; skippedSuspended?: number } | string>
-  /** Force a full server pull now (state + directory + admin overview),
-      bypassing the poll cadence — e.g. when the Admin panel opens. */
+  /** Force a full server pull now (state + directory + admin overview +
+      pending queue, all in parallel), bypassing the poll cadence — e.g.
+      when the Admin panel opens. */
   refreshServer: () => void
   /** RBAC: change an admin's scope, or promote/demote a user (owner only, server-enforced). */
   setAdminScope: (userId: string, scope: string) => void
@@ -266,7 +267,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // carries a sequence number and a response that is no longer the newest
   // pull is discarded instead of applied, and the heavy slices
   // (directory + admin overview/scoped-data) refresh at most every 60s —
-  // the 10s poll only re-pulls /v1/state so balances stay fresh.
+  // the 10s poll re-pulls /v1/state (plus the light admin pending queue
+  // for finance/full admins) so balances and pending requests stay fresh.
+  // Slices within one pull fire concurrently and apply as they land.
   const pullSeqRef = useRef(0)
   const pullInFlightRef = useRef(false)
   const lastHeavyPullRef = useRef(0)
@@ -375,7 +378,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const dbRef = useRef(db); dbRef.current = db
 
-  useEffect(() => { if (suppressPersistRef.current) { suppressPersistRef.current = false; return } persistDB(db) }, [db])
+  // Persist is debounced (~800ms trailing): a hydrate applies state,
+  // directory, pending and overview as separate mutates, and stringifying
+  // the whole DB for each one blocked the main thread on every pull.
+  // Only the latest queued DB is written; pagehide / tab-hidden flushes
+  // synchronously so nothing is lost when the app closes inside the window.
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const persistPendingRef = useRef<DB | null>(null)
+  const flushPersist = () => {
+    if (persistTimerRef.current) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null }
+    const pending = persistPendingRef.current
+    persistPendingRef.current = null
+    if (!pending) return
+    // A suppressed persist (sign-out wipe) must never be resurrected by a
+    // flush racing the effect that consumes the flag.
+    if (suppressPersistRef.current) return
+    persistDB(pending)
+  }
+  const flushPersistRef = useRef(flushPersist); flushPersistRef.current = flushPersist
+  useEffect(() => {
+    if (suppressPersistRef.current) {
+      suppressPersistRef.current = false
+      // Drop anything queued before the wipe so a later flush can't
+      // write the signed-out DB back over the cleared storage.
+      if (persistTimerRef.current) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null }
+      persistPendingRef.current = null
+      return
+    }
+    persistPendingRef.current = db
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current)
+    persistTimerRef.current = setTimeout(() => { persistTimerRef.current = null; flushPersistRef.current() }, 800)
+  }, [db])
+  useEffect(() => {
+    const flush = () => flushPersistRef.current()
+    const onVis = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVis)
+    return () => { window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', onVis); flush() }
+  }, [])
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
     try { localStorage.setItem('nova.theme', themePref) } catch { /* ignore */ }
@@ -598,11 +638,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const w = d.wallets.find(x => x.userId === localId)
     if (w) Object.assign(w, sw); else d.wallets.push(sw)
     const mine = (rows: any[]) => rows.map((r: any) => ({ ...r, userId: resolve(r.userId) }))
-    d.txs = [...mine(state.transactions), ...d.txs.filter(t => t.userId !== localId)]
-    d.deposits = [...mine(state.deposits), ...d.deposits.filter(x => x.userId !== localId)]
-    d.withdrawals = [...mine(state.withdrawals), ...d.withdrawals.filter(x => x.userId !== localId)]
-    d.loans = [...mine(state.loans), ...d.loans.filter(x => x.userId !== localId)]
-    d.stakes = [...mine(state.stakes), ...d.stakes.filter(x => x.userId !== localId)]
+    // Own slices replace by id as well as by owner: a pending-queue merge
+    // may have landed first with this user's row still keyed by server
+    // uid, and keeping both copies would duplicate it in every list.
+    const mergeOwn = (serverRows: any[], localRows: any[]) => {
+      const m = mine(serverRows)
+      const ids = new Set(m.map((r: any) => r.id))
+      return [...m, ...localRows.filter((x: any) => x.userId !== localId && !ids.has(x.id))]
+    }
+    d.txs = mergeOwn(state.transactions, d.txs)
+    d.deposits = mergeOwn(state.deposits, d.deposits)
+    d.withdrawals = mergeOwn(state.withdrawals, d.withdrawals)
+    d.loans = mergeOwn(state.loans, d.loans)
+    d.stakes = mergeOwn(state.stakes, d.stakes)
     const lu = d.users.find(x => x.id === localId)
     if (lu && state.profile) {
       lu.role = state.profile.role; lu.level = state.profile.level; lu.status = state.profile.status
@@ -763,6 +811,87 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     canonicalizeSelf(d, userIdRef.current)
   }
+  // Pending-queue merge (GET /v1/admin/pending, finance/full admins): the
+  // light, frequently-polled counterpart to the slow 60s overview, so a
+  // new deposit/withdrawal/loan/level/KYC request reaches the Admin panel
+  // within one 10s poll instead of waiting for the next overview. The
+  // server pending set is the truth for PENDING rows: a local pending row
+  // the server no longer lists was decided (or removed) elsewhere and is
+  // dropped, server rows upsert by id, and decided history is kept as-is.
+  // A row this admin just decided locally wins for 60s (recentDecisions),
+  // exactly as in applyOverviewInto, so a pending snapshot generated
+  // before the decision landed can't flip it back to 'pending'.
+  const mergePendingInto = (d: DB, pending: any) => {
+    if (!pending || typeof pending !== 'object') return
+    const resolve = uidResolver(d)
+    // Same fbUid fix as applyOverviewInto: a row still keyed by a real
+    // user's server uid is re-keyed to that user's local id.
+    const fixUserId = (r: any) => {
+      const resolved = resolve(r.userId)
+      const real = d.users.find(x => !x.stub && x.fbUid && x.fbUid === resolved)
+      return real ? real.id : resolved
+    }
+    const decidedStatus = (id: string): string | null => {
+      const rec = recentDecisionsRef.current.get(id)
+      if (!rec) return null
+      if (Date.now() - rec.at > 60000) { recentDecisionsRef.current.delete(id); return null }
+      return rec.status
+    }
+    const mergeRows = (local: any[], serverRows: any) => {
+      if (!Array.isArray(serverRows)) return local
+      // Keep decided history (and any locally-decided row); drop local
+      // pending rows absent from the server set.
+      const serverIds = new Set(serverRows.map((r: any) => r.id))
+      const kept = local.filter(r => r.status !== 'pending' || serverIds.has(r.id) || decidedStatus(r.id) !== null)
+      const keptById = new Map(kept.map(r => [r.id, r]))
+      const upserted = serverRows.map((r: any) => {
+        const existing = keptById.get(r.id)
+        const decided = decidedStatus(r.id)
+        if (decided) {
+          // Local decision wins over the server's still-pending snapshot.
+          return existing && existing.status !== 'pending' ? existing : { ...r, userId: fixUserId(r), status: decided }
+        }
+        const merged: any = { ...r, userId: fixUserId(r) }
+        // Pending rows may omit heavy fields the overview already gave
+        // us (loan/KYC photos, deposit receipt) — keep the local copy.
+        if (existing) {
+          if (!merged.photo && existing.photo) merged.photo = existing.photo
+          if (!merged.idPhoto && existing.idPhoto) merged.idPhoto = existing.idPhoto
+          if (!merged.receipt && existing.receipt) merged.receipt = existing.receipt
+        }
+        return merged
+      })
+      const upsertIds = new Set(upserted.map((r: any) => r.id))
+      const rest = kept.filter(r => !upsertIds.has(r.id)).map(r => {
+        const decided = r.status === 'pending' ? decidedStatus(r.id) : null
+        return decided ? { ...r, status: decided } : r
+      })
+      return [...upserted, ...rest].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+    }
+    d.deposits = mergeRows(d.deposits, pending.deposits)
+    d.withdrawals = mergeRows(d.withdrawals, pending.withdrawals)
+    d.loans = mergeRows(d.loans, pending.loans)
+    d.levelRequests = mergeRows(d.levelRequests, pending.levelRequests)
+    // KYC pending entries update the matching user record only — never
+    // create one (the directory/overview own user creation; a user not
+    // known locally yet arrives with the next directory pull).
+    if (Array.isArray(pending.kyc)) {
+      for (const k of pending.kyc) {
+        if (!k?.userId) continue
+        const target = d.users.find(x => x.fbUid && x.fbUid === k.userId) ?? d.users.find(x => x.id === k.userId)
+        if (!target) continue
+        // A KYC decision made locally in the last 60s wins over a
+        // pending snapshot generated before it landed.
+        if (decidedStatus('kyc:' + target.id) !== null || decidedStatus('kyc:' + k.userId) !== null) continue
+        target.kyc = (k.status ?? 'pending') as User['kyc']
+        if (k.docType) target.kycDocType = k.docType
+        if (k.submittedAt) target.kycSubmittedAt = k.submittedAt
+        if (k.docNumber) target.kycDocNumber = k.docNumber
+        if (k.autoChecks) target.kycAutoChecks = k.autoChecks
+      }
+    }
+    canonicalizeSelf(d, userIdRef.current)
+  }
   // Support/content admins don't get the full overview; the server serves
   // them route-filtered slices via GET /v1/admin/scoped-data instead.
   const applyScopedInto = (d: DB, sd: any) => {
@@ -821,7 +950,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const hydrateServer = async (u: User, opts?: { heavy?: boolean; force?: boolean }) => {
     // In-flight guard: overlapping pulls are dropped, never queued. A
     // forced pull (login, Admin open) supersedes one already running —
-    // the sequence check below then discards the older response.
+    // the sequence check below then discards the older responses.
     if (pullInFlightRef.current && !opts?.force) return
     const seq = ++pullSeqRef.current
     pullInFlightRef.current = true
@@ -829,7 +958,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const heavy = opts?.heavy ?? true
     if (heavy) lastHeavyPullRef.current = Date.now()
     const gen = sessionGenRef.current
+    // Every slice re-checks this immediately before its mutate: a pull
+    // superseded by a forced one, or belonging to a signed-out/switched
+    // session, applies nothing.
+    const canApply = () => isLatest() && stillCurrent(gen, u.id)
+    // Role/scope come from the LOCAL user record so the heavy slices and
+    // the pending queue fire concurrently with /v1/state instead of
+    // queueing behind it (state -> directory -> overview sequentially was
+    // the slow account load). If the local record doesn't know the admin
+    // role/scope yet, the state profile below triggers the missing fetch.
+    const localScope = u.adminScope ?? 'full'
+    const localScopedAdmin = u.role === 'admin' && (localScope === 'support' || localScope === 'content')
+    const localFinanceAdmin = u.role === 'admin' && !localScopedAdmin
+    // Each slice applies as it lands and fails in isolation: one slow or
+    // failing endpoint never blocks or discards the others.
+    const pullPending = async () => {
+      const r = await apiGet('/v1/admin/pending').catch(() => null)
+      if (r?.pending && canApply()) mutate(d => mergePendingInto(d, r.pending))
+    }
+    const pullDirectory = async () => {
+      const dir = await apiGet('/v1/directory').catch(() => null)
+      if (dir?.users && canApply()) mutate(d => mergeDirectoryInto(d, dir.users))
+    }
+    const pullOverview = async () => {
+      const ov = await apiGet('/v1/admin/overview').catch(() => null)
+      if (ov?.overview && canApply()) mutate(d => applyOverviewInto(d, ov.overview))
+    }
+    const pullScoped = async () => {
+      // Scoped admins: tickets/wishlist/audit via scoped-data (the full
+      // overview is finance/full only). Failure = empty states, no crash.
+      const sd = await apiGet('/v1/admin/scoped-data').catch(() => null)
+      if (sd && canApply()) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
+    }
     try {
+      const jobs: Promise<void>[] = []
+      // Heavy slices (60s cadence / forced pull): directory + admin
+      // overview/scoped-data, fired now, in parallel with state.
+      // Light poll: state only for regular users — directory/overview
+      // stay on the 60s cadence, and send-money recipient lookup has its
+      // own endpoint, so non-admins lose nothing between refreshes.
+      if (heavy) {
+        jobs.push(pullDirectory())
+        if (localScopedAdmin) jobs.push(pullScoped())
+        else if (localFinanceAdmin) jobs.push(pullOverview())
+      }
+      // The pending queue is light, so finance/full admins fetch it on
+      // EVERY pull — the 10s light poll and the Admin-open refresh
+      // included — in parallel with state, never waiting on the slow
+      // overview. A new pending request surfaces within one poll.
+      if (localFinanceAdmin) jobs.push(pullPending())
       let st: any = null
       try {
         st = await apiGet('/v1/state')
@@ -837,7 +1014,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Saved session but the server profile was never bootstrapped: do not
         // sit in a broken app — drop back to the completion flow. ONLY when
         // this exact session is still the live one: a stale hydrate must
-        // never kick a different/newer session out.
+        // never kick a different/newer session out. (From the state
+        // response only; the generation bump also makes every slice
+        // already in flight above discard itself via canApply.)
         if (errCode(e) === 'profile_not_bootstrapped' && firebaseAuth.currentUser
           && isLatest() && gen === sessionGenRef.current && userIdRef.current === u.id) {
           bumpSessionGen()
@@ -845,38 +1024,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           try { localStorage.removeItem(SESSION) } catch { /* ignore */ }
           setUserId(null); setLocked(false)
         }
+        await Promise.allSettled(jobs)
         return
       }
       try {
-        if (!isLatest() || !stillCurrent(gen, u.id)) return
-        if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
-        if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
-        // Light poll: state (balances/history) only. Directory + admin
-        // overview/scoped-data are the heavy payloads and refresh on the
-        // 60s cadence (or a forced pull) — send-money recipient lookup has
-        // its own endpoint, so non-admins lose nothing between refreshes.
-        if (!heavy) return
-        const dir = await apiGet('/v1/directory').catch(() => null)
-        if (!isLatest() || !stillCurrent(gen, u.id)) return
-        if (dir?.users) mutate(d => mergeDirectoryInto(d, dir.users))
-        const role = st?.state?.profile?.role ?? u.role
-        const scope = st?.state?.profile?.adminScope ?? u.adminScope ?? 'full'
-        if (role === 'admin' && (scope === 'support' || scope === 'content')) {
-          // Scoped admins: tickets/wishlist/audit via scoped-data (the full
-          // overview is finance/full only). Failure = empty states, no crash.
-          const sd = await apiGet('/v1/admin/scoped-data').catch(() => null)
-          if (sd && isLatest() && stillCurrent(gen, u.id)) mutate(d => applyScopedInto(d, sd.scoped ?? sd.scopedData ?? sd))
-        } else if (role === 'admin') {
-          const ov = await apiGet('/v1/admin/overview')
-          if (ov?.overview && isLatest() && stillCurrent(gen, u.id)) mutate(d => applyOverviewInto(d, ov.overview))
+        if (canApply()) {
+          if (st?.state) mutate(d => applyStateInto(d, u.id, st.state))
+          if (st?.state?.emailPrefs) applyEmailPrefs(st.state.emailPrefs)
+          // Fallback: the local record didn't know the admin role/scope
+          // (fresh login, just promoted, scope changed server-side) —
+          // the state profile is the truth, so fetch whichever admin
+          // slice the upfront parallel batch missed.
+          const role = st?.state?.profile?.role ?? u.role
+          const scope = st?.state?.profile?.adminScope ?? u.adminScope ?? 'full'
+          const stateScopedAdmin = role === 'admin' && (scope === 'support' || scope === 'content')
+          const stateFinanceAdmin = role === 'admin' && !stateScopedAdmin
+          if (stateFinanceAdmin && !localFinanceAdmin) {
+            jobs.push(pullPending())
+            if (heavy) jobs.push(pullOverview())
+          } else if (stateScopedAdmin && !localScopedAdmin && heavy) {
+            jobs.push(pullScoped())
+          }
         }
       } catch { /* offline: keep local state */ }
+      await Promise.allSettled(jobs)
     } finally {
       if (isLatest()) pullInFlightRef.current = false
     }
   }
   // Forced full pull for moments that must not wait for the poll cadence
-  // (Admin panel opening, after a database restore).
+  // (Admin panel opening, after a database restore). Heavy + forced, so
+  // state, directory, overview AND the pending queue all fire in
+  // parallel — pending lands immediately, not after the slow overview.
   const refreshServer: Ctx['refreshServer'] = () => {
     const u = dbRef.current.users.find(x => x.id === userIdRef.current)
     if (u && !u.stub) void hydrateServer(u, { heavy: true, force: true })
@@ -889,8 +1068,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // while open and VISIBLE — so money other people send appears within
   // seconds, on its own, without logging out and back in. Hidden tabs are
   // skipped entirely (the visibilitychange handler pulls on return). The
-  // 10s poll re-pulls /v1/state only; directory + admin overview refresh
-  // at most every 60s. Firebase restores its own session asynchronously
+  // 10s poll re-pulls /v1/state (plus /v1/admin/pending for finance/full
+  // admins); directory + admin overview refresh at most every 60s.
+  // Firebase restores its own session asynchronously
   // after a cold start, so also pull when it reports one.
   const hydrateRef = useRef(hydrateServer); hydrateRef.current = hydrateServer
   useEffect(() => {
@@ -959,9 +1139,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const limitError = (u: User, amount: number): string | null => {
     const def = levelDefOf(u); if (!def) return null
     const day = outgoingSum(u.id, 'day')
-    if (day + amount > def.dailyLimit) return 'Daily limit exceeded — Level ' + u.level + ' allows ' + def.dailyLimit.toLocaleString() + ' BDT/day and you have already used ' + day.toLocaleString() + ' BDT today.'
+    if (day + amount > def.dailyLimit) return 'Daily limit exceeded — Level ' + u.level + ' allows ' + fmtMoney(def.dailyLimit) + '/day and you have already used ' + fmtMoney(day) + ' today.'
     const mon = outgoingSum(u.id, 'month')
-    if (mon + amount > def.monthlyLimit) return 'Monthly limit exceeded — Level ' + u.level + ' allows ' + def.monthlyLimit.toLocaleString() + ' BDT/month and you have already used ' + mon.toLocaleString() + ' BDT this month.'
+    if (mon + amount > def.monthlyLimit) return 'Monthly limit exceeded — Level ' + u.level + ' allows ' + fmtMoney(def.monthlyLimit) + '/month and you have already used ' + fmtMoney(mon) + ' this month.'
     return null
   }
   // Sign-in is owned by Firebase Auth (Phase 1 of the backend integration).
@@ -1353,6 +1533,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     } catch { /* ignore */ }
     suppressPersistRef.current = true
+    // Cancel any debounced persist still queued from before the wipe —
+    // flushing it would write the signed-out DB back into cleared storage.
+    if (persistTimerRef.current) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null }
+    persistPendingRef.current = null
     const fresh = seedDB(); dbRef.current = fresh; setDb(fresh)
     setUserId(null); setAdminErrors([])
     void fbSignOut(firebaseAuth).catch(() => {})
@@ -1707,7 +1891,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const r = await apiPost('/v1/direct-withdraw', withIdem('direct-withdraw', dwPayload))
       idemDone('direct-withdraw', dwPayload)
       applyMoneyResult(r)
-      notifySelf('Withdrawal completed', 'Your direct withdrawal of ' + p.amount + ' BDT to ' + p.method + ' is complete.', 'transaction')
+      notifySelf('Withdrawal completed', 'Your direct withdrawal of ' + fmtMoney(p.amount) + ' to ' + p.method + ' is complete.', 'transaction')
       return null
     } catch (e: any) { return e.message }
   }
@@ -2409,13 +2593,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       mutate(d => {
         const u = d.users.find(x => x.id === userId2); if (!u) return
         if (bdt === null) delete u.loanLimitOverride; else u.loanLimitOverride = bdt
-        audit(d, 'admin', 'loanlimit.set', bdt === null ? userId2 + ' → level default' : userId2 + ' → ' + bdt + ' BDT')
+        audit(d, 'admin', 'loanlimit.set', bdt === null ? userId2 + ' → level default' : userId2 + ' → ' + fmtMoney(bdt))
         notify(d, userId2, 'Loan limit updated', bdt === null ? 'Your loan limit now follows your account level.' : 'An admin set a personal loan limit on your account. Check the Loan section for your new limit.', 'info')
       })
       return null
     } catch (e: any) { return e?.message || 'Could not update the loan limit.' }
   }
-  const resetDemo = () => { const fresh = seedDB(); persistDB(fresh); setDb(fresh) }
+  const resetDemo = () => {
+    // Drop any debounced persist of the pre-reset DB so it can't flush
+    // over the fresh seed written below.
+    if (persistTimerRef.current) { clearTimeout(persistTimerRef.current); persistTimerRef.current = null }
+    persistPendingRef.current = null
+    const fresh = seedDB(); persistDB(fresh); setDb(fresh)
+  }
 
   const value: Ctx = {
     db, user, theme, themePref, setThemePref, toggleTheme, toasts, toast, dismissToast, login, pendingBootstrap: pendingBootstrap ? { email: pendingBootstrap.email, username: pendingBootstrap.username, name: pendingBootstrap.name, phone: pendingBootstrap.phone, needsPin: pendingBootstrap.needsPin, reason: pendingBootstrap.reason } : null, completeBootstrap, cancelBootstrap, register, walletOf,

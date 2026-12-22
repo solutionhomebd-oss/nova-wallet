@@ -479,14 +479,14 @@ async function outflowLimitError(db, uid, level, amount) {
     const b = dhakaDayBounds();
     const r = await db.prepare("SELECT COALESCE(SUM(ABS(amount) + COALESCE(fee, 0)), 0) AS t FROM transactions WHERE user_id = ? AND " + cats + " AND created_at >= ? AND created_at < ?").bind(uid, b.start, b.end).first();
     if (Number(r?.t || 0) + amount > daily) return dailyOverride > 0
-      ? "Daily limit reached: your account can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ")."
-      : "Daily limit reached: Level " + level + " can send/cash out up to \u09F3" + daily.toLocaleString("en-US") + " per day (already used \u09F3" + Math.round(Number(r?.t || 0)).toLocaleString("en-US") + ").";
+      ? "Daily limit reached: your account can send/cash out up to " + fmtUsdtW(daily) + " per day (already used " + fmtUsdtW(Math.round(Number(r?.t || 0))) + ")."
+      : "Daily limit reached: Level " + level + " can send/cash out up to " + fmtUsdtW(daily) + " per day (already used " + fmtUsdtW(Math.round(Number(r?.t || 0))) + ").";
   }
   if (monthly) {
     const b = dhakaDayBounds();
     const mStart = new Date(b.day.slice(0, 8) + "01T00:00:00+06:00").toISOString();
     const r = await db.prepare("SELECT COALESCE(SUM(ABS(amount) + COALESCE(fee, 0)), 0) AS t FROM transactions WHERE user_id = ? AND " + cats + " AND created_at >= ?").bind(uid, mStart).first();
-    if (Number(r?.t || 0) + amount > monthly) return "Monthly limit reached: Level " + level + " can send/cash out up to \u09F3" + monthly.toLocaleString("en-US") + " per month.";
+    if (Number(r?.t || 0) + amount > monthly) return "Monthly limit reached: Level " + level + " can send/cash out up to " + fmtUsdtW(monthly) + " per month.";
   }
   return null;
 }
@@ -774,49 +774,90 @@ async function maintenanceGate(request, db, auth) {
 
 const isoOf = (s) => (s && s.includes("T") ? s : (s || "").replace(" ", "T") + "Z");
 
-// Maps D1 rows into the app's client shapes.
-async function loadState(db, uid, lite = false, forOverview = false) {
-  const me = await getUserRow(db, uid);
-  if (!me) return null;
-  if (!me.nova_address) { try { me.nova_address = await genNovaAddress(db); await db.prepare("UPDATE users SET nova_address = ? WHERE id = ?").bind(me.nova_address, uid).run(); } catch { /* best effort */ } }
-  const wallet = await getWallet(db, uid);
-  const bals = wallet ? await getBalances(db, wallet.id) : new Map();
-  const holdings = {};
-  for (const [cur, b] of bals) {
-    if (cur !== "BDT" && b.available > 0) holdings[cur] = b.available;
-  }
-  const names = new Map();
-  const allUsers = await db.prepare("SELECT u.id AS id, p.full_name AS full_name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id").all();
-  for (const r of allUsers.results) names.set(r.id, r.full_name || "");
-  const mapTx = (t) => ({
+// Shared D1-row -> client-shape mappers. loadState, the bulk admin
+// overview and GET /v1/admin/pending all use these so a row looks
+// identical wherever the client receives it. forOverview=true strips
+// base64 blobs (deposit receipt / loan photos) down to has* flags.
+function mapTxRow(t, names) {
+  return {
     id: t.public_id, userId: t.user_id, category: t.category, title: t.title,
     amount: Number(t.amount), fee: Number(t.fee), currency: t.currency, status: t.status,
     note: t.note && (t.note.startsWith("earn:") || t.note === "first_deposit_bonus" || t.note.startsWith("referral_bonus_")) ? undefined : (t.note || undefined), counterparty: t.counterparty ? (names.get(t.counterparty) || undefined) : undefined,
     method: t.method || undefined, ip: t.ip || undefined, createdAt: isoOf(t.created_at),
-  });
+  };
+}
+function mapDepositRow(d, forOverview = false) {
+  return {
+    id: d.id, userId: d.user_id, method: d.method, amount: Number(d.amount), trxId: d.provider_trx_id,
+    // Overview: base64 receipt images become a hasReceipt flag (fetch
+    // on demand via GET /v1/admin/deposit-receipt/<id>); short text
+    // receipts stay inline. Own state keeps the image as before.
+    ...(forOverview && typeof d.receipt_url === "string" && d.receipt_url.startsWith("data:")
+      ? { hasReceipt: true }
+      : { receipt: d.receipt_url || undefined, ...(forOverview ? { hasReceipt: !!d.receipt_url } : {}) }),
+    status: d.status, createdAt: isoOf(d.created_at),
+    methodId: d.method_id || undefined, kind: d.kind || undefined, verification: d.verification || undefined,
+  };
+}
+function mapWithdrawalRow(w) {
+  return {
+    id: w.id, userId: w.user_id, method: w.method, amount: Number(w.amount), fee: Number(w.fee),
+    destination: w.destination, status: w.status, createdAt: isoOf(w.created_at),
+  };
+}
+function mapLoanRow(l, forOverview = false) {
+  return {
+    id: l.id, userId: l.user_id, amount: Number(l.principal), months: Number(l.months),
+    ratePct: Number(l.rate_pct), emi: Number(l.emi), totalPayable: Number(l.total_payable),
+    paid: Number(l.paid), status: l.status, createdAt: isoOf(l.created_at),
+    ...loanInfoForClient(l.info, forOverview),
+    ...(l.processing_fee != null ? { processingFee: Number(l.processing_fee) } : {}),
+    ...(l.fee_status ? { feeStatus: l.fee_status } : {}),
+    ...(l.fee_method ? { feeMethod: l.fee_method } : {}),
+    ...(l.fee_tx_ref ? { feeTxRef: l.fee_tx_ref } : {}),
+    ...(l.auto_checks ? { autoChecks: parseAiJson(l.auto_checks) } : {}),
+  };
+}
+function mapStakeRow(s) {
+  return {
+    id: s.id, userId: s.user_id, amount: Number(s.amount), apy: Number(s.apy),
+    termDays: Number(s.term_days), startAt: isoOf(s.start_at), status: s.status,
+  };
+}
+function mapLevelRequestRow(r) {
+  return {
+    id: r.id, userId: r.user_id, fromLevel: Number(r.from_level), toLevel: Number(r.to_level),
+    status: r.status, createdAt: isoOf(r.created_at),
+  };
+}
+
+// Maps D1 rows into the app's client shapes. Every independent slice is
+// fetched in parallel (one Promise.all wave after the user row); only
+// the wallet -> balances chain is inherently sequential, and it runs
+// alongside everything else instead of ahead of it.
+async function loadState(db, uid, lite = false, forOverview = false) {
+  const me = await getUserRow(db, uid);
+  if (!me) return null;
+  if (!me.nova_address) { try { me.nova_address = await genNovaAddress(db); await db.prepare("UPDATE users SET nova_address = ? WHERE id = ?").bind(me.nova_address, uid).run(); } catch { /* best effort */ } }
   // Overview mode (admin panel, every user at once): cap each per-user
   // list at the 50 most recent rows so the payload stays bounded as
   // history grows. A user's own state pull keeps the wider limits.
   const lim = forOverview ? 50 : 200;
-  const txRows = await db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all();
-  const depRows = await db.prepare("SELECT * FROM deposits WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all();
-  const wdrRows = await db.prepare("SELECT * FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all();
-  const loanRows = await db.prepare("SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all();
-  const stkRows = await db.prepare("SELECT * FROM stakes WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all();
-  const kycRow = await db.prepare("SELECT status, doc_type, doc_number, created_at FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(uid).first();
-  const wlRow = await db.prepare("SELECT id FROM card_wishlist WHERE user_id = ?").bind(uid).first();
-  const prefRow = await db.prepare("SELECT tx_emails FROM user_email_prefs WHERE user_id = ?").bind(uid).first();
-  const pmRows = await db.prepare("SELECT * FROM user_payment_methods WHERE user_id = ? ORDER BY created_at").bind(uid).all();
-  let refStats = null;
-  if (!lite) {
-    const rcRow = await db.prepare("SELECT COUNT(*) AS c FROM referrals r JOIN users u ON u.id = r.referred_id WHERE r.referrer_id = ? AND u.status = 'active'").bind(uid).first();
-    const rtRow = await db.prepare("SELECT COUNT(*) AS c FROM referrals WHERE referrer_id = ?").bind(uid).first();
-    const reRow = await db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE user_id = ? AND category = 'referral' AND status = 'completed'").bind(uid).first();
-    const hdRow = await db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(uid).first();
-    const dtRow = await db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM deposits WHERE user_id = ? AND status = 'approved'").bind(uid).first();
-    const rlRows = await db.prepare("SELECT r.referred_id AS rid, r.created_at AS cat, p.full_name AS name, us.username AS username FROM referrals r JOIN users us ON us.id = r.referred_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE r.referrer_id = ? ORDER BY r.created_at DESC LIMIT 50").bind(uid).all();
-    const ldRows = await db.prepare("SELECT u.id AS uid, p.full_name AS name, u.username AS username, COUNT(r.id) AS cnt, COALESCE((SELECT SUM(t.amount) FROM transactions t WHERE t.user_id = u.id AND t.category = 'referral' AND t.status = 'completed'), 0) AS earned FROM users u JOIN referrals r ON r.referrer_id = u.id LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.role = 'user' GROUP BY u.id ORDER BY earned DESC, cnt DESC LIMIT 5").all();
-    refStats = {
+  const walletP = (async () => {
+    const wallet = await getWallet(db, uid);
+    return wallet ? getBalances(db, wallet.id) : new Map();
+  })();
+  const refP = lite ? Promise.resolve(null) : (async () => {
+    const [rcRow, rtRow, reRow, hdRow, dtRow, rlRows, ldRows] = await Promise.all([
+      db.prepare("SELECT COUNT(*) AS c FROM referrals r JOIN users u ON u.id = r.referred_id WHERE r.referrer_id = ? AND u.status = 'active'").bind(uid).first(),
+      db.prepare("SELECT COUNT(*) AS c FROM referrals WHERE referrer_id = ?").bind(uid).first(),
+      db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE user_id = ? AND category = 'referral' AND status = 'completed'").bind(uid).first(),
+      db.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'approved' LIMIT 1").bind(uid).first(),
+      db.prepare("SELECT COALESCE(SUM(amount), 0) AS t FROM deposits WHERE user_id = ? AND status = 'approved'").bind(uid).first(),
+      db.prepare("SELECT r.referred_id AS rid, r.created_at AS cat, p.full_name AS name, us.username AS username FROM referrals r JOIN users us ON us.id = r.referred_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE r.referrer_id = ? ORDER BY r.created_at DESC LIMIT 50").bind(uid).all(),
+      db.prepare("SELECT u.id AS uid, p.full_name AS name, u.username AS username, COUNT(r.id) AS cnt, COALESCE((SELECT SUM(t.amount) FROM transactions t WHERE t.user_id = u.id AND t.category = 'referral' AND t.status = 'completed'), 0) AS earned FROM users u JOIN referrals r ON r.referrer_id = u.id LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.role = 'user' GROUP BY u.id ORDER BY earned DESC, cnt DESC LIMIT 5").all(),
+    ]);
+    return {
       count: Number(rcRow?.c || 0),
       total: Number(rtRow?.c || 0),
       earned: Number(reRow?.total || 0),
@@ -825,7 +866,43 @@ async function loadState(db, uid, lite = false, forOverview = false) {
       list: rlRows.results.map((r) => ({ id: r.rid, name: r.name || "", username: r.username, createdAt: isoOf(r.cat) })),
       leaders: ldRows.results.map((r) => ({ id: r.uid, name: r.name || r.username || "", count: Number(r.cnt || 0), earnedBdt: Number(r.earned || 0) })),
     };
+  })();
+  // Phase 3 slices: platform content, own support tickets, own level
+  // requests and server-side notifications (broadcasts, admin alerts,
+  // decision notices) — merged by the client store on every pull.
+  // Started now so they overlap the main wave instead of following it.
+  const phase3P = lite ? null : Promise.all([
+    loadContent(db),
+    loadTickets(db, uid, "user"),
+    db.prepare("SELECT * FROM user_sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 10").bind(uid, new Date().toISOString()).all(),
+    loadLevelRequests(db, uid),
+    loadServerNotifications(db, uid),
+  ]);
+  // Awaited below; this branch only prevents an unhandled rejection if
+  // the main wave fails first.
+  if (phase3P) phase3P.catch(() => {});
+  const [bals, allUsers, txRows, depRows, wdrRows, loanRows, stkRows, kycRow, wlRow, prefRow, pmRows, loanLimits, earn, refStats] = await Promise.all([
+    walletP,
+    db.prepare("SELECT u.id AS id, p.full_name AS full_name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id").all(),
+    db.prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    db.prepare("SELECT * FROM deposits WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    db.prepare("SELECT * FROM withdrawals WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    db.prepare("SELECT * FROM loans WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    db.prepare("SELECT * FROM stakes WHERE user_id = ? ORDER BY created_at DESC LIMIT " + lim).bind(uid).all(),
+    db.prepare("SELECT status, doc_type, doc_number, created_at FROM kyc_submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1").bind(uid).first(),
+    db.prepare("SELECT id FROM card_wishlist WHERE user_id = ?").bind(uid).first(),
+    db.prepare("SELECT tx_emails FROM user_email_prefs WHERE user_id = ?").bind(uid).first(),
+    db.prepare("SELECT * FROM user_payment_methods WHERE user_id = ? ORDER BY created_at").bind(uid).all(),
+    getSettingKey(db, "user_loan_limits", {}),
+    loadEarnState(db, uid),
+    refP,
+  ]);
+  const holdings = {};
+  for (const [cur, b] of bals) {
+    if (cur !== "BDT" && b.available > 0) holdings[cur] = b.available;
   }
+  const names = new Map();
+  for (const r of allUsers.results) names.set(r.id, r.full_name || "");
   const state = {
     profile: {
       id: me.id, email: me.email, username: me.username, name: me.full_name || "",
@@ -835,7 +912,7 @@ async function loadState(db, uid, lite = false, forOverview = false) {
       ...(me.registration_country ? { registrationCountry: me.registration_country } : {}),
       ...(me.app_bonus_at ? { appBonusAt: isoOf(me.app_bonus_at) } : {}),
       ...(me.admin_scope ? { adminScope: me.admin_scope } : {}),
-      ...((await getSettingKey(db, "user_loan_limits", {}))[uid] != null ? { loanLimitOverride: Number((await getSettingKey(db, "user_loan_limits", {}))[uid]) } : {}),
+      ...(loanLimits?.[uid] != null ? { loanLimitOverride: Number(loanLimits[uid]) } : {}),
       ...(refStats ? { referralCount: refStats.count, referralTotal: refStats.total, referralEarningsBdt: refStats.earned, hasDeposited: refStats.hasDeposited, depositTotalBdt: refStats.depositTotal } : {}),
       kyc: kycRow?.status ?? "unverified",
       cardWishlistJoined: !!wlRow,
@@ -850,55 +927,28 @@ async function loadState(db, uid, lite = false, forOverview = false) {
       locked: lockedOf(bals, "BDT"),
       holdings,
     },
-    transactions: txRows.results.map(mapTx),
-    deposits: depRows.results.map((d) => ({
-      id: d.id, userId: d.user_id, method: d.method, amount: Number(d.amount), trxId: d.provider_trx_id,
-      // Overview: base64 receipt images become a hasReceipt flag (fetch
-      // on demand via GET /v1/admin/deposit-receipt/<id>); short text
-      // receipts stay inline. Own state keeps the image as before.
-      ...(forOverview && typeof d.receipt_url === "string" && d.receipt_url.startsWith("data:")
-        ? { hasReceipt: true }
-        : { receipt: d.receipt_url || undefined, ...(forOverview ? { hasReceipt: !!d.receipt_url } : {}) }),
-      status: d.status, createdAt: isoOf(d.created_at),
-      methodId: d.method_id || undefined, kind: d.kind || undefined, verification: d.verification || undefined,
-    })),
-    withdrawals: wdrRows.results.map((w) => ({
-      id: w.id, userId: w.user_id, method: w.method, amount: Number(w.amount), fee: Number(w.fee),
-      destination: w.destination, status: w.status, createdAt: isoOf(w.created_at),
-    })),
-    loans: loanRows.results.map((l) => ({
-      id: l.id, userId: l.user_id, amount: Number(l.principal), months: Number(l.months),
-      ratePct: Number(l.rate_pct), emi: Number(l.emi), totalPayable: Number(l.total_payable),
-      paid: Number(l.paid), status: l.status, createdAt: isoOf(l.created_at),
-      ...loanInfoForClient(l.info, forOverview),
-      ...(l.processing_fee != null ? { processingFee: Number(l.processing_fee) } : {}),
-      ...(l.fee_status ? { feeStatus: l.fee_status } : {}),
-      ...(l.fee_method ? { feeMethod: l.fee_method } : {}),
-      ...(l.fee_tx_ref ? { feeTxRef: l.fee_tx_ref } : {}),
-      ...(l.auto_checks ? { autoChecks: parseAiJson(l.auto_checks) } : {}),
-    })),
-    stakes: stkRows.results.map((s) => ({
-      id: s.id, userId: s.user_id, amount: Number(s.amount), apy: Number(s.apy),
-      termDays: Number(s.term_days), startAt: isoOf(s.start_at), status: s.status,
-    })),
-    earn: await loadEarnState(db, uid),
+    transactions: txRows.results.map((t) => mapTxRow(t, names)),
+    deposits: depRows.results.map((d) => mapDepositRow(d, forOverview)),
+    withdrawals: wdrRows.results.map(mapWithdrawalRow),
+    loans: loanRows.results.map((l) => mapLoanRow(l, forOverview)),
+    stakes: stkRows.results.map(mapStakeRow),
+    earn,
   };
   if (!lite) {
-    // Phase 3 slices: platform content, own support tickets, own level
-    // requests and server-side notifications (broadcasts, admin alerts,
-    // decision notices) — merged by the client store on every pull.
-    state.content = await loadContent(db);
-    state.tickets = await loadTickets(db, uid, "user");
-    const sesRows = await db.prepare("SELECT * FROM user_sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 10").bind(uid, new Date().toISOString()).all();
+    const [content, tickets, sesRows, levelRequests, notifications] = await phase3P;
+    state.content = content;
+    state.tickets = tickets;
     state.sessions = sesRows.results.map((x) => ({ id: x.id, device: x.device || "", ip: x.ip || "", createdAt: isoOf(x.created_at), lastSeenAt: x.last_seen_at ? isoOf(x.last_seen_at) : null }));
-    state.levelRequests = await loadLevelRequests(db, uid);
-    state.notifications = await loadServerNotifications(db, uid);
+    state.levelRequests = levelRequests;
+    state.notifications = notifications;
   }
   return state;
 }
 
 async function loadDirectory(db, view = "public") {
-  const rows = await db.prepare(
+  const adminView = view === "full" || view === "finance";
+  const [rows, loanLimits, featureBlocksMap] = await Promise.all([
+    db.prepare(
     `SELECT u.id, u.email, u.username, u.phone, u.role, u.status, u.level, u.referral_code, u.nova_address, u.registration_country, u.admin_scope, u.admin_tags, u.created_at, u.pin_fail_count, u.pin_locked_until, p.full_name,
        (SELECT status FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_status,
        (SELECT doc_type FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_doc_type,
@@ -906,16 +956,16 @@ async function loadDirectory(db, view = "public") {
        (SELECT created_at FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_created_at,
        (SELECT auto_checks FROM kyc_submissions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) AS kyc_auto_checks
        FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id ORDER BY u.created_at ASC`
-  ).all();
+    ).all(),
+    adminView ? getSettingKey(db, "user_loan_limits", {}) : Promise.resolve({}),
+    adminView ? getSettingKey(db, "user_feature_blocks", {}) : Promise.resolve({}),
+  ]);
   // Directory PII is scope-tiered (audit fix): full admin sees everything;
   // finance sees email/phone but NOT the KYC document number or PIN lock
   // state; support/content (and regular users) get the public roster only.
   // Public role/status/kyc stay: the built frontend reads them for the
   // recipient-search fallback (suspended/frozen block, KYC tick) and the
   // referral leaderboard filter — removing them would break those.
-  const adminView = view === "full" || view === "finance";
-  const loanLimits = adminView ? await getSettingKey(db, "user_loan_limits", {}) : {};
-  const featureBlocksMap = adminView ? await getSettingKey(db, "user_feature_blocks", {}) : {};
   return rows.results.map((u) => adminView ? ({
     id: u.id, email: u.email, username: u.username, name: u.full_name || "",
     phone: u.phone || "",
@@ -937,19 +987,60 @@ async function loadDirectory(db, view = "public") {
   }));
 }
 
+// Bulk admin overview: one query per slice for ALL users (grouped /
+// mapped in JS), every slice fetched in parallel — replaces the old
+// per-user loadState loop (~16 sequential D1 queries per user, so a
+// slow pull could blow the client's 30s timeout and the panel never
+// refreshed). Response shape is unchanged. Money lists carry every
+// still-open row (pending deposits/withdrawals; pending+active
+// loans/stakes — stakes have no 'pending' status, 'active' is their
+// open state, and an active loan must not fall out of the panel) plus
+// the 300 most recent rows each, so a pending item is always present
+// however old it is; transactions are the 500 most recent globally.
 async function loadOverview(db, lite = false, auth = null) {
-  const users = await loadDirectory(db, auth?.scope === "full" ? "full" : "finance");
-  const wallets = {}, transactions = [], deposits = [], withdrawals = [], loans = [], stakes = [];
+  const recentOrOpen = (table, openStatuses) =>
+    "SELECT * FROM " + table + " WHERE status IN (" + openStatuses + ") OR id IN (SELECT id FROM " + table + " ORDER BY created_at DESC LIMIT 300) ORDER BY created_at DESC";
+  const [
+    users, walletRows, nameRows, txRows, depRows, wdrRows, loanRows, stkRows,
+    errRows, auditRows, emailRows, tickets, levelRequests, content, wishlistRows, cannedReplies,
+  ] = await Promise.all([
+    loadDirectory(db, auth?.scope === "full" ? "full" : "finance"),
+    db.prepare("SELECT w.user_id AS user_id, b.currency AS currency, b.available AS available, b.locked AS locked FROM wallets w LEFT JOIN wallet_balances b ON b.wallet_id = w.id ORDER BY w.user_id, b.currency").all(),
+    db.prepare("SELECT u.id AS id, p.full_name AS full_name FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id").all(),
+    db.prepare("SELECT * FROM transactions ORDER BY created_at DESC LIMIT 500").all(),
+    db.prepare(recentOrOpen("deposits", "'pending'")).all(),
+    db.prepare(recentOrOpen("withdrawals", "'pending'")).all(),
+    db.prepare(recentOrOpen("loans", "'pending', 'active'")).all(),
+    db.prepare(recentOrOpen("stakes", "'pending', 'active'")).all(),
+    lite ? Promise.resolve({ results: [] }) : db.prepare("SELECT * FROM client_errors ORDER BY created_at DESC LIMIT 50").all(),
+    db.prepare("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT " + (lite ? 30 : 100)).all(),
+    lite ? Promise.resolve({ results: [] }) : db.prepare("SELECT * FROM email_log ORDER BY id DESC LIMIT 50").all(),
+    lite ? Promise.resolve(undefined) : loadTickets(db, null, "admin", auth),
+    loadLevelRequests(db, null),
+    lite ? Promise.resolve(undefined) : loadContent(db),
+    db.prepare("SELECT w.id AS id, w.user_id AS user_id, w.created_at AS created_at, u.email AS email, u.username AS username, p.full_name AS full_name FROM card_wishlist w JOIN users u ON u.id = w.user_id LEFT JOIN user_profiles p ON p.user_id = u.id ORDER BY w.created_at DESC LIMIT 200").all(),
+    getSettingKey(db, "canned_replies", null),
+  ]);
+  // Preserve loadState's best-effort nova-address backfill (normally a
+  // no-op: every bootstrapped user already has one).
   for (const u of users) {
-    const st = await loadState(db, u.id, true, true);
-    if (!st) continue;
-    wallets[u.id] = st.wallet;
-    transactions.push(...st.transactions);
-    deposits.push(...st.deposits);
-    withdrawals.push(...st.withdrawals);
-    loans.push(...st.loans);
-    stakes.push(...st.stakes);
+    if (!u.novaAddress) { try { const a = await genNovaAddress(db); await db.prepare("UPDATE users SET nova_address = ? WHERE id = ?").bind(a, u.id).run(); } catch { /* best effort */ } }
   }
+  const wallets = {};
+  for (const u of users) wallets[u.id] = { userId: u.id, available: 0, locked: 0, holdings: {} };
+  for (const r of walletRows.results) {
+    const w = wallets[r.user_id];
+    if (!w || !r.currency) continue;
+    if (r.currency === "BDT") { w.available = Number(r.available); w.locked = Number(r.locked); }
+    else if (Number(r.available) > 0) w.holdings[r.currency] = Number(r.available);
+  }
+  const names = new Map();
+  for (const r of nameRows.results) names.set(r.id, r.full_name || "");
+  const transactions = txRows.results.map((t) => mapTxRow(t, names));
+  const deposits = depRows.results.map((d) => mapDepositRow(d, true));
+  const withdrawals = wdrRows.results.map(mapWithdrawalRow);
+  const loans = loanRows.results.map((l) => mapLoanRow(l, true));
+  const stakes = stkRows.results.map(mapStakeRow);
   if (lite) {
     // Loan applications embed the applicant's photo as a base64 data URL
     // (one real application is ~300 KB) — far too heavy for an action
@@ -958,26 +1049,52 @@ async function loadOverview(db, lite = false, auth = null) {
     for (const l of loans) for (const k of Object.keys(l)) { const v = l[k]; if (typeof v === "string" && v.length > 20000 && v.startsWith("data:")) delete l[k]; }
   }
   const byDate = (a, b) => (a.createdAt < b.createdAt ? 1 : -1);
-  transactions.sort(byDate); deposits.sort(byDate); withdrawals.sort(byDate); loans.sort(byDate); stakes.sort(byDate);
+  transactions.sort(byDate); deposits.sort(byDate); withdrawals.sort(byDate); loans.sort(byDate);
+  stakes.sort((a, b) => (a.startAt < b.startAt ? 1 : -1)); // stake rows carry startAt, not createdAt
   // Lite mode (action responses — approve/reject, adjust, trade, tx actions):
   // the panel only needs the money/user slices refreshed, so the heavy
   // extras (all ticket threads, content, crash list, email bodies) are left
   // out and transactions/audit are capped. The full GET overview keeps
   // everything. Absent keys are dropped by JSON and the client applies
   // overview slices only when present.
-  const errRows = lite ? { results: [] } : await db.prepare("SELECT * FROM client_errors ORDER BY created_at DESC LIMIT 50").all();
-  const auditRows = await db.prepare("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT " + (lite ? 30 : 100)).all();
-  const emailRows = lite ? { results: [] } : await db.prepare("SELECT * FROM email_log ORDER BY id DESC LIMIT 50").all();
   return {
     users, wallets, transactions: lite ? transactions.slice(0, 200) : transactions, deposits, withdrawals, loans, stakes,
-    tickets: lite ? undefined : await loadTickets(db, null, "admin", auth),
-    levelRequests: await loadLevelRequests(db, null),
-    content: lite ? undefined : await loadContent(db),
+    tickets,
+    levelRequests,
+    content,
     errors: lite ? undefined : errRows.results.map((e) => ({ id: e.id, userId: e.user_id, message: e.message, url: e.url, createdAt: isoOf(e.created_at) })),
     audit: auditRows.results.map((a) => ({ id: String(a.id), actor: a.actor, action: a.action, detail: a.detail, createdAt: isoOf(a.created_at) })),
     emailLog: lite ? undefined : emailRows.results.map((e) => ({ id: e.id, to: e.to_email, kind: e.kind, subject: e.subject, status: e.status, error: e.error || undefined, createdAt: new Date(Number(e.created_at)).toISOString() })),
-    wishlist: (await db.prepare("SELECT w.id AS id, w.user_id AS user_id, w.created_at AS created_at, u.email AS email, u.username AS username, p.full_name AS full_name FROM card_wishlist w JOIN users u ON u.id = w.user_id LEFT JOIN user_profiles p ON p.user_id = u.id ORDER BY w.created_at DESC LIMIT 200").all()).results.map((r) => ({ id: r.id, userId: r.user_id, name: r.full_name || "", email: r.email, username: r.username, createdAt: isoOf(r.created_at) })),
-    cannedReplies: (await getSettingKey(db, "canned_replies", null)) || DEFAULT_CANNED,
+    wishlist: wishlistRows.results.map((r) => ({ id: r.id, userId: r.user_id, name: r.full_name || "", email: r.email, username: r.username, createdAt: isoOf(r.created_at) })),
+    cannedReplies: cannedReplies || DEFAULT_CANNED,
+  };
+}
+
+// Lightweight pending-action queues for the admin panel's fast poll:
+// only rows awaiting a decision, five parallel queries, row shapes
+// identical to the overview rows (shared mappers above; base64
+// receipt/loan photos stripped to has* flags). KYC lists the users
+// whose LATEST submission is still 'pending'.
+async function loadPending(db) {
+  const [depRows, wdrRows, loanRows, levelRows, kycRows] = await Promise.all([
+    db.prepare("SELECT * FROM deposits WHERE status = 'pending' ORDER BY created_at DESC").all(),
+    db.prepare("SELECT * FROM withdrawals WHERE status = 'pending' ORDER BY created_at DESC").all(),
+    db.prepare("SELECT * FROM loans WHERE status = 'pending' ORDER BY created_at DESC").all(),
+    db.prepare("SELECT * FROM level_upgrade_requests WHERE status = 'pending' ORDER BY created_at DESC").all(),
+    db.prepare(
+      "SELECT user_id, status, doc_type, created_at FROM (" +
+      "SELECT user_id, status, doc_type, created_at, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC, rowid DESC) AS _rn FROM kyc_submissions" +
+      ") WHERE _rn = 1 AND status = 'pending' ORDER BY created_at DESC"
+    ).all(),
+  ]);
+  const deposits = depRows.results.map((d) => mapDepositRow(d, true));
+  const withdrawals = wdrRows.results.map(mapWithdrawalRow);
+  const loans = loanRows.results.map((l) => mapLoanRow(l, true));
+  const levelRequests = levelRows.results.map(mapLevelRequestRow);
+  const kyc = kycRows.results.map((r) => ({ userId: r.user_id, status: r.status, docType: r.doc_type, submittedAt: isoOf(r.created_at) }));
+  return {
+    deposits, withdrawals, loans, levelRequests, kyc,
+    counts: { deposits: deposits.length, withdrawals: withdrawals.length, loans: loans.length, levelRequests: levelRequests.length, kyc: kyc.length },
   };
 }
 
@@ -1307,7 +1424,7 @@ async function buyLogic(db, uid, symbol, amount, priceUsd, ip, idemKey = null) {
   const avail = balOf(bals, "BDT");
   const stmts = [ensureCurrencyStmt(db, symbol)];
   if (symbol === "USDT") {
-    if (amount > avail) return { error: "Insufficient BDT balance." };
+    if (amount > avail) return { error: "Insufficient balance." };
     const coins = amount / rate;
     stmts.push(adjStmt(db, wallet.id, "USDT", coins));
     const t = txStmt(db, { userId: uid, category: "crypto_buy", title: "Bought USDT", amount, currency: "USDT", note: coins.toFixed(2) + " USDT @ 1.00 USDT", ip, idemKey });
@@ -1370,8 +1487,8 @@ async function handleSend(request, env, auth, body) {
   const { toUserId, amount } = body;
   const note = body.note == null ? undefined : String(body.note);
   if (note && note.length > 200) return apiErr(request, "invalid_request", "Note is too long — please keep it under 200 characters.", 400);
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
-  if (amount < 10) return apiErr(request, "below_minimum", "Minimum send amount is \u09F310.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
+  if (amount < 10) return apiErr(request, "below_minimum", "Minimum send amount is " + fmtUsdtW(10) + ".", 400);
   if (!toUserId || toUserId === auth.uid) return apiErr(request, "invalid_request", "You cannot send money to yourself.", 400);
   if (await dupTx(db, auth.uid, "send", amount)) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
   const sender = await getUserRow(db, auth.uid);
@@ -1450,7 +1567,7 @@ async function handleDeposit(request, env, auth, body) {
   // above are what the row stores.
   const canonTrx = trxId.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const canonMethod = method.toLowerCase().replace(/\s+/g, "");
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
   const depSettings = await getSettings(db);
   if (amount < Math.round(10 * depSettings.bdtPerUsd)) return apiErr(request, "below_minimum", "Minimum deposit is 10.00 USDT.", 400);
   const depLimEntry = (await getSettingKey(db, "user_limits", {}))?.[auth.uid];
@@ -1519,8 +1636,8 @@ async function handleWithdraw(request, env, auth, body) {
   if (await featureBlocked(db, auth.uid, "cashout")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
   if (await featureOff(db, "withdrawals")) return apiErr(request, "temporarily_unavailable", "Withdrawals are temporarily unavailable. Please try again later.", 403);
   const { method, amount, destination, pin } = body;
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
-  if (amount < 50) return apiErr(request, "below_minimum", "Minimum cash out amount is \u09F350.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
+  if (amount < 50) return apiErr(request, "below_minimum", "Minimum cash out amount is " + fmtUsdtW(50) + ".", 400);
   const pinErr = await checkPin(db, auth.uid, pin);
   if (pinErr) return apiErr(request, "pin_error", pinErr, 400);
   const suErr = await stepUpGate(db, auth.uid, amount);
@@ -1530,7 +1647,7 @@ async function handleWithdraw(request, env, auth, body) {
   if (!me) return apiErr(request, "account_not_found", "Account not found.", 404);
   if (me.status === "frozen") return apiErr(request, "account_frozen", "Your wallet is frozen. Contact support.", 400);
   if (me.status === "suspended") return apiErr(request, "account_suspended", "Your account is suspended. Contact support.", 400);
-  if (Number(me.level) < 2) return apiErr(request, "level_required", "Cash out needs a Level 2 account. Reach " + await level2UsdtText(db) + " USDT (\u09F310,000) in total deposits or refer 50 friends to unlock Level 2.", 400);
+  if (Number(me.level) < 2) return apiErr(request, "level_required", "Cash out needs a Level 2 account. Reach " + await level2UsdtText(db) + " USDT in total deposits or refer 50 friends to unlock Level 2.", 400);
   const settings = await getSettings(db);
   const disc = await feeDiscount(db, Number(me.level));
   const fee = Math.max(1, Math.round(amount * (settings.cashoutPct * (1 - disc / 100)) / 100));
@@ -1575,11 +1692,11 @@ async function handleDirectWithdraw(request, env, auth, body) {
   if (await featureBlocked(db, auth.uid, "payment")) return apiErr(request, "feature_disabled", "This feature is disabled for your account. Please contact Support.", 403);
   if (await featureOff(db, "withdrawals")) return apiErr(request, "temporarily_unavailable", "Withdrawals are temporarily unavailable. Please try again later.", 403);
   const { method, amount, destination } = body;
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
-  if (amount < 50) return apiErr(request, "below_minimum", "Minimum payment amount is \u09F350.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
+  if (amount < 50) return apiErr(request, "below_minimum", "Minimum payment amount is " + fmtUsdtW(50) + ".", 400);
   const me = await getUserRow(db, auth.uid);
   if (!me) return apiErr(request, "account_not_found", "Account not found.", 404);
-  if (Number(me.level) < 2) return apiErr(request, "level_required", "Payment needs a Level 2 account. Reach " + await level2UsdtText(db) + " USDT (\u09F310,000) in total deposits or refer 50 friends to unlock Level 2.", 400);
+  if (Number(me.level) < 2) return apiErr(request, "level_required", "Payment needs a Level 2 account. Reach " + await level2UsdtText(db) + " USDT in total deposits or refer 50 friends to unlock Level 2.", 400);
   if (me.status === "frozen") return apiErr(request, "account_frozen", "Your wallet is frozen. Contact support.", 400);
   if (me.status === "suspended") return apiErr(request, "account_suspended", "Your account is suspended. Contact support.", 400);
   const suErr = await stepUpGate(db, auth.uid, amount);
@@ -1674,7 +1791,7 @@ async function handleTrade(request, env, auth, body, side, viaAdmin = false) {
     const bdtValue = side === "buy"
       ? (symbol === "USDT" ? Number(body.amount) : Number(body.amount) * rate0)
       : Number(body.coinAmount) * priceUsd * rate0;
-    if (isFinite(bdtValue) && bdtValue > 0 && bdtValue < 10) return apiErr(request, "below_minimum", "Minimum trade amount is \u09F310 equivalent.", 400);
+    if (isFinite(bdtValue) && bdtValue > 0 && bdtValue < 10) return apiErr(request, "below_minimum", "Minimum trade amount is " + fmtUsdtW(10) + ".", 400);
   }
   let r;
   if (side === "buy") {
@@ -1719,7 +1836,7 @@ async function handleSwap(request, env, auth, body) {
   if (fromSym === toSym) return apiErr(request, "invalid_request", "Choose two different assets.", 400);
   if ((fromSym !== "BDT" && !COIN_GECKO[fromSym]) || (toSym !== "BDT" && !COIN_GECKO[toSym])) return apiErr(request, "pair_unavailable", "This pair is not available for swapping.", 400);
   if (badAmount(amountFrom)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
-  if (fromSym === "BDT" && !wholeTaka(amountFrom)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
+  if (fromSym === "BDT" && !wholeTaka(amountFrom)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
   const settings = await getSettings(db);
   const rate = settings.bdtPerUsd;
   const prices = await serverPrices();
@@ -1731,14 +1848,14 @@ async function handleSwap(request, env, auth, body) {
   const avail = balOf(bals, "BDT");
   const heldFrom = balOf(bals, fromSym);
   const spendableFrom = fromSym === "BDT" ? avail : fromSym === "USDT" ? heldFrom + avail / rate : heldFrom;
-  if (amountFrom > spendableFrom) return apiErr(request, "insufficient_balance", "Insufficient " + fromSym + " balance.", 400);
+  if (amountFrom > spendableFrom) return apiErr(request, "insufficient_balance", "Insufficient " + (fromSym === "BDT" ? "USDT" : fromSym) + " balance.", 400);
   const usdGross = amountFrom * priceOf(fromSym);
-  if (usdGross * rate < 10) return apiErr(request, "below_minimum", "Minimum swap amount is \u09F310 equivalent.", 400);
+  if (usdGross * rate < 10) return apiErr(request, "below_minimum", "Minimum swap amount is " + fmtUsdtW(10) + ".", 400);
   const feeUsd = usdGross * 0.005;
   let toAmt = (usdGross - feeUsd) / priceOf(toSym);
   if (toSym === "BDT") {
     toAmt = Math.floor(toAmt); // whole taka only, floored consistently
-    if (toAmt < 1) return apiErr(request, "below_minimum", "Swap amount is too small — it would round to zero taka.", 400);
+    if (toAmt < 1) return apiErr(request, "below_minimum", "Swap amount is too small.", 400);
   }
   const stmts = [ensureCurrencyStmt(db, fromSym), ensureCurrencyStmt(db, toSym)];
   const debits = [];
@@ -1751,13 +1868,14 @@ async function handleSwap(request, env, auth, body) {
   } else debits.push({ walletId: wallet.id, currency: fromSym, amount: amountFrom });
   if (toSym === "BDT") stmts.push(adjStmt(db, wallet.id, "BDT", toAmt));
   else stmts.push(adjStmt(db, wallet.id, toSym, toAmt));
-  const note = amountFrom + " " + fromSym + " → " + (toSym === "BDT" ? toAmt : toSym === "USDT" ? toAmt.toFixed(2) : toAmt.toFixed(6)) + " " + toSym;
-  const t = txStmt(db, { userId: auth.uid, category: "swap", title: "Swap " + fromSym + " → " + toSym, amount: Math.round(usdGross * rate), fee: Math.round(feeUsd * rate), note, ip: clientIp(request), idemKey: idem.key });
+  const note = (fromSym === "BDT" ? fmtUsdtW(amountFrom) : amountFrom + " " + fromSym) + " → " + (toSym === "BDT" ? fmtUsdtW(toAmt) : (toSym === "USDT" ? toAmt.toFixed(2) : toAmt.toFixed(6)) + " " + toSym);
+  const swapTitle = "Swap " + (fromSym === "BDT" ? "USDT" : fromSym) + " → " + (toSym === "BDT" ? "USDT" : toSym);
+  const t = txStmt(db, { userId: auth.uid, category: "swap", title: swapTitle, amount: Math.round(usdGross * rate), fee: Math.round(feeUsd * rate), note, ip: clientIp(request), idemKey: idem.key });
   stmts.push(t.stmt);
   // 1% tolerance: the recorded BDT value used the execution price, a
   // retry recomputes from the live price.
-  if (await dupTxTol(db, auth.uid, "swap", "Swap " + fromSym + " → " + toSym, Math.round(usdGross * rate), Math.max(1, usdGross * rate * 0.01))) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
-  if (!(await guardedDebits(db, debits))) return apiErr(request, "insufficient_balance", "Insufficient " + fromSym + " balance.", 400);
+  if (await dupTxTol(db, auth.uid, "swap", swapTitle, Math.round(usdGross * rate), Math.max(1, usdGross * rate * 0.01))) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
+  if (!(await guardedDebits(db, debits))) return apiErr(request, "insufficient_balance", "Insufficient " + (fromSym === "BDT" ? "USDT" : fromSym) + " balance.", 400);
   try { await db.batch(stmts); } catch (e) {
     await refundDebits(db, debits);
     if (idem.key && isIdemUniqueErr(e)) { const rp = await idemRaceResponse(request, db, auth.uid, idem.key); if (rp) return rp; }
@@ -1782,7 +1900,7 @@ async function handleStake(request, env, auth, body) {
   const plan = STAKE_PLANS.find((x) => x.days === Number(body.termDays) && x.apy === Number(body.apy));
   if (!plan) return apiErr(request, "invalid_plan", "Please choose one of the available staking plans.", 400);
   const apy = plan.apy, termDays = plan.days;
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
   if (await recentDup(db, "SELECT start_at AS created_at FROM stakes WHERE user_id = ? AND amount = ? ORDER BY start_at DESC LIMIT 5", [auth.uid, amount])) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
   const settings = await getSettings(db);
   const rate = settings.bdtPerUsd;
@@ -1830,7 +1948,7 @@ async function unstakeCore(db, uid, stakeId, ignoreTerm, request, idemKey = null
   const interest = Math.round(amount * apy / 100 * days / 365);
   const wallet = await getWallet(db, uid);
   if (!wallet) return { error: "Wallet not found." };
-  const t = txStmt(db, { userId: uid, category: "earn", title: "Earn unstaked + interest", amount: amount + interest, note: "Interest earned: " + interest + " BDT over " + days.toFixed(2) + " days", ip: clientIp(request), idemKey });
+  const t = txStmt(db, { userId: uid, category: "earn", title: "Earn unstaked + interest", amount: amount + interest, note: "Interest earned: " + fmtUsdtW(interest) + " over " + days.toFixed(2) + " days", ip: clientIp(request), idemKey });
   const stmts = [
     adjStmt(db, wallet.id, "BDT", amount + interest, -amount),
     t.stmt,
@@ -1893,11 +2011,11 @@ async function handleLoanApply(request, env, auth, body) {
   const sgl = await statusGate(db, auth.uid);
   if (sgl) return apiErr(request, "account_restricted", sgl, 400);
   const lvlRow = await db.prepare("SELECT level FROM users WHERE id = ?").bind(auth.uid).first();
-  if (!lvlRow || Number(lvlRow.level) < 2) return apiErr(request, "level_required", "Loans need a Level 2 account. Reach " + await level2UsdtText(db) + " USDT (\u09F310,000) in total deposits or refer 50 friends to unlock Level 2.", 400);
+  if (!lvlRow || Number(lvlRow.level) < 2) return apiErr(request, "level_required", "Loans need a Level 2 account. Reach " + await level2UsdtText(db) + " USDT in total deposits or refer 50 friends to unlock Level 2.", 400);
   const { amount, months } = body;
   const info = sanitizeLoanInfo(body.info);
   if (info?.error) return apiErr(request, "invalid_request", info.error, 400);
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
   const settings = await getSettings(db);
   if (amount < settings.minLoan || amount > settings.maxLoan) return apiErr(request, "invalid_amount", "Loan amount must be between " + fmtUsdtW(settings.minLoan) + " and " + fmtUsdtW(settings.maxLoan) + ".", 400);
   // Per-level loan limit (admin override wins), enforced server-side.
@@ -1908,7 +2026,7 @@ async function handleLoanApply(request, env, auth, body) {
   const open = await db.prepare("SELECT status, principal FROM loans WHERE user_id = ? AND status IN ('pending', 'active')").bind(auth.uid).all();
   if (open.results.some((l) => l.status === "pending")) return apiErr(request, "loan_pending", "You already have a loan application under review. Please wait for its decision first.", 400);
   const outstanding = open.results.reduce((sum, l) => sum + Number(l.principal || 0), 0);
-  if (outstanding + amount > limit) return apiErr(request, "limit_reached", "Your loan limit is BDT " + limit.toLocaleString("en-US") + (outstanding ? " and BDT " + outstanding.toLocaleString("en-US") + " is already in use" : "") + ". Please apply for a smaller amount.", 400);
+  if (outstanding + amount > limit) return apiErr(request, "limit_reached", "Your loan limit is " + fmtUsdtW(limit) + (outstanding ? " and " + fmtUsdtW(outstanding) + " is already in use" : "") + ". Please apply for a smaller amount.", 400);
   if (!Number.isInteger(months) || months < 1 || months > 36) return apiErr(request, "invalid_request", "Choose a whole number of months between 1 and 36.", 400);
   if (await recentDup(db, "SELECT created_at FROM loans WHERE user_id = ? AND principal = ? AND status != 'rejected' ORDER BY created_at DESC LIMIT 5", [auth.uid, amount])) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
   const { emi, total } = emiCalc(amount, settings.loanRatePct, months);
@@ -1943,7 +2061,7 @@ async function handleLoanRepay(request, env, auth, body) {
   const maint = await maintenanceGate(request, db, auth);
   if (maint) return maint;
   const { loanId, amount } = body;
-  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
+  if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount.", 400);
   const loan = await db.prepare("SELECT * FROM loans WHERE id = ? AND user_id = ?").bind(loanId, auth.uid).first();
   if (!loan || loan.status !== "active") return apiErr(request, "loan_not_found", "Active loan not found.", 404);
   const remaining = Number(loan.total_payable) - Number(loan.paid);
@@ -1989,7 +2107,7 @@ async function handleLoanFee(request, env, auth, body) {
   if (action === "set") {
     if (!scopeAllowed(auth, ["finance"])) return apiErr(request, "scope_denied", "Your admin scope cannot do this.", 403);
     if (loan.user_id === auth.uid && auth.scope !== "full") return apiErr(request, "forbidden", "You cannot set the fee on your own loan.", 403);
-    if (!wholeTaka(body.amount)) return apiErr(request, "invalid_amount", "Enter a valid fee amount in whole taka.", 400);
+    if (!wholeTaka(body.amount)) return apiErr(request, "invalid_amount", "Enter a valid fee amount.", 400);
     await db.prepare("UPDATE loans SET processing_fee = ?, fee_status = 'unpaid' WHERE id = ?").bind(body.amount, loanId).run();
     await auditLog(db, auth, "loan.fee_set", loanId + " · fee " + body.amount);
     return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
@@ -2325,22 +2443,32 @@ async function setUserSettingEntry(db, key, uid, entry) {
 }
 
 async function loadContent(db) {
-  const s = await getSettings(db);
-  const maint = await getSettingKey(db, "maintenance", { enabled: false });
-  const plat = await getSettingKey(db, "platform", { name: "NovaWallet" });
-  const payMethods = await getSettingKey(db, "paymethods", []);
-  const newsRows = await db.prepare("SELECT * FROM news ORDER BY created_at DESC LIMIT 50").all();
-  const bannerRows = await db.prepare("SELECT * FROM banners ORDER BY sort_order ASC").all();
+  // Every setting key / table read is independent — one parallel wave
+  // instead of a dozen sequential round-trips.
+  const [s, maint, plat, payMethods, newsRows, bannerRows, features, security, promo, push, turnstile, levels] = await Promise.all([
+    getSettings(db),
+    getSettingKey(db, "maintenance", { enabled: false }),
+    getSettingKey(db, "platform", { name: "NovaWallet" }),
+    getSettingKey(db, "paymethods", []),
+    db.prepare("SELECT * FROM news ORDER BY created_at DESC LIMIT 50").all(),
+    db.prepare("SELECT * FROM banners ORDER BY sort_order ASC").all(),
+    getFeatures(db),
+    getSecurity(db),
+    getPromo(db),
+    getSettingKey(db, "push", {}),
+    getSettingKey(db, "turnstile", {}),
+    getSettingKey(db, "levels", null),
+  ]);
   return {
     settings: {
       sendFeePct: s.sendPct, cashoutFeePct: s.cashoutPct, referralPct: s.referralPct,
       loanRatePct: s.loanRatePct, minLoan: s.minLoan, maxLoan: s.maxLoan, loanLimit: s.loanLimit,
       bdtPerUsd: s.bdtPerUsd, maintenance: !!maint.enabled, platformName: plat.name || "NovaWallet",
-      features: await getFeatures(db), payMethods,
-      stepUpThresholdBdt: Number((await getSecurity(db)).stepUpThresholdBdt) || 0,
-      firstDepositBonusPct: (await getPromo(db)).firstDepositBonusPct,
-      vapidPublic: (await getSettingKey(db, "push", {})).vapidPublic || "",
-      turnstileSiteKey: (await getSettingKey(db, "turnstile", {})).sitekey || "",
+      features, payMethods,
+      stepUpThresholdBdt: Number(security.stepUpThresholdBdt) || 0,
+      firstDepositBonusPct: promo.firstDepositBonusPct,
+      vapidPublic: push.vapidPublic || "",
+      turnstileSiteKey: turnstile.sitekey || "",
     },
     news: newsRows.results.map((n) => ({
       id: n.id, title: n.title, category: n.category, excerpt: n.excerpt, body: n.body,
@@ -2351,7 +2479,7 @@ async function loadContent(db) {
     banners: bannerRows.results.map((b) => ({
       id: b.id, title: b.title, subtitle: b.subtitle, gradient: b.gradient, active: !!b.is_active,
     })),
-    levels: await getSettingKey(db, "levels", null),
+    levels,
   };
 }
 
@@ -2373,35 +2501,45 @@ async function loadTickets(db, uid, stampSide, auth = null) {
   if (!uid && auth && auth.scope !== "full") {
     rows = { results: rows.results.filter((t) => ticketRouteAllowed(auth, t.route || routeForSubject(t.subject))) };
   }
-  const out = [];
-  for (const t of rows.results) {
-    // Latest 100 messages per ticket (101st row only detects truncation),
-    // returned in chronological order.
-    const msgs = await db.prepare("SELECT * FROM (SELECT *, rowid AS _rid FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 101) ORDER BY created_at ASC, _rid ASC").bind(t.id).all();
-    const messagesTruncated = msgs.results.length > 100;
-    if (messagesTruncated) msgs.results = msgs.results.slice(1);
-    out.push({
+  if (!rows.results.length) return [];
+  // One bulk message query for every listed ticket (was one query per
+  // ticket): latest 101 messages per ticket via ROW_NUMBER (the 101st
+  // row only detects truncation), grouped in JS in chronological order.
+  const placeholders = rows.results.map(() => "?").join(", ");
+  const msgRows = await db.prepare(
+    "SELECT * FROM (" +
+    "SELECT *, rowid AS _rid, ROW_NUMBER() OVER (PARTITION BY ticket_id ORDER BY created_at DESC, rowid DESC) AS _rn " +
+    "FROM ticket_messages WHERE ticket_id IN (" + placeholders + ")" +
+    ") WHERE _rn <= 101 ORDER BY created_at ASC, _rid ASC"
+  ).bind(...rows.results.map((t) => t.id)).all();
+  const byTicket = new Map();
+  for (const m of msgRows.results) {
+    let list = byTicket.get(m.ticket_id);
+    if (!list) { list = []; byTicket.set(m.ticket_id, list); }
+    list.push(m);
+  }
+  return rows.results.map((t) => {
+    let msgs = byTicket.get(t.id) || [];
+    const messagesTruncated = msgs.length > 100;
+    if (messagesTruncated) msgs = msgs.slice(1);
+    return {
       id: t.id, userId: t.user_id, subject: t.subject, status: t.status, verifyStatus: t.verify_status || null, route: t.route || routeForSubject(t.subject), rating: t.rating || null, ratingAsked: !!t.rating_asked,
       createdAt: isoOf(t.created_at), updatedAt: isoOf(t.updated_at || t.created_at),
       userReadAt: t.user_read_at ? isoOf(t.user_read_at) : null, adminReadAt: t.admin_read_at ? isoOf(t.admin_read_at) : null,
       userFetchedAt: t.user_fetched_at ? isoOf(t.user_fetched_at) : null, adminFetchedAt: t.admin_fetched_at ? isoOf(t.admin_fetched_at) : null,
       ...(messagesTruncated ? { messagesTruncated: true } : {}),
-      messages: msgs.results.map((m) => typeof m.text === "string" && m.text.startsWith("PINSECURE::")
+      messages: msgs.map((m) => typeof m.text === "string" && m.text.startsWith("PINSECURE::")
         ? { id: m.id, from: m.sender, text: "PINSECURE::****", pinAvailable: !m.revealed_at, at: isoOf(m.created_at) }
         : { id: m.id, from: m.sender, text: m.text, at: isoOf(m.created_at) }),
-    });
-  }
-  return out;
+    };
+  });
 }
 
 async function loadLevelRequests(db, uid) {
   const rows = uid
     ? await db.prepare("SELECT * FROM level_upgrade_requests WHERE user_id = ? ORDER BY created_at DESC").bind(uid).all()
     : await db.prepare("SELECT * FROM level_upgrade_requests ORDER BY created_at DESC LIMIT 100").all();
-  return rows.results.map((r) => ({
-    id: r.id, userId: r.user_id, fromLevel: Number(r.from_level), toLevel: Number(r.to_level),
-    status: r.status, createdAt: isoOf(r.created_at),
-  }));
+  return rows.results.map(mapLevelRequestRow);
 }
 
 async function loadServerNotifications(db, uid) {
@@ -3312,12 +3450,12 @@ async function handleAdminUserLimits(request, env, auth, body) {
     return apiErr(request, "invalid_limit", "Deposit limit cannot exceed 100,000 USDT.", 400);
   }
   if (hasDaily && body.dailyOutflowUsdt !== null && Math.round(body.dailyOutflowUsdt * rate) > DAILY_CAP_BDT) {
-    return apiErr(request, "invalid_limit", "Daily outflow limit cannot exceed \u09F310,000,000 (about " + Math.floor(DAILY_CAP_BDT / rate).toLocaleString("en-US") + " USDT at the current rate).", 400);
+    return apiErr(request, "invalid_limit", "Daily outflow limit cannot exceed about " + Math.floor(DAILY_CAP_BDT / rate).toLocaleString("en-US") + " USDT at the current rate.", 400);
   }
   // Tiny values that would round to 0 are rejected, never silently
   // treated as "clear the limit".
   if (hasDaily && body.dailyOutflowUsdt !== null && Math.round(body.dailyOutflowUsdt * rate) < 1) {
-    return apiErr(request, "invalid_limit", "Daily outflow limit is too small \u2014 it rounds to \u09F30. Enter a larger amount, or null to clear.", 400);
+    return apiErr(request, "invalid_limit", "Daily outflow limit is too small. Enter a larger amount, or null to clear.", 400);
   }
   if (hasDepMax && body.depositMaxUsdt !== null && Math.round(body.depositMaxUsdt * 100) / 100 < 0.01) {
     return apiErr(request, "invalid_limit", "Deposit limit is too small \u2014 it rounds to 0 USDT. Enter at least 0.01 USDT, or null to clear.", 400);
@@ -3413,7 +3551,7 @@ async function handleLevelRequest(request, env, auth, body) {
 // persist server-side and reach every device; mirrors the app seed.
 const LEVEL_DEFAULTS = [
   { level: 1, name: 'Level 1', tagline: 'Start your wallet journey', dailyLimit: 25000, monthlyLimit: 200000, loanLimit: 0, depositRequired: 0, feeDiscountPct: 0, requirement: 'Default for every new account', gradient: 'from-slate-500 to-slate-700' },
-  { level: 2, name: 'Level 2', tagline: 'For verified everyday users', dailyLimit: 50000, monthlyLimit: 500000, loanLimit: 30000, depositRequired: 10000, feeDiscountPct: 5, requirement: 'Total deposits \u09F310,000 equivalent in USDT OR 50 referrals', gradient: 'from-slate-400 to-slate-600' },
+  { level: 2, name: 'Level 2', tagline: 'For verified everyday users', dailyLimit: 50000, monthlyLimit: 500000, loanLimit: 30000, depositRequired: 10000, feeDiscountPct: 5, requirement: 'Total deposits of about 82.64 USDT OR 50 referrals', gradient: 'from-slate-400 to-slate-600' },
   { level: 3, name: 'Level 3', tagline: 'Higher limits, lower fees', dailyLimit: 100000, monthlyLimit: 1000000, loanLimit: 60000, depositRequired: 50000, feeDiscountPct: 10, requirement: 'KYC verified + 20 completed transactions', gradient: 'from-amber-500 to-yellow-600' },
   { level: 4, name: 'Level 4', tagline: 'Maximum limits, priority support', dailyLimit: 250000, monthlyLimit: 2500000, loanLimit: 100000, depositRequired: 200000, feeDiscountPct: 20, requirement: 'KYC verified + 50 transactions + admin review', gradient: 'from-violet-600 to-indigo-700' },
 ];
@@ -4608,7 +4746,7 @@ async function handleDecideLoan(request, env, auth, body) {
     ).bind(loan.id, loan.user_id, Number(loan.principal), limit).run();
     if (!claim?.meta?.changes) {
       const still = await db.prepare("SELECT status FROM loans WHERE id = ?").bind(loan.id).first();
-      if (still?.status === "pending") return apiErr(request, "limit_reached", "This loan would exceed the user's current loan limit (BDT " + limit.toLocaleString("en-US") + "). It stays pending.", 400);
+      if (still?.status === "pending") return apiErr(request, "limit_reached", "This loan would exceed the user's current loan limit (" + fmtUsdtW(limit) + "). It stays pending.", 400);
       return apiErr(request, "not_pending", "Loan not pending.", 400);
     }
   } else {
@@ -4634,7 +4772,7 @@ async function handleAdminAdjust(request, env, auth, body) {
   const db = env.DB;
   if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
   const { userId, amount, title, note } = body;
-  if (!userId || !amount || !Number.isInteger(amount)) return json(request, { error: "Enter a valid amount in whole taka." }, 400);
+  if (!userId || !amount || !Number.isInteger(amount)) return json(request, { error: "Enter a valid amount." }, 400);
   if (!title) return json(request, { error: "A title is required." }, 400);
   const ag = await adminTargetGuard(request, db, auth, userId);
   if (ag) return ag;
@@ -5394,7 +5532,7 @@ async function handleAdminUserLoanLimit(request, env, auth, body) {
     const limit = Math.round(Number(body.limit));
     const settings = await getSettings(db);
     if (!isFinite(limit) || limit < 0) return json(request, { error: "Enter a valid loan limit." }, 400);
-    if (limit > settings.maxLoan) return json(request, { error: "Personal loan limit cannot exceed the global maximum loan of \u09F3" + Number(settings.maxLoan).toLocaleString("en-US") + "." }, 400);
+    if (limit > settings.maxLoan) return json(request, { error: "Personal loan limit cannot exceed the global maximum loan of " + fmtUsdtW(Number(settings.maxLoan)) + "." }, 400);
     await db.prepare("INSERT INTO platform_settings (key, value) VALUES ('user_loan_limits', json_set('{}', ?, ?)) ON CONFLICT(key) DO UPDATE SET value = json_set(platform_settings.value, ?, ?)")
       .bind(jsonPath, limit, jsonPath, limit).run();
   }
@@ -5852,6 +5990,10 @@ async function dispatchFetch(request, env, ctx) {
       if (path === "/v1/admin/overview" && request.method === "GET") {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return json(request, { ok: true, overview: await loadOverview(env.DB, false, auth) });
+      }
+      if (path === "/v1/admin/pending" && request.method === "GET") {
+        if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+        return json(request, { ok: true, pending: await loadPending(env.DB) });
       }
       if (path === "/v1/earn/quiz" && request.method === "GET") {
         return await handleEarnQuiz(request, env, auth);

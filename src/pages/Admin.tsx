@@ -1687,7 +1687,7 @@ export function AdminUserPage() {
     <div>
       {/* Sub-header sticks UNDER the AdminShell admin bar (top-16) — this page
           lives inside the admin chrome, not the customer Layout. */}
-      <header className="sticky top-16 md:top-[4.5rem] z-20 mb-4 bg-white/85 dark:bg-slate-950/85 backdrop-blur-xl border-b border-slate-200/60 dark:border-slate-800">
+      <header className="nw-user-subheader sticky top-16 md:top-[4.5rem] z-20 mb-4 bg-white/85 dark:bg-slate-950/85 backdrop-blur-xl border-b border-slate-200/60 dark:border-slate-800">
         <div className="h-14 flex items-center gap-2 sm:gap-3">
           <button onClick={() => setDrawerOpen(true)} aria-label="Open sections menu" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800 lg:hidden`}><Menu size={18} /></button>
           <button onClick={() => navigate('/admin?tab=users')} aria-label="Back to Users" className={`${iconBtnCls} bg-slate-100 dark:bg-slate-800`}><ArrowLeft size={18} /></button>
@@ -1720,7 +1720,7 @@ export function AdminUserPage() {
                 </div>
               </div>
         {drawerOpen && (
-          <div className="fixed inset-0 z-50">
+          <div className="fixed inset-0 z-50 lg:hidden">
             <div className="absolute inset-0 bg-black/50" onClick={() => setDrawerOpen(false)} />
             <div className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl overflow-y-auto p-4 lg:hidden">
               <div className="flex items-center justify-between mb-2">

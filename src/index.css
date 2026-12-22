@@ -124,6 +124,8 @@ input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
    untouched. Unlayered CSS beats Tailwind's layered utilities. */
 @media (orientation: landscape) and (max-height: 500px) {
   .nw-header-inner { height: 3.25rem; }
+  /* User-details sub-header sticks under the compacted admin bar. */
+  .nw-user-subheader { top: calc(3.25rem + env(safe-area-inset-top)); }
   .nw-bottomnav a { padding-top: 0.375rem; padding-bottom: 0.375rem; }
   .nw-bottomnav svg { width: 20px; height: 20px; }
   .nw-main { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }

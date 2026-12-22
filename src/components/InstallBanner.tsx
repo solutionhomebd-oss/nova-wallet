@@ -43,7 +43,7 @@ export default function InstallBanner() {
   const close = () => { try { sessionStorage.setItem('nw.installBannerOff', stamp) } catch { /* ignore */ } setOffStamp(stamp) }
 
   return (
-    <div className="nw-install-banner fixed z-[80] inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] sm:inset-x-auto sm:right-5 sm:w-[368px] md:right-6 lg:bottom-6 anim-fade-up">
+    <div className="nw-install-banner fixed z-[80] inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] sm:inset-x-auto sm:right-5 sm:w-[368px] md:right-6 md:bottom-[calc(5.5rem+env(safe-area-inset-bottom))] lg:bottom-6 anim-fade-up">
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 text-white p-4 shadow-2xl shadow-violet-900/40">
         <button onClick={close} aria-label="Dismiss" className="absolute top-1 right-1 inline-flex h-11 w-11 min-h-11 min-w-11 items-center justify-center rounded-full bg-white/15 hover:bg-white/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><X size={16} /></button>
         <div className="flex items-center gap-3">

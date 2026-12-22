@@ -103,13 +103,18 @@ async function adDomainReachable(snippet: string): Promise<boolean> {
     const m = snippet.match(/src\s*=\s*["'](https?:\/\/[^"']+)["']/i)
     if (m) url = m[1]
   }
-  try {
-    const ctrl = new AbortController()
-    const t = setTimeout(() => ctrl.abort(), 4000)
-    await fetch(url + (url.includes('?') ? '&' : '?') + 'nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
-    clearTimeout(t)
-    return true
-  } catch { return false }
+  // Slow networks (weak 4G) can take many seconds: generous timeout and
+  // one retry, so a slow-but-genuine user is never read as "blocked".
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const ctrl = new AbortController()
+      const t = setTimeout(() => ctrl.abort(), 12000)
+      await fetch(url + (url.includes('?') ? '&' : '?') + 'nwprobe=' + Date.now(), { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' })
+      clearTimeout(t)
+      return true
+    } catch { /* retry once before giving up */ }
+  }
+  return false
 }
 function adRenderedIn(container: HTMLElement | null, snippetMode: boolean, iframeLoaded: boolean): boolean {
   if (!container) return false
@@ -153,18 +158,32 @@ function useAdRender(active: boolean, cycle: number, snippet: string, token: str
       if (!alive || rendered) return
       const el = containerRef.current
       const loaded = !!el?.querySelector('iframe')?.dataset.nwLoaded
-      if (adRenderedIn(el, !!snippet, loaded) && (!probeDone || probeOk) && !baitBad) {
+      const renderedNow = adRenderedIn(el, !!snippet, loaded)
+      // A real ad iframe with real size IS the proof — a flaky probe or
+      // bait check must never veto it (that was the false-positive bug:
+      // slow 4G timed the probe out and genuine users saw "Ad blocked").
+      // Snippet mode is weaker (srcDoc always loads), so there we also
+      // require the ad domain to be reachable.
+      if (renderedNow && (!snippet || !probeDone || probeOk)) {
         rendered = true
         setPhase('rendered')
         beat()
         return
       }
       const elapsed = Date.now() - started
-      // Definite block: probe rejected or bait hidden, and nothing rendered.
-      if (elapsed > 2500 && ((probeDone && !probeOk) || (baitDone && baitBad))) {
+      // Blocked needs MULTIPLE independent signals: domain unreachable
+      // AND bait hidden AND still nothing rendered after a grace period.
+      if (elapsed > 6000 && probeDone && !probeOk && baitDone && baitBad) {
         clearInterval(poll); setPhase('blocked'); return
       }
-      if (elapsed > 8000) { clearInterval(poll); setPhase('blocked') }
+      // DNS-only blockers leave the bait alive but kill the ad domain and
+      // the iframe: after a long window with no render + failed probe,
+      // that is a block. Slow networks get the full window as loading.
+      if (elapsed > 20000 && probeDone && !probeOk) {
+        clearInterval(poll); setPhase('blocked'); return
+      }
+      // Absolute cap: nothing rendered for 30s at all.
+      if (elapsed > 30000) { clearInterval(poll); setPhase('blocked') }
     }, 400)
     const beats = setInterval(beat, 2000)
     return () => { alive = false; clearInterval(poll); clearInterval(beats) }
@@ -390,7 +409,10 @@ export function AdsPage() {
     setChecking(true)
     const [bait, reachable] = await Promise.all([adBaitHidden(), adDomainReachable(snippet)])
     setChecking(false)
-    if (bait || !reachable) { setBlockWarn(true); return }
+    // One bad signal is not proof (slow network, flaky probe): only stop
+    // up-front when BOTH say blocked. Otherwise start the watch and let
+    // the render verification decide — progress never advances unrendered.
+    if (bait && !reachable) { setBlockWarn(true); return }
     void startWatch()
   }
   const claim = async () => {

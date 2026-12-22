@@ -2678,7 +2678,8 @@ function generateQuizQuestions(seed, total, lang, excludeIds) {
     const q = lang === "bn" && gen.qb ? gen.qb : gen.q;
     const id = "tpl:" + ti + ":" + q;
     if (usedText.has(q) || excludeIds.has(id)) continue;
-    out.push({ id, q, options: gen.o, a: gen.a });
+    const order = shuffle(gen.o.map((_, k) => k));
+    out.push({ id, q, options: order.map((k) => gen.o[k]), a: order.indexOf(gen.a) });
     usedText.add(q);
   }
   // Bank exhausted by exclusions (very long history): top up procedurally.
@@ -2688,7 +2689,8 @@ function generateQuizQuestions(seed, total, lang, excludeIds) {
     const gen = QUIZ_TEMPLATES_SERVER[ti](rng, ri);
     const q = lang === "bn" && gen.qb ? gen.qb : gen.q;
     if (usedText.has(q)) continue;
-    out.push({ id: "tpl:" + ti + ":" + q, q, options: gen.o, a: gen.a });
+    const order = shuffle(gen.o.map((_, k) => k));
+    out.push({ id: "tpl:" + ti + ":" + q, q, options: order.map((k) => gen.o[k]), a: order.indexOf(gen.a) });
     usedText.add(q);
   }
   return shuffle(out).slice(0, total);

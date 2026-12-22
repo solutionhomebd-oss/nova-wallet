@@ -248,6 +248,10 @@ export function Notifications() {
               <Card className={`p-4 flex gap-3 items-center ${!n.read ? 'border-l-4 !border-l-violet-500' : 'opacity-75'}`}>
                 <div className="p-2.5 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 h-fit"><Bell size={17} /></div>
                 <div className="flex-1 min-w-0"><p className="font-bold text-sm">{n.title} {!n.read && <span className="ml-1 inline-block w-2 h-2 rounded-full bg-rose-500" />}</p><p className="text-sm text-slate-500">{n.body}</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">{humanLabel(t, 'cat', n.kind)} · {fmtDateLocale(n.createdAt, lang, true)}</p></div>
+                {/* Admin alerts (sent via notifyAdminsServer, link /admin?tab=…)
+                    carry a 🔴 marker on the right in the admin account only;
+                    normal user notifications stay exactly as they were. */}
+                {user?.role === 'admin' && n.link?.startsWith('/admin') && <span role="img" aria-label="Admin notification" className="shrink-0 text-sm leading-none">🔴</span>}
                 <ChevronRight size={16} className="text-slate-500 dark:text-slate-400 shrink-0" />
               </Card>
             </button>

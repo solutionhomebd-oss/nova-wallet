@@ -55,6 +55,21 @@ const LockScreen = lazy(routeLoaders.lockScreen)
 const TermsPage = lazyNamed(routeLoaders.legal, 'TermsPage')
 const PrivacyPage = lazyNamed(routeLoaders.legal, 'PrivacyPage')
 
+/** Localized Suspense fallback (App itself sits outside AppProvider,
+    so the label is read here, inside the provider). */
+function LocalizedLoader({ labelKey = 'loading' }: { labelKey?: string }) {
+  const { t } = useApp()
+  return <PageLoader label={t(labelKey)} />
+}
+
+/** Keep <html lang> in sync with the chosen UI language (screen readers,
+    hyphenation, font selection for non-Latin scripts). */
+function LangSync() {
+  const { lang } = useApp()
+  useEffect(() => { document.documentElement.lang = lang || 'en' }, [lang])
+  return null
+}
+
 /** When the device is locked, cover the whole app with the unlock screen. After a
     successful UNLOCK the app always opens on Home — never back on the page that
     happened to be open when it locked (e.g. Profile after tapping Log out). */
@@ -194,12 +209,13 @@ export default function App() {
     <AppProvider>
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
         <ScrollManager />
+        <LangSync />
         <Toasts />
         <LockGate />
         <SystemNotifier />
         <InstallBanner />
         <IdlePrefetch />
-        <Suspense fallback={<PageLoader label="Loading…" />}>
+        <Suspense fallback={<LocalizedLoader />}>
         <Routes>
           <Route path="/home" element={<Navigate to="/" replace />} />
           <Route path="/login" element={<AuthPage mode="login" />} />
@@ -246,13 +262,13 @@ export default function App() {
             <Route path="/profile" element={<Profile />} />
             </Route>
           </Route>
-          <Route path="/admin" element={<Guard admin><Suspense fallback={<PageLoader label="Loading admin…" />}><Admin /></Suspense></Guard>} />
+          <Route path="/admin" element={<Guard admin><Suspense fallback={<LocalizedLoader labelKey="loading_admin" />}><Admin /></Suspense></Guard>} />
           {/* Standalone admin pages wear the admin panel's own chrome (AdminShell),
               never the customer Layout — the admin chat showed the customer's
               bottom nav until 2026-11-23. */}
-          <Route element={<Guard admin><Suspense fallback={<PageLoader label="Loading admin…" />}><AdminShell /></Suspense></Guard>}>
+          <Route element={<Guard admin><Suspense fallback={<LocalizedLoader labelKey="loading_admin" />}><AdminShell /></Suspense></Guard>}>
             <Route path="/admin/support/:ticketId" element={<AdminSupportChatPage />} />
-            <Route path="/admin/users/:userId" element={<Suspense fallback={<PageLoader label="Loading user…" />}><AdminUserPage /></Suspense>} />
+            <Route path="/admin/users/:userId" element={<Suspense fallback={<LocalizedLoader labelKey="loading_user" />}><AdminUserPage /></Suspense>} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

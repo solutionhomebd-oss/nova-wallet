@@ -74,6 +74,80 @@ const en = {
   open_admin: 'Open Admin Panel', max_level: 'Max level', account_levels: 'Account levels', current: 'Current',
   quiz_title: 'Daily Quiz', quiz_sub_a: 'Answer', quiz_sub_b: 'questions — earn', quiz_sub_c: 'for every correct answer. One play per day.', quiz_loading: 'Loading today\'s questions…', quiz_load_error: 'Could not load the quiz. Check your connection and try again.', quiz_retry: 'Try again', quiz_submit: 'Submit answers', quiz_submitting: 'Submitting…', quiz_answer_all: 'Answer all questions', quiz_correct: 'correct', quiz_played_title: 'Already played today', quiz_played_body: 'The quiz resets tomorrow — come back then to earn again.', quiz_reward: 'Quiz reward ✓', quiz_done: 'Quiz complete', quiz_no_reward: 'No reward this time — come back tomorrow for a new chance.', quiz_earned: 'added to your balance',
   scratch_title: 'Scratch Card', scratch_sub: 'Scratch a card and win free USDT.', scratch_left: 'left today', scratch_now: 'Scratch now (free)', scratch_another: 'Scratch another', scratching: 'Scratching…', scratch_none_left: 'No scratch cards left today', scratch_win: 'Scratch & Win', scratch_no_prize: 'No prize', scratch_decided: 'Your prize is decided when you scratch', scratch_added: 'Added to your balance if you won', earn_back: 'Back to Earn', earn_won: 'You won', earn_no_prize: 'No prize this time',
+  // batch-3 UI strings (Home/Profile/Auth/Transactions/Support)
+  soon: 'Soon', coming_soon: 'Coming Soon', loading: 'Loading…', loading_admin: 'Loading admin…', loading_user: 'Loading user…',
+  show_balance: 'Show balance', hide_balance: 'Hide balance', loading_balance: 'Loading balance',
+  cash_balance: 'Cash balance', usdt_holding: 'USDT holding', crypto_value: 'Crypto value', total_available: 'Total available',
+  total_locked: 'Total locked', total_in_crypto: 'Total in crypto', staking_word: 'Staking', flexible: 'Flexible', days_word: 'days', since_word: 'since',
+  cashout_pending: 'Cash Out pending', waiting_admin_approval: 'waiting for admin approval', on_hold_team: 'on hold by the NovaWallet team',
+  other_holds: 'Other holds', other_holds_note: 'Locked funds not tied to a stake or a pending cash out — e.g. a platform or security hold. Message Support if you need this released.',
+  nothing_locked: "Nothing is locked right now. Money you stake or cash out is held here until it's released.",
+  no_crypto_yet: 'No crypto holdings yet — USDT lives under Available. Buy a coin from the Market and it will show up here.',
+  usdt_available_note: "USDT counts as available because it's a dollar stablecoin — you can spend, send or trade it right away, just like cash.",
+  pegged_note: 'pegged $1', market_unavailable: 'Market prices unavailable', market_unavailable_body: 'Live prices could not be loaded right now. Your balances are unaffected — please check back in a moment.',
+  no_news_yet: 'No news yet', no_news_yet_body: 'Market updates from the NovaWallet team will appear here.',
+  pending_word: 'Pending', daily_limit: 'Daily limit', loan_up_to: 'Loan up to', my_level_referrals: 'My Level & Referrals', referrals_word: 'referrals',
+  installed_word: 'Installed', open_tickets: 'open ticket(s)', currently_unavailable: 'Currently Unavailable',
+  support_unavailable_a: 'support is not available yet — please contact us by email:', sign_out_title: 'Sign out?',
+  sign_out_body: 'You will be signed out completely and your saved login will be removed from this device. Next time you will need your email and password to sign in again.',
+  levels_desc: 'Higher levels unlock bigger daily and loan limits with lower fees. Level 2 unlocks automatically at 82.64 USDT in total deposits or 50 referrals; Levels 3–4 are reviewed by an admin.',
+  monthly_word: 'Monthly', loan_limit: 'Loan limit', fee_discount: 'Fee discount', requirement_word: 'Requirement', deposit_requirement: 'Deposit requirement',
+  deposit_more_a: 'Deposit', deposit_more_b: 'more via Add Money to unlock this upgrade.', requirement_met: 'Requirement met — you can request this upgrade.',
+  level2_auto_note: 'Level 2 unlocks automatically — no request needed. Reach 82.64 USDT in total deposits or complete 50 referrals.',
+  track_progress: 'Track my progress', request_pending: 'Request pending…', deposit_required_first: 'Deposit required first', request_upgrade_to: 'Request upgrade to Level', pin_enter_4: 'Enter a 4-digit PIN first', pin_mismatch: 'PINs do not match yet',
+  pending_admin_review: 'pending admin review.', edit_profile_desc: "Update your photo, name and phone number. Your email and User ID can't be changed.",
+  change_photo: 'Change photo', add_photo: 'Add photo', remove_word: 'Remove', email_label: 'Email',
+  photo_note: 'Your photo shows next to your name everywhere — when people send you money, on the leaderboard, and across the app.',
+  profile_save_failed: 'Profile save failed', profile_updated: 'Profile updated', current_password: 'Current password',
+  new_password_min: 'New password (min 6)', confirm_new_password: 'Confirm new password', pw_strong: 'Strong password',
+  pw_okay: 'Okay — longer is safer (10+ characters)', pw_short: 'Too short — use at least 6 characters', pw_match: 'Passwords match', pw_no_match: "Passwords don't match yet",
+  forgot_current_pw: 'Forgot your current password? Reset it instead',
+  filters_word: 'Filters', show_more: 'Show more', tx_details: 'Transaction details', title_word: 'Title', category_word: 'Category',
+  currency_word: 'Currency', method_word: 'Method', counterparty_word: 'Counterparty', note_word: 'Note', date_word: 'Date', amount_word: 'Amount',
+  download_receipt: 'Download receipt (PDF)', copy_tx_id: 'Copy Transaction ID', tx_id_copied: 'Transaction ID copied', copy_failed: 'Copy failed',
+  unread_word: 'unread', no_notifications: 'No notifications', all_caught_up: "You're all caught up.",
+  no_news_found: 'No news found', news_not_found: 'News not found', clear_search: 'Clear search', back_to_news: 'Back to news',
+  source_attribution: 'Source attribution:', not_financial_advice: 'Market information is educational, not financial advice.',
+  st_pending: 'Pending', st_processing: 'Processing', st_completed: 'Completed', st_approved: 'Approved', st_rejected: 'Rejected',
+  st_cancelled: 'Cancelled', st_canceled: 'Cancelled', st_held: 'On hold', st_active: 'Active', st_suspended: 'Suspended', st_frozen: 'Frozen',
+  st_resolved: 'Resolved', st_unverified: 'Unverified', st_failed: 'Failed', st_expired: 'Expired',
+  cat_all: 'All', cat_add_money: 'Add Money', cat_cash_out: 'Cash Out', cat_send: 'Send', cat_receive: 'Receive', cat_referral: 'Referral',
+  cat_loan_disbursement: 'Loan disbursement', cat_loan_repayment: 'Loan repayment', cat_crypto_buy: 'Crypto buy', cat_crypto_sell: 'Crypto sell',
+  cat_adjustment: 'Adjustment', cat_direct_withdraw: 'Direct withdraw', cat_earn: 'Earn', cat_swap: 'Swap', cat_stake: 'Staking',
+  cat_unstake: 'Unstake', cat_deposit: 'Deposit', cat_withdraw: 'Withdraw', cat_loan: 'Loan', cat_support: 'Support', cat_security: 'Security',
+  cat_kyc: 'KYC', cat_upgrade: 'Upgrade', cat_trade: 'Trade', cat_info: 'Info', cat_transaction: 'Transaction',
+  reset_password: 'Reset your password', auth_login_sub: 'Your money & crypto, one global wallet.', auth_register_sub: 'Create your free account in under a minute.',
+  auth_forgot_sub: "Verify it's you and pick a new password.", finish_setup: 'Finish setting up your wallet',
+  send_code_6: 'Send 6-digit verification code', verify_finish: 'Verify & finish setup', didnt_get_it: "Didn't get it? Resend code",
+  cancel_sign_out: 'Cancel and sign out', with_email: 'With Email', with_pin: 'With PIN', verify_word: 'Verify', send_code: 'Send 6-digit code',
+  verify_code: 'Verify code', back_word: 'Back', back_to_login: 'Back to login', verify_create: 'Verify & create account', use_different_email: 'Use a different email',
+  username_available: 'Username available', username_taken: 'That username is already taken', username_rule: '3–24 characters: lowercase letters, numbers or underscore',
+  checking_availability: 'Checking availability…', phone_placeholder: '+1 555 000 1234', your_name: 'Your name',
+  secured_signin: 'Secured sign-in · Your data stays protected', code_sent_a: "We've sent a 6-digit code to", code_sent_b: 'It expires in 2 minutes.',
+  enter_code_6: 'Enter the 6-digit code', pay_binance: 'Binance deposit', pay_usdt_networks: 'USDT crypto networks', pay_bank: 'Bank transfer',
+  pay_mobile: 'Mobile money & local payments where available', welcome_back_to: 'Welcome back to', join_word: 'Join',
+  subject_word: 'Subject', select_subject: 'Select a subject', message_word: 'Message', support_reply_time: 'Chat with our support team — we usually reply within 1 hour.',
+  chat_not_available: 'Chat not available', how_was_support: 'How was your support experience?', sending_word: 'Sending…',
+  today_word: 'Today', yesterday_word: 'Yesterday', new_messages: 'New messages', support_chat: 'Support chat',
+  disabled_reason_default: 'Complete the required fields first',
+  close: 'Close', confirm: 'Confirm', back: 'Back', continue: 'Continue', copy: 'Copy', copied: 'Copied',
+  use_maximum_amount: 'Use maximum amount', dismiss_notification: 'Dismiss notification', notifications: 'Notifications',
+  notifications_unread: 'Notifications, {n} unread', update_available: 'Update available', reload: 'Reload',
+  dismiss_update_notice: 'Dismiss update notice', step_of: 'Step {current} of {total}', loading_generic: 'Loading…',
+  pin: 'PIN', one_time_code: 'One-time code', delete_last_digit: 'Delete last digit',
+  submitting: 'Submitting…', sending: 'Sending…', paying: 'Paying…', buying: 'Buying…', selling: 'Selling…', claiming: 'Claiming…',
+  recipient_receives: 'Recipient receives', trade_fee: 'Trade fee', no_separate_fee: '0.00 USDT — no separate fee',
+  price_may_differ: 'Prices move fast — the final executable price is confirmed at execution and may differ slightly from the price shown.',
+  price_stale: 'This is a cached price and may be stale — the final executable price is confirmed at execution and may differ from the price shown.',
+  you_hold_none: 'You hold no {symbol} yet — buy some before selling.', show_all_coins: 'Show all coins', no_coins_match: 'No coins match.',
+  market_price: 'Market price', market_cap: 'Market cap', you_hold: 'You hold', confirm_unstake: 'Confirm unstake',
+  keep_staking: 'Keep staking', maturity_date: 'Maturity date', total_return: 'Total return', interest_at_maturity: 'Interest at maturity',
+  over_balance: 'More than your available balance of {amount}.', save_qr: 'Save QR', saving: 'Saving…', qr_saved: 'QR code saved',
+  copy_my_address: 'Copy my address', copy_my_referral_link: 'Copy my referral link', apply_for_loan: 'Apply for a loan',
+  scratch_honest_note: 'Your prize is decided by the server the moment you draw a card — scratching only reveals it, it never changes the outcome.',
+  scratch_tap_reveal: 'Tap to reveal instead', scratch_reveal_first: 'Scratch your card to reveal', quiz_answered: 'Answered',
+  quiz_question_of: 'Question {n} of {total}', no_rewards_yet: 'No rewards yet', see_all_earn: 'See all ways to earn',
+  joining_list: 'Joining the list…', opening_install: 'Opening install…', reading_image: 'Reading image…', fee: 'Fee',
 }
 export type DictKey = keyof typeof en
 
@@ -140,6 +214,79 @@ const bn: Record<string, string> = {
   open_admin: 'অ্যাডমিন প্যানেল খুলুন', max_level: 'সর্বোচ্চ লেভেল', account_levels: 'অ্যাকাউন্ট লেভেল', current: 'বর্তমান',
   quiz_title: 'দৈনিক কুইজ', quiz_sub_a: 'উত্তর দিন', quiz_sub_b: 'টি প্রশ্নের — প্রতিটি সঠিক উত্তরে আয় করুন', quiz_sub_c: '। প্রতিদিন একবার খেলা যাবে।', quiz_loading: 'আজকের প্রশ্ন লোড হচ্ছে…', quiz_load_error: 'কুইজ লোড করা যায়নি। সংযোগ চেক করে আবার চেষ্টা করুন।', quiz_retry: 'আবার চেষ্টা করুন', quiz_submit: 'উত্তর জমা দিন', quiz_submitting: 'জমা হচ্ছে…', quiz_answer_all: 'সব প্রশ্নের উত্তর দিন', quiz_correct: 'টি সঠিক', quiz_played_title: 'আজ ইতিমধ্যে খেলেছেন', quiz_played_body: 'কুইজ আগামীকাল রিসেট হবে — তখন আবার এসে আয় করুন।', quiz_reward: 'কুইজ রিওয়ার্ড ✓', quiz_done: 'কুইজ শেষ', quiz_no_reward: 'এবার কোনো রিওয়ার্ড নেই — আগামীকাল আবার সুযোগ পাবেন।', quiz_earned: 'আপনার ব্যালেন্সে যোগ হয়েছে',
   scratch_title: 'স্ক্র্যাচ কার্ড', scratch_sub: 'কার্ড স্ক্র্যাচ করে ফ্রি USDT জিতুন।', scratch_left: 'টি বাকি আজ', scratch_now: 'এখনই স্ক্র্যাচ করুন (ফ্রি)', scratch_another: 'আরেকটি স্ক্র্যাচ করুন', scratching: 'স্ক্র্যাচ হচ্ছে…', scratch_none_left: 'আজ আর স্ক্র্যাচ কার্ড বাকি নেই', scratch_win: 'স্ক্র্যাচ করুন ও জিতুন', scratch_no_prize: 'কোনো পুরস্কার নেই', scratch_decided: 'স্ক্র্যাচ করার সময়ই আপনার পুরস্কার ঠিক হয়', scratch_added: 'জিতলে আপনার ব্যালেন্সে যোগ হবে', earn_back: 'আয়ে ফিরুন', earn_won: 'আপনি জিতেছেন', earn_no_prize: 'এবার কোনো পুরস্কার নেই',
+  soon: 'শীঘ্রই', coming_soon: 'শীঘ্রই আসছে', loading: 'লোড হচ্ছে…', loading_admin: 'অ্যাডমিন লোড হচ্ছে…', loading_user: 'ব্যবহারকারী লোড হচ্ছে…',
+  show_balance: 'ব্যালেন্স দেখান', hide_balance: 'ব্যালেন্স লুকান', loading_balance: 'ব্যালেন্স লোড হচ্ছে',
+  cash_balance: 'ক্যাশ ব্যালেন্স', usdt_holding: 'USDT হোল্ডিং', crypto_value: 'ক্রিপ্টো মূল্য', total_available: 'মোট উপলব্ধ',
+  total_locked: 'মোট লক করা', total_in_crypto: 'ক্রিপ্টোতে মোট', staking_word: 'স্টেকিং', flexible: 'ফ্লেক্সিবল', days_word: 'দিন', since_word: 'থেকে',
+  cashout_pending: 'ক্যাশ আউট অপেক্ষমাণ', waiting_admin_approval: 'অ্যাডমিন অনুমোদনের অপেক্ষায়', on_hold_team: 'NovaWallet টিমের কাছে হোল্ডে আছে',
+  other_holds: 'অন্যান্য হোল্ড', other_holds_note: 'স্টেক বা অপেক্ষমাণ ক্যাশ আউটের সঙ্গে যুক্ত নয় এমন লক করা অর্থ — যেমন প্ল্যাটফর্ম বা নিরাপত্তা হোল্ড। ছাড়াতে সাপোর্টে মেসেজ করুন।',
+  nothing_locked: 'এখন কিছুই লক করা নেই। স্টেক বা ক্যাশ আউট করা অর্থ ছাড়া না হওয়া পর্যন্ত এখানে থাকে।',
+  no_crypto_yet: 'এখনো ক্রিপ্টো হোল্ডিং নেই — USDT উপলব্ধ ব্যালেন্সে থাকে। মার্কেট থেকে কয়েন কিনলে এখানে দেখা যাবে।',
+  usdt_available_note: 'USDT একটি ডলার স্টেবলকয়েন, তাই এটি উপলব্ধ হিসেবে ধরা হয় — ক্যাশের মতোই খরচ, পাঠানো বা ট্রেড করা যায়।',
+  pegged_note: '$1-এর সঙ্গে যুক্ত', market_unavailable: 'মার্কেট মূল্য পাওয়া যাচ্ছে না', market_unavailable_body: 'এখন লাইভ মূল্য লোড করা যায়নি। আপনার ব্যালেন্সে কোনো প্রভাব পড়েনি — কিছুক্ষণ পরে আবার দেখুন।',
+  no_news_yet: 'এখনো কোনো খবর নেই', no_news_yet_body: 'NovaWallet টিমের মার্কেট আপডেট এখানে দেখা যাবে।',
+  pending_word: 'অপেক্ষমাণ', daily_limit: 'দৈনিক সীমা', loan_up_to: 'ঋণ সর্বোচ্চ', my_level_referrals: 'আমার লেভেল ও রেফারেল', referrals_word: 'রেফারেল',
+  installed_word: 'ইনস্টল করা', open_tickets: 'টি খোলা টিকিট', currently_unavailable: 'বর্তমানে অনুপলব্ধ',
+  support_unavailable_a: 'সাপোর্ট এখনো চালু হয়নি — অনুগ্রহ করে ইমেইলে যোগাযোগ করুন:', sign_out_title: 'সাইন আউট করবেন?',
+  sign_out_body: 'আপনি সম্পূর্ণ সাইন আউট হয়ে যাবেন এবং এই ডিভাইস থেকে সংরক্ষিত লগইন মুছে যাবে। পরের বার ইমেইল ও পাসওয়ার্ড দিয়ে সাইন ইন করতে হবে।',
+  levels_desc: 'উচ্চ লেভেলে বড় দৈনিক ও ঋণ সীমা এবং কম ফি পাওয়া যায়। মোট 82.64 USDT ডিপোজিট বা 50টি রেফারেলে লেভেল 2 স্বয়ংক্রিয়ভাবে খুলে যায়; লেভেল 3–4 অ্যাডমিন পর্যালোচনা করেন।',
+  monthly_word: 'মাসিক', loan_limit: 'ঋণের সীমা', fee_discount: 'ফি ছাড়', requirement_word: 'শর্ত', deposit_requirement: 'ডিপোজিটের শর্ত',
+  deposit_more_a: 'আরও', deposit_more_b: 'ডিপোজিট করুন Add Money দিয়ে এই আপগ্রেড খুলতে।', requirement_met: 'শর্ত পূরণ হয়েছে — এই আপগ্রেডের অনুরোধ করতে পারেন।',
+  level2_auto_note: 'লেভেল 2 স্বয়ংক্রিয়ভাবে খুলে যায় — অনুরোধের প্রয়োজন নেই। মোট 82.64 USDT ডিপোজিট করুন বা 50টি রেফারেল সম্পূর্ণ করুন।',
+  track_progress: 'আমার অগ্রগতি দেখুন', request_pending: 'অনুরোধ অপেক্ষমাণ…', deposit_required_first: 'আগে ডিপোজিট প্রয়োজন', request_upgrade_to: 'লেভেল আপগ্রেডের অনুরোধ করুন — লেভেল', pin_enter_4: 'আগে ৪ ডিজিটের PIN দিন', pin_mismatch: 'PIN দুটি এখনো মিলছে না',
+  pending_admin_review: 'অ্যাডমিন পর্যালোচনার অপেক্ষায়।', edit_profile_desc: 'আপনার ছবি, নাম ও ফোন নম্বর আপডেট করুন। ইমেইল ও User ID পরিবর্তন করা যায় না।',
+  change_photo: 'ছবি পরিবর্তন করুন', add_photo: 'ছবি যোগ করুন', remove_word: 'সরান', email_label: 'ইমেইল',
+  photo_note: 'আপনার ছবি সব জায়গায় নামের পাশে দেখা যায় — কেউ টাকা পাঠালে, লিডারবোর্ডে এবং পুরো অ্যাপে।',
+  profile_save_failed: 'প্রোফাইল সংরক্ষণ ব্যর্থ', profile_updated: 'প্রোফাইল আপডেট হয়েছে', current_password: 'বর্তমান পাসওয়ার্ড',
+  new_password_min: 'নতুন পাসওয়ার্ড (কমপক্ষে 6)', confirm_new_password: 'নতুন পাসওয়ার্ড নিশ্চিত করুন', pw_strong: 'শক্তিশালী পাসওয়ার্ড',
+  pw_okay: 'ঠিক আছে — লম্বা হলে আরও নিরাপদ (10+ অক্ষর)', pw_short: 'খুব ছোট — কমপক্ষে 6টি অক্ষর ব্যবহার করুন', pw_match: 'পাসওয়ার্ড মিলেছে', pw_no_match: 'পাসওয়ার্ড এখনো মিলছে না',
+  forgot_current_pw: 'বর্তমান পাসওয়ার্ড ভুলে গেছেন? পরিবর্তে রিসেট করুন',
+  filters_word: 'ফিল্টার', show_more: 'আরও দেখান', tx_details: 'লেনদেনের বিবরণ', title_word: 'শিরোনাম', category_word: 'ক্যাটাগরি',
+  currency_word: 'মুদ্রা', method_word: 'মাধ্যম', counterparty_word: 'অপর পক্ষ', note_word: 'নোট', date_word: 'তারিখ', amount_word: 'পরিমাণ',
+  download_receipt: 'রসিদ ডাউনলোড করুন (PDF)', copy_tx_id: 'লেনদেন ID কপি করুন', tx_id_copied: 'লেনদেন ID কপি হয়েছে', copy_failed: 'কপি ব্যর্থ',
+  unread_word: 'অপঠিত', no_notifications: 'কোনো নোটিফিকেশন নেই', all_caught_up: 'সব দেখা হয়ে গেছে।',
+  no_news_found: 'কোনো খবর পাওয়া যায়নি', news_not_found: 'খবর পাওয়া যায়নি', clear_search: 'সার্চ মুছুন', back_to_news: 'খবরে ফিরে যান',
+  source_attribution: 'সূত্র:', not_financial_advice: 'মার্কেট তথ্য শিক্ষামূলক, আর্থিক পরামর্শ নয়।',
+  st_pending: 'অপেক্ষমাণ', st_processing: 'প্রক্রিয়াধীন', st_completed: 'সম্পূর্ণ', st_approved: 'অনুমোদিত', st_rejected: 'প্রত্যাখ্যাত',
+  st_cancelled: 'বাতিল', st_canceled: 'বাতিল', st_held: 'হোল্ডে আছে', st_active: 'সক্রিয়', st_suspended: 'স্থগিত', st_frozen: 'ফ্রিজ করা',
+  st_resolved: 'সমাধান হয়েছে', st_unverified: 'যাচাই হয়নি', st_failed: 'ব্যর্থ', st_expired: 'মেয়াদ শেষ',
+  cat_all: 'সব', cat_add_money: 'টাকা যোগ', cat_cash_out: 'ক্যাশ আউট', cat_send: 'পাঠানো', cat_receive: 'গ্রহণ', cat_referral: 'রেফারেল',
+  cat_loan_disbursement: 'ঋণ বিতরণ', cat_loan_repayment: 'ঋণ পরিশোধ', cat_crypto_buy: 'ক্রিপ্টো কেনা', cat_crypto_sell: 'ক্রিপ্টো বিক্রি',
+  cat_adjustment: 'সমন্বয়', cat_direct_withdraw: 'সরাসরি উত্তোলন', cat_earn: 'আয়', cat_swap: 'সোয়াপ', cat_stake: 'স্টেকিং',
+  cat_unstake: 'আনস্টেক', cat_deposit: 'ডিপোজিট', cat_withdraw: 'উত্তোলন', cat_loan: 'ঋণ', cat_support: 'সাপোর্ট', cat_security: 'নিরাপত্তা',
+  cat_kyc: 'KYC', cat_upgrade: 'আপগ্রেড', cat_trade: 'ট্রেড', cat_info: 'তথ্য', cat_transaction: 'লেনদেন',
+  reset_password: 'পাসওয়ার্ড রিসেট করুন', auth_login_sub: 'আপনার টাকা ও ক্রিপ্টো, এক বৈশ্বিক ওয়ালেটে।', auth_register_sub: 'এক মিনিটের কম সময়ে ফ্রি অ্যাকাউন্ট তৈরি করুন।',
+  auth_forgot_sub: 'আপনিই যে তা যাচাই করে নতুন পাসওয়ার্ড বেছে নিন।', finish_setup: 'ওয়ালেট সেটআপ শেষ করুন',
+  send_code_6: '6-সংখ্যার যাচাই কোড পাঠান', verify_finish: 'যাচাই করে সেটআপ শেষ করুন', didnt_get_it: 'পাননি? কোড আবার পাঠান',
+  cancel_sign_out: 'বাতিল করে সাইন আউট করুন', with_email: 'ইমেইল দিয়ে', with_pin: 'PIN দিয়ে', verify_word: 'যাচাই করুন', send_code: '6-সংখ্যার কোড পাঠান',
+  verify_code: 'কোড যাচাই করুন', back_word: 'ফিরে যান', back_to_login: 'লগইনে ফিরে যান', verify_create: 'যাচাই করে অ্যাকাউন্ট তৈরি করুন', use_different_email: 'অন্য ইমেইল ব্যবহার করুন',
+  username_available: 'ইউজারনেম পাওয়া যাচ্ছে', username_taken: 'এই ইউজারনেম ইতিমধ্যে নেওয়া হয়েছে', username_rule: '3–24 অক্ষর: ছোট হাতের অক্ষর, সংখ্যা বা আন্ডারস্কোর',
+  checking_availability: 'পাওয়া যাচ্ছে কিনা দেখা হচ্ছে…', phone_placeholder: '+1 555 000 1234', your_name: 'আপনার নাম',
+  secured_signin: 'নিরাপদ সাইন-ইন · আপনার তথ্য সুরক্ষিত থাকে', code_sent_a: 'আমরা 6-সংখ্যার কোড পাঠিয়েছি', code_sent_b: '2 মিনিটে মেয়াদ শেষ হবে।',
+  enter_code_6: '6-সংখ্যার কোড দিন', pay_binance: 'Binance ডিপোজিট', pay_usdt_networks: 'USDT ক্রিপ্টো নেটওয়ার্ক', pay_bank: 'ব্যাংক ট্রান্সফার',
+  pay_mobile: 'যেখানে পাওয়া যায় মোবাইল মানি ও স্থানীয় পেমেন্ট', welcome_back_to: 'আবার স্বাগতম', join_word: 'যোগ দিন',
+  subject_word: 'বিষয়', select_subject: 'একটি বিষয় বেছে নিন', message_word: 'বার্তা', support_reply_time: 'আমাদের সাপোর্ট টিমের সঙ্গে চ্যাট করুন — সাধারণত 1 ঘণ্টার মধ্যে উত্তর দিই।',
+  chat_not_available: 'চ্যাট পাওয়া যাচ্ছে না', how_was_support: 'আপনার সাপোর্ট অভিজ্ঞতা কেমন ছিল?', sending_word: 'পাঠানো হচ্ছে…',
+  today_word: 'আজ', yesterday_word: 'গতকাল', new_messages: 'নতুন বার্তা', support_chat: 'সাপোর্ট চ্যাট',
+  disabled_reason_default: 'আগে প্রয়োজনীয় তথ্য পূরণ করুন',
+  close: 'বন্ধ করুন', confirm: 'নিশ্চিত করুন', back: 'পিছনে', continue: 'চালিয়ে যান', copy: 'কপি', copied: 'কপি হয়েছে',
+  use_maximum_amount: 'সর্বোচ্চ পরিমাণ ব্যবহার করুন', dismiss_notification: 'নোটিফিকেশন বন্ধ করুন', notifications: 'নোটিফিকেশন',
+  notifications_unread: 'নোটিফিকেশন, {n}টি অপঠিত', update_available: 'আপডেট পাওয়া যাচ্ছে', reload: 'রিলোড',
+  dismiss_update_notice: 'আপডেট নোটিস বন্ধ করুন', step_of: 'ধাপ {current} / {total}', loading_generic: 'লোড হচ্ছে…',
+  pin: 'PIN', one_time_code: 'ওয়ান-টাইম কোড', delete_last_digit: 'শেষ সংখ্যা মুছুন',
+  submitting: 'জমা দেওয়া হচ্ছে…', sending: 'পাঠানো হচ্ছে…', paying: 'পেমেন্ট করা হচ্ছে…', buying: 'কেনা হচ্ছে…', selling: 'বিক্রি করা হচ্ছে…', claiming: 'ক্লেইম করা হচ্ছে…',
+  recipient_receives: 'প্রাপক পাবেন', trade_fee: 'ট্রেড ফি', no_separate_fee: '0.00 USDT — আলাদা কোনো ফি নেই',
+  price_may_differ: 'দাম দ্রুত বদলায় — চূড়ান্ত কার্যকর দাম এক্সিকিউশনের সময় নিশ্চিত হয় এবং দেখানো দাম থেকে সামান্য আলাদা হতে পারে।',
+  price_stale: 'এটি ক্যাশ করা দাম এবং পুরনো হতে পারে — চূড়ান্ত কার্যকর দাম এক্সিকিউশনের সময় নিশ্চিত হয় এবং দেখানো দাম থেকে আলাদা হতে পারে।',
+  you_hold_none: 'আপনার কাছে এখনো কোনো {symbol} নেই — বিক্রির আগে কিছু কিনুন।', show_all_coins: 'সব কয়েন দেখান', no_coins_match: 'কোনো কয়েন মিলছে না।',
+  market_price: 'বাজার দাম', market_cap: 'মার্কেট ক্যাপ', you_hold: 'আপনার কাছে আছে', confirm_unstake: 'আনস্টেক নিশ্চিত করুন',
+  keep_staking: 'স্টেকিং চালিয়ে যান', maturity_date: 'মেয়াদ শেষের তারিখ', total_return: 'মোট রিটার্ন', interest_at_maturity: 'মেয়াদ শেষে সুদ',
+  over_balance: 'আপনার উপলব্ধ ব্যালেন্স {amount}-এর চেয়ে বেশি।', save_qr: 'QR সেভ করুন', saving: 'সেভ করা হচ্ছে…', qr_saved: 'QR কোড সেভ হয়েছে',
+  copy_my_address: 'আমার ঠিকানা কপি করুন', copy_my_referral_link: 'আমার রেফারেল লিংক কপি করুন', apply_for_loan: 'লোনের জন্য আবেদন করুন',
+  scratch_honest_note: 'কার্ড তোলার মুহূর্তেই সার্ভার আপনার পুরস্কার নির্ধারণ করে — স্ক্র্যাচ করলে শুধু তা প্রকাশ পায়, ফলাফল কখনো বদলায় না।',
+  scratch_tap_reveal: 'বরং ট্যাপ করে দেখুন', scratch_reveal_first: 'প্রকাশ করতে কার্ডটি স্ক্র্যাচ করুন', quiz_answered: 'উত্তর দেওয়া হয়েছে',
+  quiz_question_of: 'প্রশ্ন {n} / {total}', no_rewards_yet: 'এখনো কোনো পুরস্কার নেই', see_all_earn: 'আয়ের সব উপায় দেখুন',
+  joining_list: 'তালিকায় যোগ দেওয়া হচ্ছে…', opening_install: 'ইনস্টল খোলা হচ্ছে…', reading_image: 'ছবি পড়া হচ্ছে…', fee: 'ফি',
 }
 
 const es: Record<string, string> = {
@@ -407,3 +554,34 @@ const ru: Record<string, string> = {
 export const STRINGS: Record<string, Record<string, string>> = { en, es, pt, fr, hi, ru, bn }
 export const translate = (lang: string, key: string): string =>
   STRINGS[lang]?.[key] ?? en[key as DictKey] ?? key
+
+/** Scripts without Latin-style casing/letter-spacing: uppercase +
+    tracking-wide mangles Bangla/Hindi conjuncts and Cyrillic labels, so
+    small caps labels drop both for these languages. */
+export const NON_LATIN_LANGS = ['bn', 'hi', 'ru']
+export const isNonLatinLang = (lang: string) => NON_LATIN_LANGS.includes(lang)
+/** Class for small section/field labels, script-aware. */
+export const labelCls = (lang: string) => isNonLatinLang(lang) ? 'font-bold' : 'font-bold uppercase tracking-wide'
+/** Locale-aware date; the year is shown only when it is not the current
+    year, so old records never look like they happened this year. */
+export const fmtDateLocale = (iso: string, lang: string, withTime = false) => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' as const } : {}), ...(withTime ? { hour: 'numeric', minute: '2-digit' } : {}) }
+  try { return new Intl.DateTimeFormat(lang || 'en', opts).format(d) } catch { return d.toLocaleDateString('en-GB', opts) }
+}
+export const fmtTimeLocale = (iso: string, lang: string) => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  try { return new Intl.DateTimeFormat(lang || 'en', { hour: 'numeric', minute: '2-digit' }).format(d) } catch { return d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' }) }
+}
+/** Human label for a status/category enum via i18n (st_/cat_ keys),
+    falling back to a title-cased version of the raw value. */
+export const humanLabel = (t: (k: string) => string, kind: 'st' | 'cat', value: string) => {
+  const key = kind + '_' + value
+  const hit = t(key)
+  return hit !== key ? hit : value.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+}
+/** Middle-ellipsis for long addresses/IDs: keeps both ends verifiable. */
+export const middleEllipsis = (v: string, head = 10, tail = 8) =>
+  v.length > head + tail + 1 ? v.slice(0, head) + '…' + v.slice(-tail) : v

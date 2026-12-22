@@ -20,8 +20,39 @@ export function hashSecret(s: string): string {
 
 export const fmtUSD = (n: number, dec = 2) =>
   '$' + n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
-export const fmtUSDT = (n: number, dec = 2) =>
-  n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) + ' USDT'
+
+/** Canonical USDT amount formatter (B18) — the ONE formatter pages
+ *  should use for USDT amounts (store's fmtMoney/fmtAmount already
+ *  route stored BDT through fmtUsdtBdt below; don't add new ad-hoc
+ *  toFixed() amount strings in pages).
+ *
+ *  - Explicit `dec` is honoured exactly (existing callers unchanged).
+ *  - Omitted `dec` is adaptive: ≥10,000 → 0 decimals (fits cards,
+ *    e.g. "12,346 USDT"), ≥1 → 2 decimals, ≥0.01 → up to 4,
+ *    smaller non-zero → up to 6 so tiny earn/fee amounts never
+ *    render as "0.00 USDT". Zero renders "0.00 USDT".
+ *  - Non-finite input renders "0.00 USDT" instead of "NaN USDT".
+ *  Pair with `amountCls` (tabular numbers) wherever amounts align
+ *  in columns/rows so digits don't jitter between renders. */
+export const amountCls = 'tabular-nums'
+export function fmtUSDT(n: number, dec?: number): string {
+  const v = Number.isFinite(n) ? n : 0
+  if (dec != null) return v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) + ' USDT'
+  const a = Math.abs(v)
+  const [min, max] = a >= 10_000 ? [0, 0] : a >= 1 || a === 0 ? [2, 2] : a >= 0.01 ? [2, 4] : [2, 6]
+  return v.toLocaleString('en-US', { minimumFractionDigits: min, maximumFractionDigits: max }) + ' USDT'
+}
+/** Compact USDT for market cap / volume: "1.93T USDT", "138.20B USDT",
+ *  "950.00M USDT"; below 1,000 falls back to adaptive fmtUSDT.
+ *  Use instead of fmtUSDT(marketCap, 0) which prints 13-digit numbers. */
+export function fmtCompactUSDT(n: number): string {
+  const v = Number.isFinite(n) ? n : 0
+  const a = Math.abs(v)
+  if (a < 1000) return fmtUSDT(v)
+  return v.toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 2 }) + ' USDT'
+}
+/** Alias matching the fmtUSDT* naming family. */
+export const fmtUSDTCompact = fmtCompactUSDT
 /** Decimals so tiny earn rewards never render as 0.00 USDT. */
 export const usdtDecimals = (usdt: number) => { const a = Math.abs(usdt); return a === 0 || a >= 1 ? 2 : a >= 0.01 ? 4 : 6 }
 /** Stored BDT amount -> USDT display (owner rule: everything shows in USDT). */

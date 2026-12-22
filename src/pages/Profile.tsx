@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Award, Bell, Camera, Car, ChevronRight, CreditCard, Download, FileText, Fingerprint, Globe, Hash, HelpCircle, KeyRound, Lock, LogOut, Mail, MessageCircle, ScanFace, Send, ShieldCheck, Smartphone, Upload, UserRound, Loader2 } from 'lucide-react'
+import { ArrowUp, Award, Coins, Bell, Camera, Car, CheckCircle2, ChevronRight, Clock, CreditCard, Crown, Download, FileText, Fingerprint, Globe, Hash, HelpCircle, Hourglass, KeyRound, Landmark, Lock, LogOut, Mail, MessageCircle, Pencil, ScanFace, Send, ShieldCheck, Smartphone, Trash2, Upload, UserRound, Wallet, Loader2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { promptInstall } from '../lib/install'
 import { apiPost } from '../lib/api'
 import { useMarket } from '../lib/market'
 import { Avatar, Badge, Btn, Card, Input, Modal, ModalActions, ModalDesc, ModalRow, PinBoxes, Select, useConfirm } from '../components/ui'
 import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
-import { fileToScaledDataUrl, fmtUSDT, fmtDateTime, RASTER_IMAGE_ACCEPT } from '../lib/utils'
-import { LANGUAGES } from '../lib/i18n'
+import { fileToScaledDataUrl, fmtUSDT, RASTER_IMAGE_ACCEPT, usdtDecimals } from '../lib/utils'
+import { LANGUAGES, fmtDateLocale, humanLabel, isNonLatinLang, middleEllipsis } from '../lib/i18n'
+/** Stat-tile amount: no USDT suffix, fewer decimals when large, never truncated. */
+const fmtStat = (usdt: number) => usdt.toLocaleString('en-US', { minimumFractionDigits: Math.abs(usdt) >= 10000 ? 0 : usdtDecimals(usdt), maximumFractionDigits: Math.abs(usdt) >= 10000 ? 0 : usdtDecimals(usdt) })
 import { SuccessModal } from './Services'
 
 // Support contact channels. WhatsApp/Telegram are not connected yet
@@ -178,6 +180,7 @@ export default function Profile() {
     if (modal !== 'kyc') stopCam()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modal])
+  const [profileBusy, setProfileBusy] = useState(false); const [pwBusy, setPwBusy] = useState(false); const [kycBusy, setKycBusy] = useState(false); const [upgradeBusy, setUpgradeBusy] = useState(false); const [secBusy, setSecBusy] = useState('')
   if (!user) return null
   const w = walletOf(user.id)
   // Same math as the Home balance card: USDT counts as Available (pegged $1),
@@ -245,16 +248,16 @@ export default function Profile() {
         <h1 className="text-xl font-extrabold mt-3">{user.name}</h1>
         <p className="text-sm text-slate-500">@{user.username} · {user.email}</p>
         <p className="text-sm text-slate-500">{user.phone} · ID {user.id}</p>
-        <div className="flex gap-2 justify-center mt-3">
-          <Badge tone={user.kyc === 'verified' ? 'green' : user.kyc === 'pending' ? 'amber' : 'slate'}>{user.kyc === 'verified' ? '✅ ' + t('verified') : user.kyc === 'pending' ? '⏳ Pending' : t('non_kyc')}</Badge>
-          <Badge tone={user.status === 'active' ? 'green' : 'red'}>{user.status}</Badge>
-          <Badge tone="violet">{fmtMoney(totalBdtP)} {t('wallet')}</Badge>
+        <div className="flex gap-2 justify-center items-center flex-wrap mt-3">
+          <Badge tone={user.kyc === 'verified' ? 'green' : user.kyc === 'pending' ? 'amber' : 'slate'}>{user.kyc === 'verified' ? <><CheckCircle2 size={12} aria-hidden /> {t('verified')}</> : user.kyc === 'pending' ? <><Hourglass size={12} aria-hidden /> {t('pending_word')}</> : t('non_kyc')}</Badge>
+          <Badge tone={user.status === 'active' ? 'green' : 'red'}>{humanLabel(t, 'st', user.status)}</Badge>
+          <Badge tone="violet"><span className="tabular-nums whitespace-nowrap">{fmtMoney(totalBdtP)}</span> {t('wallet')}</Badge>
         </div>
         <div className="grid grid-cols-3 gap-2.5 mt-4 text-left">
           {[[t('available'), w.available + usdtBdtP], [t('locked'), w.locked], [t('in_crypto'), cryptoBdtP]].map(([l, v]) => (
             <div key={l as string} className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-3 py-2.5 min-w-0">
-              <p className="text-[11px] font-semibold text-slate-400">{l}</p>
-              <p className="font-extrabold text-sm truncate">{fmtUSDT((v as number) / db.settings.bdtPerUsd)}</p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{l}</p>
+              <p className="font-extrabold tabular-nums whitespace-nowrap text-[clamp(12px,3.8vw,14px)]" title={fmtUSDT((v as number) / db.settings.bdtPerUsd)}>{fmtStat((v as number) / db.settings.bdtPerUsd)}</p>
             </div>
           ))}
         </div>
@@ -264,44 +267,44 @@ export default function Profile() {
       <Card className="p-5 mb-4">
         <div className="flex items-center gap-3 flex-wrap">
           <div className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${db.levels.find(l => l.level === user.level)?.gradient ?? 'from-violet-600 to-indigo-700'} text-white flex flex-col items-center justify-center leading-none`}>
-            <span className="text-[9px] font-bold uppercase">{t('level')}</span><span className="text-xl font-extrabold">{user.level}</span>
+            <span className={`text-[9px] font-bold ${isNonLatinLang(lang) ? '' : 'uppercase'}`}>{t('level')}</span><span className="text-xl font-extrabold">{user.level}</span>
           </div>
           <div className="flex-1 min-w-[140px]">
             <p className="font-extrabold">{t('level')} {user.level}</p>
-            <p className="text-xs text-slate-500">{db.levels.find(l => l.level === user.level)?.tagline} · Daily limit {fmtUSDT((db.levels.find(l => l.level === user.level)?.dailyLimit ?? 0) / db.settings.bdtPerUsd)} · Loan up to {fmtUSDT((db.levels.find(l => l.level === user.level)?.loanLimit ?? 0) / db.settings.bdtPerUsd)}</p>
+            <p className="text-xs text-slate-500">{db.levels.find(l => l.level === user.level)?.tagline} · {t('daily_limit')} <span className="tabular-nums">{fmtUSDT((db.levels.find(l => l.level === user.level)?.dailyLimit ?? 0) / db.settings.bdtPerUsd)}</span> · {t('loan_up_to')} <span className="tabular-nums">{fmtUSDT((db.levels.find(l => l.level === user.level)?.loanLimit ?? 0) / db.settings.bdtPerUsd)}</span></p>
           </div>
           {user.level < 4
-            ? <Btn onClick={() => setModal('levels')}>{t('upgrade')} ⬆</Btn>
-            : <Badge tone="violet">{t('max_level')} 👑</Badge>}
+            ? <Btn className="min-h-11 shrink-0" onClick={() => setModal('levels')}>{t('upgrade')} <ArrowUp size={15} aria-hidden /></Btn>
+            : <Badge tone="violet"><Crown size={12} aria-hidden /> {t('max_level')}</Badge>}
         </div>
         {db.levelRequests.filter(r => r.userId === user.id && r.status === 'pending').map(r => (
-          <p key={r.id} className="mt-3 text-sm font-semibold text-amber-600">⏳ {t('upgrade')}: {t('level')} {r.toLevel} — pending admin review.</p>
+          <p key={r.id} className="mt-3 text-sm font-semibold text-amber-700 dark:text-amber-400 flex items-center gap-1.5"><Hourglass size={15} aria-hidden /> {t('upgrade')}: {t('level')} {r.toLevel} — {t('pending_admin_review')}</p>
         ))}
       </Card>
 
-      <Card className="p-2">
+      <Card className="p-2 lg:grid lg:grid-cols-2 lg:gap-x-2">
         {rows.map(([key, id, icon]) => (
           <button key={id} onClick={() => setModal(id)} className="w-full flex items-center gap-3 p-3.5 font-semibold text-[15px] hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-2xl text-left">
-            <span className="text-violet-600">{icon}</span> {t(key)}
+            <span className="text-violet-600 shrink-0">{icon}</span> <span className="flex-1 min-w-0">{t(key)}</span>
             {id === 'login' && <Badge tone={(devicePinSet || fingerprintSet) ? 'green' : 'slate'}>{(devicePinSet || fingerprintSet) ? t('on') : t('off')}</Badge>}
-            {id === 'kyc' && <Badge tone={user.kyc === 'verified' ? 'green' : user.kyc === 'pending' ? 'amber' : 'slate'}>{user.kyc === 'verified' ? t('verified') : user.kyc === 'pending' ? '⏳ Pending' : t('non_kyc')}</Badge>}
-            {id === 'lang' && <span className="ml-auto text-sm text-slate-400">{LANGUAGES.find(l => l.code === lang)?.native ?? 'English'}</span>}
-            <ChevronRight size={17} className="ml-auto text-slate-300" />
+            {id === 'kyc' && <Badge tone={user.kyc === 'verified' ? 'green' : user.kyc === 'pending' ? 'amber' : 'slate'}>{user.kyc === 'verified' ? t('verified') : user.kyc === 'pending' ? t('pending_word') : t('non_kyc')}</Badge>}
+            {id === 'lang' && <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">{LANGUAGES.find(l => l.code === lang)?.native ?? 'English'}</span>}
+            <ChevronRight size={17} className="ml-auto text-slate-500 dark:text-slate-400 shrink-0" />
           </button>
         ))}
       </Card>
 
       <Card className="p-2 mt-4">
         <button onClick={() => navigate('/level')} className="w-full flex items-center gap-3 p-3.5 font-semibold text-[15px] hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-2xl text-left">
-          <span className="text-violet-600"><Award size={18} /></span> My Level & Referrals
-          <span className="ml-auto text-sm font-bold text-violet-600">Level {user.level}{user.referralCount != null ? ` · ${user.referralCount} referrals` : ''}</span>
+          <span className="text-violet-600"><Award size={18} /></span> {t('my_level_referrals')}
+          <span className="ml-auto text-sm font-bold text-violet-600 whitespace-nowrap">{t('level')} {user.level}{user.referralCount != null ? ` · ${user.referralCount} ${t('referrals_word')}` : ''}</span>
         </button>
       </Card>
 
       <Card className="p-2 mt-4">
         <button onClick={() => navigate('/install')} className="w-full flex items-center gap-3 p-3.5 font-semibold text-[15px] hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-2xl text-left">
-          <span className="text-violet-600"><Download size={18} /></span> Install App
-          <span className="ml-auto text-sm font-bold text-violet-600">{appInstalled ? 'Installed ✓' : user?.appBonusAt ? 'Install App' : '$2 bonus'}</span>
+          <span className="text-violet-600"><Download size={18} /></span> {t('act_install')}
+          <span className="ml-auto text-sm font-bold text-violet-600">{appInstalled ? t('installed_word') : user?.appBonusAt ? t('act_install') : '$2 bonus'}</span>
         </button>
       </Card>
 
@@ -317,26 +320,27 @@ export default function Profile() {
         <Btn className="w-full mt-4 py-3.5" onClick={() => navigate('/support')}>{t('help_create_ticket')}</Btn>
         <div className="grid grid-cols-3 gap-2 mt-3">
           {SUPPORT_CHANNELS.map(c => c.href ? (
-            <a key={c.label} href={c.href} target="_blank" rel="noreferrer" className="flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 font-bold text-xs text-slate-600 dark:text-slate-300">
+            <a key={c.label} href={c.href} target="_blank" rel="noreferrer" className="flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 min-h-11 font-bold text-xs text-slate-600 dark:text-slate-300">
               <span className={`w-9 h-9 rounded-full ${c.cls} text-white flex items-center justify-center`}><c.icon size={17} /></span>{c.label}
             </a>
           ) : (
-            <button key={c.label} onClick={() => toast({ kind: 'error', title: 'Currently Unavailable', body: c.label + ' support is not available yet — please contact us by email: support@novawallet.pp.ua' })} className="flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 font-bold text-xs text-slate-600 dark:text-slate-300">
-              <span className={`w-9 h-9 rounded-full ${c.cls} text-white flex items-center justify-center`}><c.icon size={17} /></span>{c.label}
+            <button key={c.label} onClick={() => toast({ kind: 'error', title: t('currently_unavailable'), body: c.label + ' ' + t('support_unavailable_a') + ' support@novawallet.pp.ua' })} className="relative flex flex-col items-center gap-1.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 py-3 min-h-11 font-bold text-xs text-slate-600 dark:text-slate-300">
+              <span className={`w-9 h-9 rounded-full ${c.cls} text-white flex items-center justify-center opacity-60 grayscale`}><c.icon size={17} /></span>{c.label}
+              <span className="absolute top-1.5 right-1.5 rounded-full bg-amber-400 text-amber-950 px-1.5 py-px text-[9px] font-extrabold shadow">{t('soon')}</span>
             </button>
           ))}
         </div>
-        {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length > 0 && <p className="text-center text-xs font-semibold text-amber-600 mt-2.5">⏳ {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length} open ticket(s)</p>}
+        {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length > 0 && <p className="text-center text-xs font-semibold text-amber-700 dark:text-amber-400 mt-2.5 flex items-center justify-center gap-1.5"><Clock size={13} aria-hidden /> {db.tickets.filter(x => x.userId === user.id && x.status !== 'resolved').length} {t('open_tickets')}</p>}
       </Card>
 
       {user.role === 'admin' && <Btn className="w-full mt-4" onClick={() => navigate('/admin')}>{t('open_admin')}</Btn>}
-      <button onClick={() => confirm.confirm({ title: 'Sign out?', body: 'You will be signed out completely and your saved login will be removed from this device. Next time you will need your email and password to sign in again.', confirmLabel: 'Sign out', onConfirm: () => { signOut() } })}
+      <button onClick={() => confirm.confirm({ title: t('sign_out_title'), body: t('sign_out_body'), confirmLabel: t('sign_out'), danger: true, variant: 'danger', onConfirm: () => { signOut() } })}
         className="w-full mt-4 rounded-3xl bg-rose-50 dark:bg-rose-500/10 text-rose-600 font-bold py-4 flex items-center justify-center gap-2"><LogOut size={18} /> {t('sign_out')}</button>
       {confirm.el}
 
       <SuccessModal open={!!okModal} onClose={() => setOkModal(null)} title={okModal?.title ?? ''} rows={okModal?.rows ?? []} />
       <Modal open={modal === 'levels'} onClose={() => setModal(null)} title={t('account_levels')}>
-        <ModalDesc>Higher levels unlock bigger daily and loan limits with lower fees. Level 2 unlocks automatically at 82.64 USDT in total deposits or 50 referrals; Levels 3–4 are reviewed by an admin.</ModalDesc>
+        <ModalDesc>{t('levels_desc')}</ModalDesc>
         <div className="space-y-2.5">
           {db.levels.map(l => {
             const isCurrent = l.level === user.level
@@ -351,45 +355,45 @@ export default function Profile() {
                   <div className="flex-1"><p className="font-extrabold">{t('level')} {l.level} {isCurrent && <Badge tone="violet">{t('current')}</Badge>}</p><p className="text-xs text-slate-500">{l.tagline}</p></div>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 text-xs mt-3 text-slate-600 dark:text-slate-300">
-                  <span>Daily limit: <b>{fmtUSDT(l.dailyLimit / db.settings.bdtPerUsd)}</b></span><span>Monthly: <b>{fmtUSDT(l.monthlyLimit / db.settings.bdtPerUsd)}</b></span>
-                  <span>Loan limit: <b>{fmtUSDT(l.loanLimit / db.settings.bdtPerUsd)}</b></span><span>Fee discount: <b>{l.feeDiscountPct}%</b></span>
+                  <span>{t('daily_limit')}: <b className="tabular-nums">{fmtUSDT(l.dailyLimit / db.settings.bdtPerUsd)}</b></span><span>{t('monthly_word')}: <b className="tabular-nums">{fmtUSDT(l.monthlyLimit / db.settings.bdtPerUsd)}</b></span>
+                  <span>{t('loan_limit')}: <b className="tabular-nums">{fmtUSDT(l.loanLimit / db.settings.bdtPerUsd)}</b></span><span>{t('fee_discount')}: <b>{l.feeDiscountPct}%</b></span>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-2">Requirement: {l.requirement}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2">{t('requirement_word')}: {l.requirement}</p>
                 {isNext && (l.depositRequired ?? 0) > 0 && (
                   <div className="mt-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 p-3.5">
-                    <div className="flex justify-between gap-2 text-xs font-bold"><span>💰 Deposit requirement</span><span>{fmtUSDT(myDep / db.settings.bdtPerUsd)} / {fmtUSDT(l.depositRequired / db.settings.bdtPerUsd)}</span></div>
+                    <div className="flex justify-between gap-2 text-xs font-bold"><span className="flex items-center gap-1.5"><Wallet size={14} aria-hidden className="text-violet-600" /> {t('deposit_requirement')}</span><span className="tabular-nums whitespace-nowrap">{fmtUSDT(myDep / db.settings.bdtPerUsd)} / {fmtUSDT(l.depositRequired / db.settings.bdtPerUsd)}</span></div>
                     <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 mt-2 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 transition-all" style={{ width: Math.min(100, Math.round(myDep / l.depositRequired * 100)) + '%' }} /></div>
-                    <p className="text-[11px] text-slate-500 mt-1.5">{depShort ? `Deposit ${fmtUSDT((l.depositRequired - myDep) / db.settings.bdtPerUsd)} more via Add Money to unlock this upgrade.` : '✅ Requirement met — you can request this upgrade.'}</p>
+                    <p className="text-[11px] text-slate-500 mt-1.5">{depShort ? `${t('deposit_more_a')} ${fmtUSDT((l.depositRequired - myDep) / db.settings.bdtPerUsd)} ${t('deposit_more_b')}` : t('requirement_met')}</p>
                   </div>
                 )}
                 {isNext && l.level === 2 && (
                   <div className="mt-3 rounded-2xl bg-violet-50 dark:bg-violet-500/10 p-3.5">
-                    <p className="text-xs font-semibold text-violet-700 dark:text-violet-300">🔓 Level 2 unlocks automatically — no request needed. Reach 82.64 USDT in total deposits or complete 50 referrals.</p>
-                    <Btn variant="outline" className="w-full mt-2.5" onClick={() => { setModal(null); navigate('/level') }}>Track my progress</Btn>
+                    <p className="text-xs font-semibold text-violet-700 dark:text-violet-300 flex gap-1.5"><Lock size={14} aria-hidden className="shrink-0 mt-0.5" /><span>{t('level2_auto_note')}</span></p>
+                    <Btn variant="outline" className="w-full mt-2.5 min-h-11" onClick={() => { setModal(null); navigate('/level') }}>{t('track_progress')}</Btn>
                   </div>
                 )}
-                {isNext && l.level !== 2 && <Btn className="w-full mt-3" disabled={pending || depShort} onClick={async () => { const e = await requestUpgrade(l.level); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setOkModal({ title: 'Upgrade requested ✓', rows: [['Target', 'Level ' + l.level], ['Status', 'Pending review'], ['Note', 'An admin will review your request.']] }) } }}>{pending ? 'Request pending…' : depShort ? 'Deposit required first' : 'Request upgrade to Level ' + l.level}</Btn>}
+                {isNext && l.level !== 2 && <Btn className="w-full mt-3 min-h-11" busy={upgradeBusy} disabled={pending || depShort || upgradeBusy} title={pending ? t('request_pending') : depShort ? t('deposit_required_first') : undefined} onClick={async () => { if (upgradeBusy) return; setUpgradeBusy(true); try { const e = await requestUpgrade(l.level); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setOkModal({ title: 'Upgrade requested', rows: [['Target', t('level') + ' ' + l.level], ['Status', t('pending_word')], ['Note', t('pending_admin_review')]] }) } } finally { setUpgradeBusy(false) } }}>{pending ? t('request_pending') : depShort ? t('deposit_required_first') : t('request_upgrade_to') + ' ' + l.level}</Btn>}
               </div>
             )
           })}
         </div>
       </Modal>
       <Modal open={modal === 'edit'} onClose={() => setModal(null)} title={t('p_edit')}>
-        <ModalDesc>Update your photo, name and phone number. Your email and User ID can't be changed.</ModalDesc>
+        <ModalDesc>{t('edit_profile_desc')}</ModalDesc>
         <div className="space-y-4">
           <div className="flex flex-col items-center gap-2.5">
             <Avatar name={edit.name || user.name} size={84} photo={editPhoto} />
             <div className="flex gap-2">
-              <label className="px-3.5 py-2 rounded-xl border-2 border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"><Upload size={13} /> {editPhoto ? 'Change photo' : 'Add photo'}<input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setEditPhoto(await fileToScaledDataUrl(f, 256)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} /></label>
-              {editPhoto && <button onClick={() => setEditPhoto(undefined)} className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-500">Remove</button>}
+              <label className="px-3.5 min-h-11 rounded-xl border-2 border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"><Upload size={13} /> {editPhoto ? t('change_photo') : t('add_photo')}<input type="file" accept={RASTER_IMAGE_ACCEPT} className="hidden" onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setEditPhoto(await fileToScaledDataUrl(f, 256)) } catch (err: any) { toast({ kind: 'error', title: err?.message || 'Could not read that image' }) } }} /></label>
+              {editPhoto && <button onClick={() => setEditPhoto(undefined)} className="px-3.5 min-h-11 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400">{t('remove_word')}</button>}
             </div>
-            <p className="text-[11px] text-slate-400 text-center">Your photo shows next to your name everywhere — when people send you money, on the leaderboard, and across the app.</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">{t('photo_note')}</p>
           </div>
-          <Input label={t('full_name')} value={edit.name} onChange={e => setEdit(s => ({ ...s, name: e.target.value }))} />
-          <Input label={t('phone')} value={edit.phone} onChange={e => setEdit(s => ({ ...s, phone: e.target.value }))} />
-          <Input label="Email" value={user.email} disabled />
+          <Input label={t('full_name')} autoComplete="name" value={edit.name} onChange={e => setEdit(s => ({ ...s, name: e.target.value }))} />
+          <Input label={t('phone')} type="tel" inputMode="tel" autoComplete="tel" value={edit.phone} onChange={e => setEdit(s => ({ ...s, phone: e.target.value }))} />
+          <Input label={t('email_label')} type="email" autoComplete="email" value={user.email} disabled title={t('email_label')} />
         </div>
-        <ModalActions><Btn className="w-full py-3.5" onClick={async () => { const e = await updateProfile({ ...edit, photo: editPhoto ?? null }); if (e) return toast({ kind: 'error', title: 'Profile save failed', body: e }); setModal(null); toast({ kind: 'success', title: 'Profile updated' }) }}>{t('save_changes')}</Btn></ModalActions>
+        <ModalActions><Btn className="w-full py-3.5 min-h-11" busy={profileBusy} disabled={profileBusy} onClick={async () => { if (profileBusy) return; setProfileBusy(true); try { const e = await updateProfile({ ...edit, photo: editPhoto ?? null }); if (e) return toast({ kind: 'error', title: t('profile_save_failed'), body: e }); setModal(null); toast({ kind: 'success', title: t('profile_updated') }) } finally { setProfileBusy(false) } }}>{t('save_changes')}</Btn></ModalActions>
       </Modal>
       <Modal open={modal === 'pw'} onClose={() => setModal(null)} title={t('p_password')}>
         <div className="flex flex-col items-center text-center mb-5">
@@ -397,19 +401,19 @@ export default function Profile() {
           <ModalDesc>Choose a strong new password. You'll use it with your email to log in — and it always works as your unlock fallback.</ModalDesc>
         </div>
         <div className="space-y-4">
-          <Input label="Current password" type="password" value={pw.old} onChange={e => setPw(s => ({ ...s, old: e.target.value }))} />
+          <Input label={t('current_password')} type="password" autoComplete="current-password" value={pw.old} onChange={e => setPw(s => ({ ...s, old: e.target.value }))} />
           <div>
-            <Input label="New password (min 6)" type="password" value={pw.next} onChange={e => setPw(s => ({ ...s, next: e.target.value }))} />
-            {pw.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${pw.next.length >= 10 ? 'bg-emerald-500 w-full' : pw.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-400 mt-1.5">{pw.next.length >= 10 ? '💪 Strong password' : pw.next.length >= 6 ? '👍 Okay — longer is safer (10+ characters)' : 'Too short — use at least 6 characters'}</p></div>}
+            <Input label={t('new_password_min')} type="password" autoComplete="new-password" value={pw.next} onChange={e => setPw(s => ({ ...s, next: e.target.value }))} />
+            {pw.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${pw.next.length >= 10 ? 'bg-emerald-500 w-full' : pw.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1.5">{pw.next.length >= 10 ? t('pw_strong') : pw.next.length >= 6 ? t('pw_okay') : t('pw_short')}</p></div>}
           </div>
           <div>
-            <Input label="Confirm new password" type="password" value={pw.confirm} onChange={e => setPw(s => ({ ...s, confirm: e.target.value }))} />
+            <Input label={t('confirm_new_password')} type="password" autoComplete="new-password" value={pw.confirm} onChange={e => setPw(s => ({ ...s, confirm: e.target.value }))} />
             {pw.confirm && (pw.confirm === pw.next
-              ? <p className="text-[11px] font-bold text-emerald-500 mt-1.5">✓ Passwords match</p>
-              : <p className="text-[11px] font-bold text-rose-500 mt-1.5">✗ Passwords don't match yet</p>)}
+              ? <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1"><CheckCircle2 size={13} aria-hidden /> {t('pw_match')}</p>
+              : <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-1.5">{t('pw_no_match')}</p>)}
           </div>
-          <Btn className="w-full py-3.5" disabled={!pw.old || pw.next.length < 6 || pw.confirm !== pw.next} onClick={async () => { if (pw.next.length < 6) return toast({ kind: 'error', title: 'New password too short' }); if (pw.confirm !== pw.next) return toast({ kind: 'error', title: 'New passwords do not match' }); const e = await changePassword(pw.old, pw.next); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setPw({ old: '', next: '', confirm: '' }); toast({ kind: 'success', title: 'Password changed' }) } }}>{t('p_password')}</Btn>
-          <button onClick={() => setModal('forgot')} className="w-full text-center text-sm font-bold text-violet-600 py-1">Forgot your current password? Reset it instead →</button>
+          <Btn className="w-full py-3.5 min-h-11" busy={pwBusy} disabled={!pw.old || pw.next.length < 6 || pw.confirm !== pw.next || pwBusy} title={!pw.old ? t('current_password') : pw.next.length < 6 ? t('pw_short') : pw.confirm !== pw.next ? t('pw_no_match') : undefined} onClick={async () => { if (pwBusy) return; setPwBusy(true); try { const e = await changePassword(pw.old, pw.next); if (e) toast({ kind: 'error', title: e }); else { setModal(null); setPw({ old: '', next: '', confirm: '' }); toast({ kind: 'success', title: 'Password changed' }) } } finally { setPwBusy(false) } }}>{t('p_password')}</Btn>
+          <button onClick={() => setModal('forgot')} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('forgot_current_pw')}</button>
         </div>
       </Modal>
       <Modal open={modal === 'forgot'} onClose={() => setModal(null)} title={t('forgot_password')}>
@@ -418,57 +422,57 @@ export default function Profile() {
           <ModalDesc>Choose how you'd like to verify it's you — then set a new password. It works right away, for login and for unlocking.</ModalDesc>
         </div>
         <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 mb-5">
-          {([['email', '✉️ With Email'], ['pin', '🔢 With PIN']] as const).map(([m, l]) => (
-            <button key={m} onClick={() => setFpMethod(m)} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
+          {([['email', t('with_email')], ['pin', t('with_pin')]] as const).map(([m, l]) => (
+            <button key={m} aria-pressed={fpMethod === m} onClick={() => setFpMethod(m)} className={`min-h-11 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-600 dark:text-slate-300'}`}>{l}</button>
           ))}
         </div>
         {fpMethod === 'pin' ? (
           <div className="space-y-5">
-            <Input label="Account email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(s => ({ ...s, email: e.target.value }))} />
+            <Input label={t('email_label')} type="email" inputMode="email" autoComplete="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(s => ({ ...s, email: e.target.value }))} />
             <PinBoxes label="Transaction PIN — verify it's you" value={fp.pin} onChange={v => setFp(s => ({ ...s, pin: v }))} />
             <div>
-              <Input label="New password (min 6)" type="password" placeholder="••••••••" value={fp.next} onChange={e => setFp(s => ({ ...s, next: e.target.value }))} />
-              {fp.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${fp.next.length >= 10 ? 'bg-emerald-500 w-full' : fp.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-400 mt-1.5">{fp.next.length >= 10 ? '💪 Strong password' : fp.next.length >= 6 ? '👍 Okay — longer is safer (10+ characters)' : 'Too short — use at least 6 characters'}</p></div>}
+              <Input label={t('new_password_min')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.next} onChange={e => setFp(s => ({ ...s, next: e.target.value }))} />
+              {fp.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${fp.next.length >= 10 ? 'bg-emerald-500 w-full' : fp.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1.5">{fp.next.length >= 10 ? t('pw_strong') : fp.next.length >= 6 ? t('pw_okay') : t('pw_short')}</p></div>}
             </div>
-            <Input label="Confirm new password" type="password" placeholder="••••••••" value={fp.confirm} onChange={e => setFp(s => ({ ...s, confirm: e.target.value }))} />
+            <Input label={t('confirm_new_password')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.confirm} onChange={e => setFp(s => ({ ...s, confirm: e.target.value }))} />
             {fp.confirm && fp.next && fp.confirm !== fp.next && <p className="text-center text-sm font-bold text-rose-500">The passwords don't match yet.</p>}
             {fp.confirm && fp.confirm === fp.next && fp.next.length >= 6 && <p className="text-center text-sm font-bold text-emerald-600">✓ Passwords match — you're ready to reset.</p>}
             <div className="rounded-2xl bg-violet-50 dark:bg-violet-500/10 px-4 py-3 flex gap-2.5">
               <ShieldCheck size={17} className="text-violet-600 shrink-0 mt-0.5" />
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">For your safety, 5 wrong PIN attempts lock password reset for 5 minutes, and you'll get a security notification as soon as the password changes.</p>
             </div>
-            <Btn className="w-full py-3.5" disabled={!fp.email.trim() || fp.pin.length !== 4 || fp.next.length < 6 || fp.confirm !== fp.next || fpBusy} onClick={doResetPinP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
+            <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={!fp.email.trim() || fp.pin.length !== 4 || fp.next.length < 6 || fp.confirm !== fp.next || fpBusy} onClick={doResetPinP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
           </div>
         ) : (
           <div className="space-y-5">
-            <Input label="Account email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => { setFp(s => ({ ...s, email: e.target.value })); setFpOtpVerified(false); setFpOtp(''); setFpSent(false); setFpGrant(null) }} />
+            <Input label={t('email_label')} type="email" inputMode="email" autoComplete="email" placeholder="you@email.com" value={fp.email} onChange={e => { setFp(s => ({ ...s, email: e.target.value })); setFpOtpVerified(false); setFpOtp(''); setFpSent(false); setFpGrant(null) }} />
             {!fpSent ? (
               <>
                 <p className="text-sm text-slate-500 leading-relaxed">We'll send a <b>6-digit verification code</b> to this email address. Enter the code on the next step to prove it's you.</p>
-                <Btn className="w-full py-3.5" disabled={!fp.email.trim() || fpBusy} onClick={sendFpCodeP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : <><Mail size={17} /> Send 6-digit code</>}</Btn>
+                <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={!fp.email.trim() || fpBusy} onClick={sendFpCodeP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : <><Mail size={17} /> Send 6-digit code</>}</Btn>
               </>
             ) : (
               <>
                 <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
-                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{fp.email}</b>. It expires in 2 minutes.</p>
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">{t('code_sent_a')} <b>{fp.email}</b>. {t('code_sent_b')}</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
                 </div>
                 {!fpOtpVerified ? (
                   <>
-                    <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={fpOtp} onChange={setFpOtp} />
-                    <Btn className="w-full py-3.5" disabled={fpOtp.length !== 6 || fpBusy} onClick={verifyFpCodeP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify code'}</Btn>
-                    <button onClick={sendFpCodeP} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+                    <PinBoxes label={t('enter_code_6')} length={6} showDigits value={fpOtp} onChange={setFpOtp} />
+                    <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fpOtp.length !== 6 || fpBusy} onClick={verifyFpCodeP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify code'}</Btn>
+                    <button onClick={sendFpCodeP} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
                   </>
                 ) : (
                   <>
                     <p className="text-center text-sm font-bold text-emerald-600">✓ Email verified — choose your new password.</p>
                     <div>
-                      <Input label="New password (min 6)" type="password" placeholder="••••••••" value={fp.next} onChange={e => setFp(s => ({ ...s, next: e.target.value }))} />
-                      {fp.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${fp.next.length >= 10 ? 'bg-emerald-500 w-full' : fp.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-400 mt-1.5">{fp.next.length >= 10 ? '💪 Strong password' : fp.next.length >= 6 ? '👍 Okay — longer is safer (10+ characters)' : 'Too short — use at least 6 characters'}</p></div>}
+                      <Input label={t('new_password_min')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.next} onChange={e => setFp(s => ({ ...s, next: e.target.value }))} />
+                      {fp.next && <div className="mt-2.5"><div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden"><div className={`h-full rounded-full transition-all ${fp.next.length >= 10 ? 'bg-emerald-500 w-full' : fp.next.length >= 6 ? 'bg-amber-500 w-2/3' : 'bg-rose-500 w-1/3'}`} /></div><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1.5">{fp.next.length >= 10 ? t('pw_strong') : fp.next.length >= 6 ? t('pw_okay') : t('pw_short')}</p></div>}
                     </div>
-                    <Input label="Confirm new password" type="password" placeholder="••••••••" value={fp.confirm} onChange={e => setFp(s => ({ ...s, confirm: e.target.value }))} />
+                    <Input label={t('confirm_new_password')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.confirm} onChange={e => setFp(s => ({ ...s, confirm: e.target.value }))} />
                     {fp.confirm && fp.next && fp.confirm !== fp.next && <p className="text-center text-sm font-bold text-rose-500">The passwords don't match yet.</p>}
-                    <Btn className="w-full py-3.5" disabled={fp.next.length < 6 || fp.confirm !== fp.next || fpBusy} onClick={doResetOtpP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
+                    <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fp.next.length < 6 || fp.confirm !== fp.next || fpBusy} onClick={doResetOtpP}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
                   </>
                 )}
               </>
@@ -487,8 +491,8 @@ export default function Profile() {
         ) : user.kyc === 'pending' ? (
           <>
             <ModalDesc>{t('kyc_pending_note')}</ModalDesc>
-            <ModalRow><span className="text-sm font-semibold">{t('status')}</span><span className="float-right"><Badge tone="amber">Pending</Badge></span>
-              {user.kycDocNumber && <p className="text-xs text-slate-500 mt-1.5">{user.kycDocType === 'passport' ? t('kyc_passport') : user.kycDocType === 'driving' ? t('kyc_driving') : t('kyc_nid')} · {user.kycDocNumber}{user.kycSubmittedAt ? ' · ' + fmtDateTime(user.kycSubmittedAt) : ''}</p>}
+            <ModalRow><span className="text-sm font-semibold">{t('status')}</span><span className="float-right"><Badge tone="amber">{t('pending_word')}</Badge></span>
+              {user.kycDocNumber && <p className="text-xs text-slate-500 mt-1.5">{user.kycDocType === 'passport' ? t('kyc_passport') : user.kycDocType === 'driving' ? t('kyc_driving') : t('kyc_nid')} · {user.kycDocNumber}{user.kycSubmittedAt ? ' · ' + fmtDateLocale(user.kycSubmittedAt, lang, true) : ''}</p>}
               {(user.kycDocPhoto || user.kycFacePhoto) && <span className="flex gap-2 mt-2">{user.kycDocPhoto && <img loading="lazy" decoding="async" src={user.kycDocPhoto} alt="document" className="h-16 w-24 object-cover rounded-xl" />}{user.kycFacePhoto && <img loading="lazy" decoding="async" src={user.kycFacePhoto} alt="face" className="h-16 w-16 object-cover rounded-xl" />}</span>}</ModalRow>
             <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
           </>
@@ -497,12 +501,12 @@ export default function Profile() {
             <div className="flex items-center gap-2 mb-4">
               {[1, 2, 3].map(n => <span key={n} className={`flex-1 h-1.5 rounded-full ${kycStep >= n ? 'bg-violet-600' : 'bg-slate-200 dark:bg-slate-700'}`} />)}
             </div>
-            <p className="text-xs font-bold text-slate-400 mb-3">{t('kyc_step')} {kycStep} / 3 · {kycStep === 1 ? t('kyc_doc_type') : kycStep === 2 ? t('kyc_face_scan') : t('kyc_submit_approval')}</p>
+            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-3">{t('kyc_step')} {kycStep} / 3 · {kycStep === 1 ? t('kyc_doc_type') : kycStep === 2 ? t('kyc_face_scan') : t('kyc_submit_approval')}</p>
             {kycStep === 1 && (
               <div className="space-y-4">
                 <div className="grid grid-cols-3 gap-2">
                   {([['nid', t('kyc_nid'), CreditCard], ['passport', t('kyc_passport'), Globe], ['driving', t('kyc_driving'), Car]] as const).map(([code, label, Icon]) => (
-                    <button key={code} onClick={() => setKycDocType(code)} className={`rounded-2xl border-2 px-2 py-3.5 flex flex-col items-center gap-1.5 text-center ${kycDocType === code ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
+                    <button key={code} aria-pressed={kycDocType === code} onClick={() => setKycDocType(code)} className={`rounded-2xl border-2 px-2 py-3.5 flex flex-col items-center gap-1.5 text-center ${kycDocType === code ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
                       <Icon size={20} className="text-violet-600" /><span className="text-[11px] font-bold leading-tight">{label}</span>
                     </button>
                   ))}
@@ -512,7 +516,7 @@ export default function Profile() {
                   <p className="text-sm font-semibold mb-1.5">{t('kyc_doc_photo')}</p>
                   {kycDocPhoto ? (
                     <div className="relative"><img loading="lazy" decoding="async" src={kycDocPhoto} alt="document" className="w-full h-40 object-cover rounded-2xl" />
-                      <button onClick={() => setKycDocPhoto('')} className="absolute bottom-2 right-2 px-3 py-1.5 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
+                      <button onClick={() => setKycDocPhoto('')} className="absolute bottom-2 right-2 px-4 min-h-11 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
                   ) : (
                     <label className="flex items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-600 py-6 cursor-pointer font-bold text-sm text-violet-600">
                       <Upload size={18} /> {t('kyc_upload_photo')}
@@ -520,7 +524,7 @@ export default function Profile() {
                     </label>
                   )}
                 </div>
-                <Btn className="w-full py-3.5" disabled={kycDocNumber.trim().length < 5 || !kycDocPhoto} onClick={() => setKycStep(2)}>{t('kyc_next')}</Btn>
+                <Btn className="w-full py-3.5 min-h-11" disabled={kycDocNumber.trim().length < 5 || !kycDocPhoto} title={kycDocNumber.trim().length < 5 ? t('kyc_doc_number') : !kycDocPhoto ? t('kyc_doc_photo') : undefined} onClick={() => setKycStep(2)}>{t('kyc_next')}</Btn>
               </div>
             )}
             {kycStep === 2 && (
@@ -528,7 +532,7 @@ export default function Profile() {
                 <ModalDesc>{t('kyc_face_desc')}</ModalDesc>
                 {kycFacePhoto ? (
                   <div className="relative"><img loading="lazy" decoding="async" src={kycFacePhoto} alt="face" className="w-full h-56 object-cover rounded-2xl" />
-                    <button onClick={() => setKycFacePhoto('')} className="absolute bottom-2 right-2 px-3 py-1.5 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
+                    <button onClick={() => setKycFacePhoto('')} className="absolute bottom-2 right-2 px-4 min-h-11 rounded-full bg-slate-900/80 text-white text-xs font-bold">{t('kyc_retake')}</button></div>
                 ) : camOn ? (
                   <div className="space-y-3">
                     <video ref={videoRef} autoPlay playsInline muted className="w-full h-56 object-cover rounded-2xl bg-slate-900 -scale-x-100" />
@@ -546,7 +550,7 @@ export default function Profile() {
                 )}
                 <div className="flex gap-2">
                   <Btn variant="ghost" className="flex-1 py-3.5" onClick={() => { stopCam(); setKycStep(1) }}>{t('kyc_back')}</Btn>
-                  <Btn className="flex-1 py-3.5" disabled={!kycFacePhoto} onClick={() => setKycStep(3)}>{t('kyc_next')}</Btn>
+                  <Btn className="flex-1 py-3.5 min-h-11" disabled={!kycFacePhoto} title={!kycFacePhoto ? t('kyc_face_scan') : undefined} onClick={() => setKycStep(3)}>{t('kyc_next')}</Btn>
                 </div>
               </div>
             )}
@@ -559,7 +563,7 @@ export default function Profile() {
                 </ModalRow>
                 <div className="flex gap-2">
                   <Btn variant="ghost" className="flex-1 py-3.5" onClick={() => setKycStep(2)}>{t('kyc_back')}</Btn>
-                  <Btn className="flex-1 py-3.5" onClick={async () => { const err = await submitKyc({ docType: kycDocType, docNumber: kycDocNumber.trim(), docPhoto: kycDocPhoto, facePhoto: kycFacePhoto }); if (err) { toast({ kind: 'error', title: 'KYC submission failed', body: err }); return } setModal(null); setOkModal({ title: 'KYC submitted ✓', rows: [['Document', kycDocType], ['Status', 'Pending review'], ['Note', 'You will be notified when an admin approves it.']] }) }}>{t('kyc_submit_approval')}</Btn>
+                  <Btn className="flex-1 py-3.5 min-h-11" busy={kycBusy} disabled={kycBusy} onClick={async () => { if (kycBusy) return; setKycBusy(true); try { const err = await submitKyc({ docType: kycDocType, docNumber: kycDocNumber.trim(), docPhoto: kycDocPhoto, facePhoto: kycFacePhoto }); if (err) { toast({ kind: 'error', title: 'KYC submission failed', body: err }); return } setModal(null); setOkModal({ title: 'KYC submitted', rows: [['Document', kycDocType], ['Status', t('pending_word')], ['Note', 'You will be notified when an admin approves it.']] }) } finally { setKycBusy(false) } }}>{t('kyc_submit_approval')}</Btn>
                 </div>
               </div>
             )}
@@ -568,14 +572,14 @@ export default function Profile() {
       </Modal>
       <Modal open={modal === 'methods'} onClose={() => setModal(null)} title={t('p_methods')}>
         <ModalDesc>Link your own bank account or crypto wallet — it is saved to your account and syncs across all your devices.</ModalDesc>
-        {(user.payMethods ?? []).length === 0 && !pmForm.show && <p className="text-sm text-slate-400">No methods linked yet — add your bank account or crypto wallet.</p>}
+        {(user.payMethods ?? []).length === 0 && !pmForm.show && <p className="text-sm text-slate-500 dark:text-slate-400">No methods linked yet — add your bank account or crypto wallet.</p>}
         <div className="space-y-2.5">
           {(user.payMethods ?? []).map(m => (
             <ModalRow key={m.id}><span className="flex justify-between items-center gap-3">
-              <span className="min-w-0"><span className="block font-bold text-sm">{m.type === 'crypto' ? '₿ ' : '🏦 '}{m.label}</span><span className="block font-mono text-xs text-slate-400 break-all mt-0.5">{m.detail}</span></span>
+              <span className="min-w-0"><span className="flex items-center gap-1.5 font-bold text-sm">{m.type === 'crypto' ? <Coins size={15} aria-hidden className="text-violet-600 shrink-0" /> : <Landmark size={15} aria-hidden className="text-violet-600 shrink-0" />}{m.label}</span><span className="block font-mono text-xs text-slate-500 dark:text-slate-400 mt-0.5" title={m.detail}>{middleEllipsis(m.detail, 18, 10)}</span></span>
               <span className="flex gap-1.5 shrink-0">
-                <button onClick={() => openPmEdit(m)} aria-label={'Edit ' + m.label} className="w-8 h-8 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 text-sm font-extrabold">✎</button>
-                <button onClick={() => { removeUserPayMethod(m.id); toast({ kind: 'info', title: 'Payment method removed' }) }} aria-label={'Remove ' + m.label} className="w-8 h-8 rounded-full bg-rose-50 dark:bg-rose-500/10 text-rose-500 font-extrabold">✕</button>
+                <button onClick={() => openPmEdit(m)} aria-label={'Edit ' + m.label} className="w-11 h-11 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 flex items-center justify-center"><Pencil size={16} aria-hidden /></button>
+                <button onClick={() => { removeUserPayMethod(m.id); toast({ kind: 'info', title: 'Payment method removed' }) }} aria-label={'Remove ' + m.label} className="w-8 h-8 rounded-full bg-rose-50 dark:bg-rose-500/10 text-rose-500 font-extrabold"><Trash2 size={16} aria-hidden /></button>
               </span>
             </span></ModalRow>
           ))}
@@ -583,8 +587,8 @@ export default function Profile() {
         {pmForm.show ? (
           <div className="mt-4 rounded-3xl border-2 border-violet-200 dark:border-violet-500/30 bg-violet-50/60 dark:bg-violet-500/5 p-4 space-y-3.5">
             <Select label="Method type" value={pmForm.type} onChange={(e: any) => setPmForm(f => ({ ...f, type: e.target.value }))}>
-              <option value="bank">🏦 Bank account</option>
-              <option value="crypto">₿ Crypto wallet</option>
+              <option value="bank">Bank account</option>
+              <option value="crypto">Crypto wallet</option>
             </Select>
             <Input label="Name / label" placeholder={pmForm.type === 'bank' ? 'e.g. My BRAC Bank account' : 'e.g. My Binance wallet'} value={pmForm.label} onChange={e => setPmForm(f => ({ ...f, label: e.target.value }))} />
             {pmForm.type === 'crypto' && (
@@ -595,7 +599,7 @@ export default function Profile() {
             <Input label={pmForm.type === 'bank' ? 'Account number' : 'Wallet address'} placeholder={pmForm.type === 'bank' ? 'e.g. 1501200012345' : 'Paste your wallet address'} value={pmForm.detail} onChange={e => setPmForm(f => ({ ...f, detail: e.target.value }))} />
             <div className="flex gap-2">
               <Btn variant="ghost" className="flex-1 py-3" onClick={() => setPmForm(pmFormReset)}>Cancel</Btn>
-              <Btn className="flex-1 py-3" disabled={!pmForm.label.trim() || !pmForm.detail.trim()} onClick={() => { const composed = pmForm.type === 'crypto' ? pmForm.network + ' · ' + pmForm.detail : pmForm.detail; if (pmForm.id) { updateUserPayMethod(pmForm.id, pmForm.type, pmForm.label, composed); toast({ kind: 'success', title: 'Payment method updated', body: 'The change is saved and synced.' }) } else { addUserPayMethod(pmForm.type, pmForm.label, composed); toast({ kind: 'success', title: 'Payment method linked', body: 'It is saved to your account and syncs across devices.' }) } setPmForm(pmFormReset) }}>{pmForm.id ? 'Save changes' : 'Save method'}</Btn>
+              <Btn className="flex-1 py-3 min-h-11" disabled={!pmForm.label.trim() || !pmForm.detail.trim()} title={!pmForm.label.trim() || !pmForm.detail.trim() ? t('disabled_reason_default') : undefined} onClick={() => { const composed = pmForm.type === 'crypto' ? pmForm.network + ' · ' + pmForm.detail : pmForm.detail; if (pmForm.id) { updateUserPayMethod(pmForm.id, pmForm.type, pmForm.label, composed); toast({ kind: 'success', title: 'Payment method updated', body: 'The change is saved and synced.' }) } else { addUserPayMethod(pmForm.type, pmForm.label, composed); toast({ kind: 'success', title: 'Payment method linked', body: 'It is saved to your account and syncs across devices.' }) } setPmForm(pmFormReset) }}>{pmForm.id ? 'Save changes' : 'Save method'}</Btn>
             </div>
           </div>
         ) : (
@@ -608,10 +612,10 @@ export default function Profile() {
         <div className="space-y-2.5">
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Push notifications (this device)
             <input type="checkbox" checked={pushOn} disabled={pushBusy} onChange={e => void togglePush(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
-            <span className="block text-xs text-slate-400 mt-1">Get notified even when the app is closed — money received, approvals, support replies.</span></ModalRow>
+            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Get notified even when the app is closed — money received, approvals, support replies.</span></ModalRow>
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Transaction alerts
             <input type="checkbox" checked={emailPrefs.txEmails} onChange={e => void setTxEmails(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
-            <span className="block text-xs text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email — saved to your account.</span></ModalRow>
+            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email — saved to your account.</span></ModalRow>
           {([['market', 'Crypto market alerts'], ['promo', 'Promotions & offers']] as const).map(([k, l]) => (
             <ModalRow key={k}><label className="flex items-center justify-between font-semibold text-sm">{l}
               <input type="checkbox" checked={notifPrefs[k]} onChange={e => setNotifPref(k, e.target.checked)} className="w-5 h-5 accent-violet-600" /></label></ModalRow>
@@ -624,58 +628,58 @@ export default function Profile() {
         <div className="space-y-2.5">
           <ModalRow>
             <span className="flex items-center justify-between gap-3">
-              <span><span className="block font-bold text-sm">{user.email}</span><span className="text-xs text-slate-400">Current email address</span></span>
+              <span><span className="block font-bold text-sm">{user.email}</span><span className="text-xs text-slate-500 dark:text-slate-400">Current email address</span></span>
               {user.emailVerified ? <Badge tone="green">✓ Verified</Badge> : <Badge tone="amber">Not verified</Badge>}
             </span>
           </ModalRow>
           {ecStep === 'current' && (!ecSent ? (
             <>
               <p className="text-sm text-slate-500 leading-relaxed">Step 1 of 2 — we'll send a <b>6-digit code to your current email</b> ({user.email}) to prove it's really you.</p>
-              <Btn className="w-full py-3" disabled={ecBusy} onClick={sendEcCurrent}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Send code to current email'}</Btn>
+              <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={ecBusy} onClick={sendEcCurrent}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Send code to current email'}</Btn>
             </>
           ) : (
             <>
               <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3 text-center">
-                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 Step 1 of 2 — code sent to {user.email}. It expires in 2 minutes.</p>
+                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300"><Mail size={14} className="inline -mt-0.5 mr-1" aria-hidden />Step 1 of 2 — code sent to {user.email}. It expires in 2 minutes.</p>
               </div>
-              <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={ecCode} onChange={setEcCode} />
-              <Btn className="w-full py-3" disabled={ecCode.length !== 6 || ecBusy} onClick={verifyEcCurrent}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Verify current email'}</Btn>
-              <button onClick={sendEcCurrent} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+              <PinBoxes label={t('enter_code_6')} length={6} showDigits value={ecCode} onChange={setEcCode} />
+              <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={ecCode.length !== 6 || ecBusy} onClick={verifyEcCurrent}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Verify current email'}</Btn>
+              <button onClick={sendEcCurrent} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
             </>
           ))}
           {ecStep === 'new' && (
             <>
               <p className="text-center text-sm font-bold text-emerald-600">✓ Current email verified — step 2 of 2.</p>
               <Input label="New email address" type="email" placeholder="you@email.com" value={ecEmail} onChange={e => setEcEmail(e.target.value)} />
-              <Btn className="w-full py-3" disabled={!ecEmail.trim() || ecBusy} onClick={sendEcNew}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Send code to new email'}</Btn>
+              <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={!ecEmail.trim() || ecBusy} onClick={sendEcNew}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Send code to new email'}</Btn>
               <button onClick={() => { setEcStep('current'); setEcSent(false) }} className="w-full text-center text-sm font-bold text-slate-500">← Start over</button>
             </>
           )}
           {ecStep === 'newcode' && (
             <>
               <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3 text-center">
-                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 Step 2 of 2 — code sent to {ecEmail.trim().toLowerCase()}. It expires in 2 minutes.</p>
+                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300"><Mail size={14} className="inline -mt-0.5 mr-1" aria-hidden />Step 2 of 2 — code sent to {ecEmail.trim().toLowerCase()}. It expires in 2 minutes.</p>
               </div>
-              <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={ecCode} onChange={setEcCode} />
-              <Btn className="w-full py-3" disabled={ecCode.length !== 6 || ecBusy} onClick={confirmEc}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Confirm new email'}</Btn>
-              <button onClick={sendEcNew} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+              <PinBoxes label={t('enter_code_6')} length={6} showDigits value={ecCode} onChange={setEcCode} />
+              <Btn className="w-full py-3 min-h-11" busy={ecBusy} disabled={ecCode.length !== 6 || ecBusy} onClick={confirmEc}>{ecBusy ? <Loader2 size={16} className="animate-spin" /> : 'Confirm new email'}</Btn>
+              <button onClick={sendEcNew} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
               <button onClick={() => setEcStep('new')} className="w-full text-center text-sm font-bold text-slate-500">← Different email</button>
             </>
           )}
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Transaction emails
             <input type="checkbox" checked={emailPrefs.txEmails} onChange={e => void setTxEmails(e.target.checked)} className="w-5 h-5 accent-violet-600" /></label>
-            <span className="block text-xs text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email.</span></ModalRow>
+            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Deposit, withdrawal, send/receive and loan updates by email.</span></ModalRow>
           <ModalRow><label className="flex items-center justify-between font-semibold text-sm">Security alerts
             <input type="checkbox" checked disabled className="w-5 h-5 accent-violet-600 opacity-50" /></label>
-            <span className="block text-xs text-slate-400 mt-1">Password changes, email changes and new sign-ins — always on, for your safety.</span></ModalRow>
+            <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">Password changes, email changes and new sign-ins — always on, for your safety.</span></ModalRow>
         </div>
       </Modal>
       <Modal open={modal === 'sessions'} onClose={() => setModal(null)} title={t('p_sessions')}>
         <ModalDesc>Devices currently signed in to your account. Signing a device out here ends its access right away — it will have to log in again.</ModalDesc>
         <div className="space-y-2.5">
-          {(db.sessions ?? []).length === 0 ? user.sessions.map(s => <ModalRow key={s.id}><span className="flex justify-between items-center gap-3"><span><span className="block font-bold text-sm">{s.device}</span><span className="text-xs text-slate-400">Last login {new Date(user.lastLogin).toLocaleString('en-GB')}</span></span>{s.current && <Badge tone="green">This device</Badge>}</span></ModalRow>)
+          {(db.sessions ?? []).length === 0 ? user.sessions.map(s => <ModalRow key={s.id}><span className="flex justify-between items-center gap-3"><span><span className="block font-bold text-sm">{s.device}</span><span className="text-xs text-slate-500 dark:text-slate-400">Last login {fmtDateLocale(user.lastLogin, lang, true)}</span></span>{s.current && <Badge tone="green">This device</Badge>}</span></ModalRow>)
           : (db.sessions ?? []).map(s => { const isCurrent = (() => { try { return localStorage.getItem('nova.sessionId') === s.id } catch { return false } })(); return (
-            <ModalRow key={s.id}><span className="flex justify-between items-center gap-3"><span className="min-w-0"><span className="block font-bold text-sm truncate">{s.device || 'Unknown device'}</span><span className="block text-xs text-slate-400">{s.ip ? s.ip + ' · ' : ''}Signed in {fmtDateTime(s.createdAt)}{s.lastSeenAt ? ' · Active ' + fmtDateTime(s.lastSeenAt) : ''}</span></span>{isCurrent ? <Badge tone="green">This device</Badge> : <Btn variant="outline" className="!py-1.5 !px-3 !text-xs shrink-0" onClick={async () => { const e = await revokeSession(s.id); if (e) toast({ kind: 'error', title: e }); else toast({ kind: 'success', title: 'Device signed out', body: s.device || '' }) }}>Sign out</Btn>}</span></ModalRow>
+            <ModalRow key={s.id}><span className="flex justify-between items-center gap-3"><span className="min-w-0"><span className="block font-bold text-sm truncate">{s.device || 'Unknown device'}</span><span className="block text-xs text-slate-500 dark:text-slate-400">{s.ip ? s.ip + ' · ' : ''}Signed in {fmtDateLocale(s.createdAt, lang, true)}{s.lastSeenAt ? ' · Active ' + fmtDateLocale(s.lastSeenAt, lang, true) : ''}</span></span>{isCurrent ? <Badge tone="green">This device</Badge> : <Btn variant="outline" className="shrink-0 min-h-11" busy={secBusy === 'sess-' + s.id} disabled={!!secBusy} onClick={async () => { setSecBusy('sess-' + s.id); try { const e = await revokeSession(s.id); if (e) toast({ kind: 'error', title: e }); else toast({ kind: 'success', title: 'Device signed out', body: s.device || '' }) } finally { setSecBusy('') } }}>Sign out</Btn>}</span></ModalRow>
           ) })}
         </div>
         <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
@@ -718,13 +722,13 @@ export default function Profile() {
                       {pinValConfirm.length === 4 && pinVal.length === 4 && pinValConfirm !== pinVal && <p className="text-center text-sm font-bold text-rose-500">PINs don't match yet.</p>}
                       <div className="flex gap-2">
                         <Btn variant="ghost" className="flex-1 py-3" onClick={() => { setPinEdit(false); setPinVal(''); setPinValConfirm('') }}>Cancel</Btn>
-                        <Btn className="flex-1 py-3" disabled={pinVal.length !== 4 || pinValConfirm !== pinVal} onClick={async () => { const e = await setDevicePin(pinVal); if (e) return toast({ kind: 'error', title: e }); setPinEdit(false); setPinVal(''); setPinValConfirm(''); toast({ kind: 'success', title: 'Login PIN saved on this device', body: 'Next time you can unlock in seconds.' }) }}>Save PIN</Btn>
+                        <Btn className="flex-1 min-h-11" disabled={pinVal.length !== 4 || pinValConfirm !== pinVal} title={pinVal.length !== 4 ? t('pin_enter_4') : pinValConfirm !== pinVal ? t('pin_mismatch') : undefined} onClick={async () => { const e = await setDevicePin(pinVal); if (e) return toast({ kind: 'error', title: e }); setPinEdit(false); setPinVal(''); setPinValConfirm(''); toast({ kind: 'success', title: 'Login PIN saved on this device', body: 'Next time you can unlock in seconds.' }) }}>Save PIN</Btn>
                       </div>
                     </div>
                   ) : (
                     <div className="flex gap-2 mt-3.5">
-                      <Btn className="!py-2.5 flex-1" onClick={() => { setPinEdit(true); setPinVal(''); setPinValConfirm('') }}>{devicePinSet ? 'Change PIN' : 'Set up PIN — 10 seconds'}</Btn>
-                      {devicePinSet && <Btn variant="ghost" className="!py-2.5" onClick={() => { clearDevicePin(); toast({ kind: 'success', title: 'Login PIN removed from this device' }) }}>Remove</Btn>}
+                      <Btn className="flex-1 min-h-11" onClick={() => { setPinEdit(true); setPinVal(''); setPinValConfirm('') }}>{devicePinSet ? 'Change PIN' : 'Set up PIN — 10 seconds'}</Btn>
+                      {devicePinSet && <Btn variant="ghost" className="min-h-11" onClick={() => { clearDevicePin(); toast({ kind: 'success', title: 'Login PIN removed from this device' }) }}>Remove</Btn>}
                     </div>
                   )}
                 </div>
@@ -735,9 +739,9 @@ export default function Profile() {
                     {fingerprintSet ? <Badge tone="green">On</Badge> : <Badge tone="slate">Off</Badge>}
                   </div>
                   <div className="flex gap-2 mt-3.5">
-                    {!fingerprintSet && appInstalled && <Btn className="!py-2.5 flex-1" onClick={async () => { const e = await setupFingerprint(); if (e) return toast({ kind: 'error', title: e }); toast({ kind: 'success', title: 'Fingerprint unlock is on', body: 'Unlock this device with one touch. Your password still protects sign-in.' }) }}><Fingerprint size={16} /> Set up fingerprint</Btn>}
-                    {!fingerprintSet && !appInstalled && <Btn className="!py-2.5 flex-1" onClick={doInstall}><Smartphone size={16} /> Install the app first</Btn>}
-                    {fingerprintSet && <Btn variant="ghost" className="!py-2.5 flex-1" onClick={() => { clearFingerprint(); toast({ kind: 'success', title: 'Fingerprint removed from this device' }) }}>Remove fingerprint</Btn>}
+                    {!fingerprintSet && appInstalled && <Btn className="flex-1 min-h-11" busy={secBusy === 'fp'} disabled={!!secBusy} onClick={async () => { setSecBusy('fp'); const e = await setupFingerprint(); setSecBusy(''); if (e) return toast({ kind: 'error', title: e }); toast({ kind: 'success', title: 'Fingerprint unlock is on', body: 'Unlock this device with one touch. Your password still protects sign-in.' }) }}><Fingerprint size={16} /> Set up fingerprint</Btn>}
+                    {!fingerprintSet && !appInstalled && <Btn className="flex-1 min-h-11" onClick={doInstall}><Smartphone size={16} /> Install the app first</Btn>}
+                    {fingerprintSet && <Btn variant="ghost" className="flex-1 min-h-11" onClick={() => { clearFingerprint(); toast({ kind: 'success', title: 'Fingerprint removed from this device' }) }}>Remove fingerprint</Btn>}
                   </div>
                 </div>
               </div>
@@ -754,7 +758,7 @@ export default function Profile() {
         <ModalDesc>{t('language_choose')}</ModalDesc>
         <div className="space-y-2.5">
           {LANGUAGES.map(l => (
-            <button key={l.code} onClick={() => { setLanguage(l.code); toast({ kind: 'success', title: t('language_set') + ': ' + l.native }) }}
+            <button key={l.code} aria-pressed={lang === l.code} onClick={() => { setLanguage(l.code); toast({ kind: 'success', title: t('language_set') + ': ' + l.native }) }}
               className={`w-full flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left ${lang === l.code ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
               <span className="flex-1"><span className="block font-bold">{l.native}</span><span className="text-xs text-slate-500">{l.label}</span></span>
               {lang === l.code && <Badge tone="violet">{t('current')}</Badge>}

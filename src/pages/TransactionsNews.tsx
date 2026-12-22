@@ -1,21 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Link, useParams } from 'react-router-dom'
-import { Bell, Copy, FileText, Search, X , CheckCheck, ChevronRight } from 'lucide-react'
+import { ArrowLeft, Bell, CalendarDays, ChevronDown, Copy, FileText, PenLine, Search, SlidersHorizontal, X, CheckCheck, ChevronRight } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Badge, Btn, Card, Empty, Modal, NewsLogo, TxDirIcon, statusTone } from '../components/ui'
-import { byNewest, escapeHtml, fmtDate, fmtDateTime, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { byNewest, escapeHtml, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { fmtDateLocale, humanLabel, labelCls } from '../lib/i18n'
 import { PageHead } from './Services'
 import type { Tx } from '../lib/types'
 
 const CATS = ['all', 'add_money', 'cash_out', 'send', 'receive', 'referral', 'loan_disbursement', 'loan_repayment', 'crypto_buy', 'crypto_sell', 'adjustment', 'direct_withdraw', 'earn', 'swap']
-const catLabel = (c: string) => c.replace(/_/g, ' ')
+const catLabel = (t: (k: string) => string, c: string) => humanLabel(t, 'cat', c)
 
 export function Transactions() {
-  const { user, db, t, fmtMoney, toast } = useApp()
-  const copyTxId = async (id: string) => { try { await navigator.clipboard.writeText(id); toast({ kind: 'success', title: 'Transaction ID copied', body: id }) } catch { toast({ kind: 'error', title: 'Copy failed', body: id }) } }
+  const { user, db, t, fmtMoney, toast, lang } = useApp()
+  const copyTxId = async (id: string) => { try { await navigator.clipboard.writeText(id); toast({ kind: 'success', title: t('tx_id_copied'), body: id }) } catch { toast({ kind: 'error', title: t('copy_failed'), body: id }) } }
   const [q, setQ] = useState(''); const [cat, setCat] = useState('all'); const [status, setStatus] = useState('all')
   const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [sel, setSel] = useState<Tx | null>(null)
+  const [filtersOpen, setFiltersOpen] = useState(false); const [visible, setVisible] = useState(30)
   // Deep link from a notification: /transactions?tx=<id> opens that transaction's detail.
   const [deepTx] = useState(() => { try { return new URLSearchParams(window.location.search).get('tx') } catch { return null } })
   useEffect(() => {
@@ -30,6 +32,7 @@ export function Transactions() {
     .filter(t => !q || t.id.toLowerCase().includes(q.toLowerCase()) || t.title.toLowerCase().includes(q.toLowerCase()))
     .filter(t => !from || t.createdAt >= from)
     .filter(t => !to || t.createdAt <= to + 'T23:59'), [db.txs, user, q, cat, status, from, to])
+  const t2 = t
   const printReceipt = (t: Tx) => {
     const w = window.open('', '_blank'); if (!w) return
     // EVERY interpolated value is HTML-escaped: title/note/counterparty are
@@ -38,11 +41,11 @@ export function Transactions() {
     const e = escapeHtml
     const dir = txDirection(t.category, t.amount)
     const rows: [string, string][] = [
-      ['Transaction ID', t.id], ['Title', t.title], ['Category', catLabel(t.category)],
-      ['Fee', fmtMoney(t.fee)], ['Status', t.status], ['Date', new Date(t.createdAt).toLocaleString()],
-      ...(t.counterparty ? [['Counterparty', t.counterparty] as [string, string]] : []),
-      ...(t.method ? [['Method', t.method] as [string, string]] : []),
-      ...(t.note ? [['Note', t.note] as [string, string]] : []),
+      [t2('transaction_id'), t.id], [t2('title_word'), t.title], [t2('category_word'), catLabel(t2, t.category)],
+      [t2('fee'), fmtMoney(t.fee)], [t2('status'), humanLabel(t2, 'st', t.status)], [t2('date_word'), fmtDateLocale(t.createdAt, lang, true)],
+      ...(t.counterparty ? [ [t2('counterparty_word'), t.counterparty] as [string, string]] : []),
+      ...(t.method ? [ [t2('method_word'), t.method] as [string, string]] : []),
+      ...(t.note ? [ [t2('note_word'), t.note] as [string, string]] : []),
     ]
     w.document.write(`<html><head><title>Receipt ${e(t.id)}</title><style>body{font-family:sans-serif;padding:40px;color:#111}h1{color:#6d28d9}table{width:100%;border-collapse:collapse}td{padding:8px;border-bottom:1px solid #eee}</style></head><body><h1>NovaWallet — Transaction Receipt</h1><table>
       ${rows.map(([k, v]) => `<tr><td>${e(k)}</td><td>${k === 'Transaction ID' ? '<b>' + e(v) + '</b>' : e(v)}</td></tr>`).join('')}
@@ -54,64 +57,73 @@ export function Transactions() {
     <div>
       <PageHead title={t('tx_title')} sub={t('tx_sub')} />
       <div className="relative mb-3">
-        <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder={t('search_tx')} className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/70 pl-10 pr-4 py-3 text-[15px] outline-none focus:ring-2 focus:ring-violet-500" />
+        <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+        <input value={q} onChange={e => { setQ(e.target.value); setVisible(30) }} placeholder={t('search_tx')} autoComplete="off" className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/70 pl-10 pr-12 py-3 text-base outline-none focus:ring-2 focus:ring-violet-500" />
+        {q && <button onClick={() => setQ('')} aria-label={t('clear_search')} className="absolute right-1 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center rounded-full text-slate-500"><X size={17} /></button>}
       </div>
       <div className="flex gap-2 overflow-x-auto no-scrollbar mb-3 -mx-4 px-4">
-        {CATS.map(c => <button key={c} onClick={() => setCat(c)} className={`shrink-0 px-3.5 py-2 rounded-full text-xs font-bold capitalize ${cat === c ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500'}`}>{catLabel(c)}</button>)}
+        {CATS.map(c => <button key={c} aria-pressed={cat === c} onClick={() => { setCat(c); setVisible(30) }} className={`shrink-0 px-4 min-h-11 rounded-full text-xs font-bold ${cat === c ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>{catLabel(t, c)}</button>)}
       </div>
-      <Card className="p-4 mb-4 space-y-3">
+      {(() => { const activeCount = (status !== 'all' ? 1 : 0) + (from ? 1 : 0) + (to ? 1 : 0); return (
+      <button onClick={() => setFiltersOpen(o => !o)} aria-expanded={filtersOpen} className="w-full mb-3 flex items-center gap-2 min-h-11 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 text-sm font-bold text-slate-700 dark:text-slate-200">
+        <SlidersHorizontal size={16} aria-hidden className="text-violet-600" /> {t('filters_word')}
+        {activeCount > 0 && <span className="rounded-full bg-violet-600 text-white text-[11px] font-extrabold min-w-5 h-5 px-1 inline-flex items-center justify-center">{activeCount}</span>}
+        <ChevronDown size={16} aria-hidden className={`ml-auto transition-transform ${filtersOpen ? 'rotate-180' : ''}`} />
+      </button>) })()}
+      {filtersOpen && <Card className="p-4 mb-4 space-y-3">
         <label className="block">
-          <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">{t('status')}</span>
-          <select value={status} onChange={e => setStatus(e.target.value)} className="w-full min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-violet-500"><option value="all">{t('all_status')}</option>{['pending', 'processing', 'completed', 'approved', 'rejected'].map(s2 => <option key={s2}>{s2}</option>)}</select>
+          <span className={`block text-[11px] ${labelCls(lang)} text-slate-500 dark:text-slate-400 mb-1.5`}>{t('status')}</span>
+          <select value={status} onChange={e => { setStatus(e.target.value); setVisible(30) }} className="w-full min-w-0 min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-base outline-none focus:ring-2 focus:ring-violet-500"><option value="all">{t('all_status')}</option>{['pending', 'processing', 'completed', 'approved', 'rejected', 'held', 'cancelled'].map(s2 => <option key={s2} value={s2}>{humanLabel(t, 'st', s2)}</option>)}</select>
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="block min-w-0">
-            <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">{t('from')}</span>
-            <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="w-full min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-violet-500" />
+            <span className={`block text-[11px] ${labelCls(lang)} text-slate-500 dark:text-slate-400 mb-1.5`}>{t('from')}</span>
+            <input type="date" value={from} onChange={e => { setFrom(e.target.value); setVisible(30) }} className="w-full min-w-0 min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-base outline-none focus:ring-2 focus:ring-violet-500" />
           </label>
           <label className="block min-w-0">
-            <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-400 mb-1.5">{t('to')}</span>
-            <input type="date" value={to} onChange={e => setTo(e.target.value)} className="w-full min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-violet-500" />
+            <span className={`block text-[11px] ${labelCls(lang)} text-slate-500 dark:text-slate-400 mb-1.5`}>{t('to')}</span>
+            <input type="date" value={to} onChange={e => { setTo(e.target.value); setVisible(30) }} className="w-full min-w-0 min-h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-base outline-none focus:ring-2 focus:ring-violet-500" />
           </label>
         </div>
         {(cat !== 'all' || status !== 'all' || from || to || q) && (
-          <button onClick={() => { setCat('all'); setStatus('all'); setFrom(''); setTo(''); setQ('') }} className="inline-flex items-center gap-1 text-xs font-bold text-rose-500"><X size={13} /> Clear all filters</button>
+          <button onClick={() => { setCat('all'); setStatus('all'); setFrom(''); setTo(''); setQ(''); setVisible(30) }} className="inline-flex items-center gap-1 min-h-11 px-2 -mx-2 text-xs font-bold text-rose-600 dark:text-rose-400"><X size={13} /> {t('clear_filters')}</button>
         )}
-      </Card>
-      <p className="text-xs font-semibold text-slate-400 mb-3">{mine.length} {t('nav_transactions').toLowerCase()} {t('found')}</p>
+      </Card>}
+      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3" aria-live="polite">{mine.length} {t('nav_transactions')} {t('found')}</p>
       {mine.length === 0 ? <Card><Empty title={t('no_tx_match')} body={t('clear_filters')} /></Card> : (
-        <div className="space-y-2.5">
-          {mine.map(t => (
+        <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-2.5 lg:space-y-0">
+          {mine.slice(0, visible).map(t => (
             <button key={t.id} onClick={() => setSel(t)} className="w-full text-left">
               <Card className="p-4 hover:border-violet-300 transition">
                 <div className="flex items-start gap-3">
                   <TxDirIcon dir={txDirection(t.category, t.amount)} />
                   <div className="flex-1 min-w-0">
                     <p className="font-bold truncate">{t.title}</p>
-                    <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
-                      <span>{fmtDateTime(t.createdAt)}</span>·<Badge tone="slate">{catLabel(t.category)}</Badge>
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
+                      <span>{fmtDateLocale(t.createdAt, lang, true)}</span>
+                      {!t.title.toLowerCase().includes(catLabel(t2, t.category).toLowerCase()) && <Badge tone="slate">{catLabel(t2, t.category)}</Badge>}
                     </p>
-                    <p className="text-[11px] text-slate-400 font-mono mt-1 truncate">{t.id}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-1 truncate">{t.id}</p>
                   </div>
-                  <div className="text-right shrink-0"><p className={`font-extrabold ${txAmountCls(txDirection(t.category, t.amount))}`}>{txSign(txDirection(t.category, t.amount))}{fmtMoney(Math.abs(t.amount))}</p><div className="mt-1"><Badge tone={statusTone(t.status)}>{t.status}</Badge></div></div>
+                  <div className="text-right shrink-0"><p className={`font-extrabold tabular-nums whitespace-nowrap text-[clamp(13px,4vw,16px)] ${txAmountCls(txDirection(t.category, t.amount))}`}>{txSign(txDirection(t.category, t.amount))}{fmtMoney(Math.abs(t.amount))}</p><div className="mt-1"><Badge tone={statusTone(t.status)}>{humanLabel(t2, 'st', t.status)}</Badge></div></div>
                 </div>
               </Card>
             </button>
           ))}
         </div>
       )}
-      <Modal open={!!sel} onClose={() => setSel(null)} title="Transaction details">
+      {mine.length > visible && <Btn variant="outline" className="w-full mt-3 min-h-11" onClick={() => setVisible(v => v + 30)}>{t('show_more')} ({mine.length - visible})</Btn>}
+      <Modal open={!!sel} onClose={() => setSel(null)} title={t('tx_details')}>
         {sel && (
           <div className="space-y-4">
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-2 text-sm">
-              <div className="flex justify-between gap-4 items-center"><span className="text-slate-500">Transaction ID</span><span className="flex items-center gap-1.5"><span className="font-bold font-mono text-right">{sel.id}</span><button onClick={() => copyTxId(sel.id)} title="Copy Transaction ID" className="p-1.5 rounded-lg bg-violet-100 dark:bg-violet-500/15 text-violet-600"><Copy size={13} /></button></span></div>
-              {[['Title', sel.title], ['Category', catLabel(sel.category)], ['Fee', fmtMoney(sel.fee)], ['Currency', 'USDT'], ['Status', sel.status], ['Method', sel.method ?? '—'], ['Counterparty', sel.counterparty ?? '—'], ['Note', sel.note ?? '—'], ['Date', fmtDateTime(sel.createdAt)]].map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-4"><span className="text-slate-500 capitalize">{k}</span><span className="font-bold text-right capitalize">{v}</span></div>
+              <div className="flex justify-between gap-4 items-center"><span className="text-slate-500 dark:text-slate-400">{t('transaction_id')}</span><span className="flex items-center gap-1.5"><span className="font-bold font-mono text-right">{sel.id}</span><button onClick={() => copyTxId(sel.id)} title={t('copy_tx_id')} aria-label={t('copy_tx_id')} className="w-11 h-11 -my-2.5 flex items-center justify-center rounded-lg bg-violet-100 dark:bg-violet-500/15 text-violet-600"><Copy size={15} /></button></span></div>
+              {[[t('title_word'), sel.title], [t('category_word'), catLabel(t, sel.category)], [t('fee'), fmtMoney(sel.fee)], [t('currency_word'), 'USDT'], [t('status'), humanLabel(t, 'st', sel.status)], [t('method_word'), sel.method ?? '—'], [t('counterparty_word'), sel.counterparty ?? '—'], [t('note_word'), sel.note ?? '—'], [t('date_word'), fmtDateLocale(sel.createdAt, lang, true)]].map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-4"><span className="text-slate-500 dark:text-slate-400">{k}</span><span className="font-bold text-right">{v}</span></div>
               ))}
-              <div className="flex justify-between gap-4 border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">Amount</span><span className={`font-extrabold text-right ${txAmountCls(txDirection(sel.category, sel.amount))}`}>{txSign(txDirection(sel.category, sel.amount))}{fmtMoney(Math.abs(sel.amount))}</span></div>
+              <div className="flex justify-between gap-4 border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500 dark:text-slate-400">{t('amount_word')}</span><span className={`font-extrabold text-right tabular-nums whitespace-nowrap ${txAmountCls(txDirection(sel.category, sel.amount))}`}>{txSign(txDirection(sel.category, sel.amount))}{fmtMoney(Math.abs(sel.amount))}</span></div>
             </div>
-            <Btn className="w-full" onClick={() => printReceipt(sel)}><FileText size={16} /> Download receipt (PDF)</Btn>
+            <Btn className="w-full min-h-11" onClick={() => printReceipt(sel)}><FileText size={16} /> {t('download_receipt')}</Btn>
           </div>
         )}
       </Modal>
@@ -121,60 +133,68 @@ export function Transactions() {
 
 const NEWS_CATS = ['All', 'Bitcoin', 'Ethereum', 'Market Analysis', 'Blockchain', 'Trading']
 export function NewsList() {
-  const { db, t } = useApp()
-  const [q, setQ] = useState(''); const [cat, setCat] = useState('All')
+  const { db, t, lang } = useApp()
+  const [q, setQ] = useState(''); const [cat, setCat] = useState('All'); const [visible, setVisible] = useState(30)
   const list = db.news.filter(n => (cat === 'All' || n.category === cat) && (n.title + n.excerpt).toLowerCase().includes(q.toLowerCase()))
   const featured = list.find(n => n.featured)
   return (
     <div>
       <PageHead title={t('news_title')} sub={t('news_sub')} />
       <div className="relative mb-3">
-        <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder={t('search_news')} className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/70 pl-10 pr-4 py-3 outline-none focus:ring-2 focus:ring-violet-500" />
+        <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+        <input value={q} onChange={e => { setQ(e.target.value); setVisible(30) }} placeholder={t('search_news')} autoComplete="off" className="w-full rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/70 pl-10 pr-12 py-3 text-base outline-none focus:ring-2 focus:ring-violet-500" />
+        {q && <button onClick={() => setQ('')} aria-label={t('clear_search')} className="absolute right-1 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center rounded-full text-slate-500"><X size={17} /></button>}
       </div>
       <div className="flex gap-2 overflow-x-auto no-scrollbar mb-4">
-        {NEWS_CATS.map(c => <button key={c} onClick={() => setCat(c)} className={`shrink-0 px-3.5 py-2 rounded-full text-xs font-bold ${cat === c ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500'}`}>{c}</button>)}
+        {NEWS_CATS.map(c => <button key={c} aria-pressed={cat === c} onClick={() => { setCat(c); setVisible(30) }} className={`shrink-0 px-4 min-h-11 rounded-full text-xs font-bold ${cat === c ? 'bg-violet-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>{c === 'All' ? t('cat_all') : c}</button>)}
       </div>
       {featured && (
         <Link to={'/news/' + featured.id}>
           <div className={`rounded-[28px] bg-gradient-to-br ${featured.gradient} text-white p-6 mb-4`}>
-            <div className="flex items-center gap-3"><NewsLogo coin={featured.coin} category={featured.category} size={46} /><Badge tone="violet">Featured</Badge></div>
-            <h2 className="text-2xl font-extrabold mt-3 leading-snug">{featured.title}</h2>
-            <p className="text-white/85 text-sm mt-2">{featured.excerpt}</p>
-            <p className="text-xs text-white/70 mt-3">{featured.source} · {fmtDate(featured.date)}</p>
+            <div className="flex items-center gap-3"><NewsLogo coin={featured.coin} category={featured.category} size={46} /><Badge tone="violet">{t('featured')}</Badge></div>
+            <h2 className="text-2xl font-extrabold mt-3 leading-snug line-clamp-3">{featured.title}</h2>
+            <p className="text-white/90 text-sm mt-2 line-clamp-3">{featured.excerpt}</p>
+            <p className="text-xs font-semibold text-white/85 mt-3">{featured.source} · {fmtDateLocale(featured.date, lang)}</p>
           </div>
         </Link>
       )}
-      {list.length === 0 ? <Card><Empty title="No news found" /></Card> : (
-        <div className="space-y-3">
-          {list.filter(n => n.id !== featured?.id).map(n => (
+      {list.length === 0 ? (
+        <Card className="p-6 text-center">
+          <Empty title={db.news.length === 0 ? t('no_news_yet') : t('no_news_found')} body={db.news.length === 0 ? t('no_news_yet_body') : undefined} />
+          {(q || cat !== 'All') && <Btn variant="outline" className="min-h-11 -mt-4" onClick={() => { setQ(''); setCat('All') }}><X size={15} /> {t('clear_search')}</Btn>}
+        </Card>
+      ) : (
+        <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
+          {list.filter(n => n.id !== featured?.id).slice(0, visible).map(n => (
             <Link key={n.id} to={'/news/' + n.id}>
               <Card className="p-4 flex gap-4 mb-3">
                 <NewsLogo coin={n.coin} category={n.category} size={56} />
-                <div className="min-w-0"><Badge tone="cyan">{n.category}</Badge><p className="font-bold leading-snug mt-1">{n.title}</p><p className="text-xs text-slate-400 mt-1 line-clamp-2">{n.excerpt}</p><p className="text-[11px] text-slate-400 mt-1">{n.source} · {fmtDate(n.date)}</p></div>
+                <div className="min-w-0"><Badge tone="cyan">{n.category}</Badge><p className="font-bold leading-snug mt-1 line-clamp-2">{n.title}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{n.excerpt}</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">{n.source} · {fmtDateLocale(n.date, lang)}</p></div>
               </Card>
             </Link>
           ))}
         </div>
       )}
+      {list.filter(n => n.id !== featured?.id).length > visible && <Btn variant="outline" className="w-full mt-3 min-h-11" onClick={() => setVisible(v => v + 30)}>{t('show_more')}</Btn>}
     </div>
   )
 }
 export function NewsDetail() {
-  const { id } = useParams(); const { db } = useApp()
+  const { id } = useParams(); const { db, t, lang } = useApp()
   const n = db.news.find(x => x.id === id)
-  if (!n) return <Card><Empty title="News not found" /></Card>
+  if (!n) return (<div><Link to="/news" className="inline-flex items-center gap-1.5 min-h-11 text-sm font-bold text-violet-600"><ArrowLeft size={16} /> {t('back_to_news')}</Link><Card><Empty title={t('news_not_found')} /></Card></div>)
   return (
     <article className="anim-fade-up">
+      <Link to="/news" className="inline-flex items-center gap-1.5 min-h-11 mb-2 text-sm font-bold text-violet-600"><ArrowLeft size={16} /> {t('back_to_news')}</Link>
       <div className={`rounded-[28px] bg-gradient-to-br ${n.gradient} text-white p-6 mb-5`}>
         <div className="flex items-center gap-3"><NewsLogo coin={n.coin} category={n.category} size={54} /><Badge tone="violet">{n.category}</Badge></div>
         <h1 className="text-2xl sm:text-3xl font-extrabold mt-3 leading-snug">{n.title}</h1>
-        <p className="text-sm text-white/80 mt-3">✍️ {n.source} · 📅 {fmtDate(n.date)}</p>
+        <p className="text-sm font-semibold text-white/90 mt-3 flex items-center gap-1.5 flex-wrap"><PenLine size={14} aria-hidden /> {n.source} <span aria-hidden>·</span> <CalendarDays size={14} aria-hidden /> {fmtDateLocale(n.date, lang)}</p>
       </div>
       <Card className="p-6">
         <p className="font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">{n.excerpt}</p>
         {n.body.split('\n\n').map((p, i) => <p key={i} className="mt-4 text-slate-600 dark:text-slate-300 leading-relaxed">{p}</p>)}
-        <p className="mt-6 text-xs text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-4">Source attribution: {n.source}. Market information is educational, not financial advice.</p>
+        <p className="mt-6 text-xs text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-4">{t('source_attribution')} {n.source}. {t('not_financial_advice')}</p>
       </Card>
     </article>
   )
@@ -195,7 +215,8 @@ const NOTIF_ROUTES: Record<string, { to: string; state?: any }> = {
   info: { to: '/' },
 }
 export function Notifications() {
-  const { user, db, markAllRead, markRead, t } = useApp()
+  const { user, db, markAllRead, markRead, t, lang } = useApp()
+  const [visible, setVisible] = useState(30)
   const navigate = useNavigate()
   const mine = db.notifications.filter(n => n.userId === user?.id)
   const unread = mine.filter(n => !n.read).length
@@ -213,26 +234,27 @@ export function Notifications() {
   return (
     <div>
       <div className="flex items-start justify-between gap-3">
-        <PageHead title={t('notif_title')} sub={unread > 0 ? `${unread} unread` : t('notif_sub')} />
+        <PageHead title={t('notif_title')} sub={unread > 0 ? `${unread} ${t('unread_word')}` : t('notif_sub')} />
         {unread > 0 && (
-          <button onClick={markAllRead} className="shrink-0 mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-bold text-violet-600 dark:text-violet-400 shadow-sm active:scale-95 transition">
-            <CheckCheck size={14} /> Mark all read
+          <button onClick={markAllRead} className="shrink-0 mt-1.5 inline-flex items-center gap-1.5 min-h-11 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 text-xs font-bold text-violet-600 dark:text-violet-400 shadow-sm active:scale-95 transition">
+            <CheckCheck size={14} /> {t('mark_all_read')}
           </button>
         )}
       </div>
-      {mine.length === 0 ? <Card><Empty title="No notifications" body="You're all caught up." /></Card> : (
+      {mine.length === 0 ? <Card><Empty title={t('no_notifications')} body={t('all_caught_up')} /></Card> : (
         <div className="space-y-2">
-          {mine.map(n => (
+          {mine.slice(0, visible).map(n => (
             <button key={n.id} onClick={() => open(n)} className="w-full text-left">
               <Card className={`p-4 flex gap-3 items-center ${!n.read ? 'border-l-4 !border-l-violet-500' : 'opacity-75'}`}>
                 <div className="p-2.5 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 h-fit"><Bell size={17} /></div>
-                <div className="flex-1 min-w-0"><p className="font-bold text-sm">{n.title} {!n.read && <span className="ml-1 inline-block w-2 h-2 rounded-full bg-rose-500" />}</p><p className="text-sm text-slate-500">{n.body}</p><p className="text-[11px] text-slate-400 mt-1 capitalize">{n.kind} · {fmtDateTime(n.createdAt)}</p></div>
-                <ChevronRight size={16} className="text-slate-300 shrink-0" />
+                <div className="flex-1 min-w-0"><p className="font-bold text-sm">{n.title} {!n.read && <span className="ml-1 inline-block w-2 h-2 rounded-full bg-rose-500" />}</p><p className="text-sm text-slate-500">{n.body}</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">{humanLabel(t, 'cat', n.kind)} · {fmtDateLocale(n.createdAt, lang, true)}</p></div>
+                <ChevronRight size={16} className="text-slate-500 dark:text-slate-400 shrink-0" />
               </Card>
             </button>
           ))}
         </div>
       )}
+      {mine.length > visible && <Btn variant="outline" className="w-full mt-3 min-h-11" onClick={() => setVisible(v => v + 30)}>{t('show_more')} ({mine.length - visible})</Btn>}
     </div>
   )
 }

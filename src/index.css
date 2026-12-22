@@ -28,3 +28,43 @@ body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
   animation: shimmer 1.4s infinite linear;
 }
 input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
+
+/* Contrast tokens (A6): muted text floor slate-500 light / slate-400
+   dark; accent text violet-600 light / violet-400 dark. Prefer the
+   mutedCls/accentTextCls exports in ui.tsx; these cover plain CSS. */
+.nw-muted { color: #64748b; }
+.dark .nw-muted { color: #94a3b8; }
+.nw-accent-text { color: #7c3aed; }
+.dark .nw-accent-text { color: #a78bfa; }
+
+/* Horizontal safe area (landscape notch): never less than the 1rem
+   page padding the container already uses. */
+.nw-safe-x {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+/* 16px form controls so iOS Safari never auto-zooms on focus.
+   An explicit text-* class still wins — pages must not put
+   text-sm/text-[15px] on raw inputs (use the Input component). */
+input, select, textarea { font-size: 16px; }
+
+/* Focus-visible safety net for hand-rolled buttons/links in pages
+   (core components draw their own ring and opt out via outline-none). */
+button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid #8b5cf6;
+  outline-offset: 2px;
+}
+
+/* Reduced motion (C20): no drift/shimmer/spin/flip/fade/pop/shake.
+   State changes (card flip, busy spinner) still apply instantly. */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .anim-fade-up, .anim-pop, .skeleton, .nw-wave-bar,
+  .animate-spin, .animate-pulse, .animate-bounce, .animate-ping,
+  [class*="nw-drift"], [class*="nw-shake"] {
+    animation: none !important;
+  }
+  /* Card flip (Extras uses preserve-3d + transition-transform) */
+  [class*="preserve-3d"] { transition: none !important; }
+}

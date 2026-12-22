@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
 
 // The NovaWallet "N" as a loading indicator: the logo's 24 pulse bars
 // sway side to side in a travelling horizontal wave (each bar shifts with
@@ -39,7 +39,7 @@ export function PageLoader({ label, compact = false }: { label?: string; compact
   return (
     <div className={`flex flex-col items-center justify-center gap-3 ${compact ? 'py-6' : 'py-16'}`}>
       <LogoLoader size={compact ? 44 : 60} />
-      {label && <p className="text-sm font-semibold text-slate-400">{label}</p>}
+      {label && <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">{label}</p>}
     </div>
   )
 }
@@ -50,7 +50,7 @@ export function PageLoader({ label, compact = false }: { label?: string; compact
  * already on screen) pass chrome={false} for content blocks only. */
 export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
   const content = (
-    <div className={chrome ? "max-w-3xl mx-auto px-4 pt-5 pb-28 lg:pb-10 w-full" : "w-full"} aria-busy="true" aria-label="Loading">
+    <div className={chrome ? "max-w-3xl mx-auto px-4 pt-5 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10 w-full" : "w-full"} aria-busy="true" aria-label="Loading">
       <div className="skeleton h-40 rounded-3xl" />
       <div className="mt-5 grid grid-cols-4 gap-3">
         {[0, 1, 2, 3].map(i => (
@@ -75,8 +75,8 @@ export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
             <div className="skeleton h-4 w-28 rounded-full" />
           </div>
           <div className="flex items-center gap-2">
-            <div className="skeleton h-10 w-10 rounded-full" />
-            <div className="skeleton h-10 w-10 rounded-full" />
+            <div className="skeleton h-11 w-11 rounded-full" />
+            <div className="skeleton h-11 w-11 rounded-full" />
           </div>
         </div>
       </header>
@@ -93,4 +93,118 @@ export function AppSkeleton({ chrome = true }: { chrome?: boolean }) {
       </nav>
     </div>
   )
+}
+
+/* ---------- Per-route skeleton variants (C19) ----------
+ * Content-only shapes (no header/nav chrome) matching each page type,
+ * so lazy-route fallbacks don't jump when the chunk lands. Layout maps
+ * pathname -> variant; App/pages may also import these directly.
+ * All are aria-busy status regions with decorative blocks hidden. */
+
+const Skel = ({ className }: { className: string }) => <div aria-hidden="true" className={`skeleton ${className}`} />
+const SkelWrap = ({ children }: { children: ReactNode }) => (
+  <div className="w-full" role="status" aria-busy="true" aria-label="Loading">{children}</div>
+)
+
+/** Home/dashboard shape: balance card + action row + content cards. */
+export function HomeSkeleton() {
+  return (
+    <SkelWrap>
+      <Skel className="h-40 rounded-3xl" />
+      <div className="mt-5 grid grid-cols-4 gap-3">
+        {[0, 1, 2, 3].map(i => (
+          <div key={i} className="flex flex-col items-center gap-2">
+            <Skel className="h-14 w-14 rounded-2xl" />
+            <Skel className="h-3 w-12 rounded-full" />
+          </div>
+        ))}
+      </div>
+      <Skel className="mt-6 h-24 rounded-3xl" />
+      <Skel className="mt-4 h-24 rounded-3xl" />
+      <Skel className="mt-4 h-16 rounded-3xl" />
+    </SkelWrap>
+  )
+}
+
+/** List shape (transactions/news/notifications/crypto/cards):
+ *  title + search/filter bar + avatar rows with a trailing amount. */
+export function ListSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <SkelWrap>
+      <Skel className="h-8 w-44 max-w-full rounded-xl" />
+      <Skel className="mt-4 h-11 rounded-2xl" />
+      <div className="mt-5 space-y-3">
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="flex items-center gap-3 rounded-3xl border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <Skel className="h-11 w-11 shrink-0 rounded-full" />
+            <div className="flex-1 min-w-0 space-y-2">
+              <Skel className="h-4 w-36 max-w-full rounded-md" />
+              <Skel className="h-3 w-24 max-w-full rounded-md" />
+            </div>
+            <div className="space-y-2">
+              <Skel className="ml-auto h-4 w-16 rounded-md" />
+              <Skel className="ml-auto h-3 w-12 rounded-full" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </SkelWrap>
+  )
+}
+
+/** Form shape (add/cashout/send/receive/payment/swap/staking/earn):
+ *  title + amount card + labelled fields + primary button. */
+export function FormSkeleton({ fields = 3 }: { fields?: number }) {
+  return (
+    <SkelWrap>
+      <Skel className="h-8 w-40 max-w-full rounded-xl" />
+      <Skel className="mt-2 h-4 w-64 max-w-full rounded-md" />
+      <Skel className="mt-5 h-32 rounded-3xl" />
+      <div className="mt-5 space-y-4">
+        {Array.from({ length: fields }).map((_, i) => (
+          <div key={i} className="space-y-1.5">
+            <Skel className="h-3 w-24 rounded-md" />
+            <Skel className="h-12 rounded-2xl" />
+          </div>
+        ))}
+      </div>
+      <Skel className="mt-6 h-12 rounded-2xl" />
+    </SkelWrap>
+  )
+}
+
+/** Detail shape (profile/detail pages): hero card + stat grid + rows. */
+export function DetailSkeleton() {
+  return (
+    <SkelWrap>
+      <div className="rounded-3xl border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+        <div className="flex items-center gap-4">
+          <Skel className="h-16 w-16 shrink-0 rounded-full" />
+          <div className="flex-1 min-w-0 space-y-2">
+            <Skel className="h-5 w-40 max-w-full rounded-md" />
+            <Skel className="h-4 w-56 max-w-full rounded-md" />
+            <Skel className="h-5 w-20 rounded-full" />
+          </div>
+        </div>
+      </div>
+      <div className="mt-4 grid grid-cols-3 gap-3">
+        {[0, 1, 2].map(i => <Skel key={i} className="h-20 rounded-3xl" />)}
+      </div>
+      <div className="mt-4 space-y-3">
+        {[0, 1, 2, 3].map(i => <Skel key={i} className="h-14 rounded-2xl" />)}
+      </div>
+    </SkelWrap>
+  )
+}
+
+export type SkeletonVariant = 'home' | 'list' | 'form' | 'detail'
+
+/** Pick a skeleton by variant name (Layout's route fallback uses this). */
+export function RouteSkeleton({ variant = 'home' }: { variant?: SkeletonVariant }) {
+  switch (variant) {
+    case 'list': return <ListSkeleton />
+    case 'form': return <FormSkeleton />
+    case 'detail': return <DetailSkeleton />
+    default: return <HomeSkeleton />
+  }
 }

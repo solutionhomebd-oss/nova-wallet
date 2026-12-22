@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowDownToLine, ArrowUpFromLine, Bitcoin, CheckCircle2, Gift, Globe, HandCoins, Landmark, Loader2, Repeat, Send, ShieldCheck, Sparkles, TrendingUp, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, Bitcoin, CheckCircle2, Gift, Globe, HandCoins, Landmark, Loader2, Lock, Mail, Repeat, Send, ShieldCheck, Sparkles, TrendingUp, XCircle } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Btn, Input, PinBoxes } from '../components/ui'
 import { Logo } from '../components/Layout'
@@ -35,6 +35,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   const [err, setErr] = useState('')
   const [tsToken, setTsToken] = useState('')
   const tsRef = useRef<HTMLDivElement | null>(null)
+  const errRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { if (err) errRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, [err])
   useEffect(() => {
     if (!TURNSTILE_SITE_KEY || mode !== 'register' || !tsRef.current) return
     const w = window as any
@@ -254,8 +256,8 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
     { icon: Gift, t: t('act_referral'), d: t('feat_ref_d') },
   ]
   const payWays = [
-    { icon: Repeat, label: 'Binance deposit' }, { icon: Bitcoin, label: 'USDT crypto networks' },
-    { icon: Landmark, label: 'Bank transfer' }, { icon: Globe, label: 'Mobile money & local payments where available' },
+    { icon: Repeat, label: t('pay_binance') }, { icon: Bitcoin, label: t('pay_usdt_networks') },
+    { icon: Landmark, label: t('pay_bank') }, { icon: Globe, label: t('pay_mobile') },
   ]
   const stats: [string, string][] = [[t('stat_users_v'), t('stat_users')], [t('stat_fees_v'), t('stat_fees')], [t('stat_apy_v'), t('stat_apy')], [t('stat_speed_v'), t('stat_speed')]]
   const pillars = [
@@ -265,7 +267,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
   ]
   const steps: [string, string][] = [[t('how_1_t'), t('how_1_d')], [t('how_2_t'), t('how_2_d')], [t('how_3_t'), t('how_3_d')]]
   if (mode === 'landing' && !pendingBootstrap) return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 overflow-x-hidden">
+    <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 overflow-x-hidden">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[480px] bg-gradient-to-b from-violet-600/12 via-purple-500/6 to-transparent dark:from-violet-600/20" />
       <header className="relative max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
         <Logo />
@@ -299,7 +301,7 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
           ))}
         </div>
 
-        <div className="mt-10 grid grid-cols-2 sm:grid-cols-3 gap-3 text-left">
+        <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
           {features.map(f => (
             <div key={f.t} className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-5 hover:shadow-xl hover:-translate-y-0.5 transition-all">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-600 to-cyan-500 text-white flex items-center justify-center mb-3 shadow-lg shadow-violet-600/20"><f.icon size={20} /></div>
@@ -394,43 +396,45 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
           <button type="button" onClick={() => navigate('/register')} className="mt-6 inline-flex items-center justify-center gap-2 rounded-2xl bg-white px-8 py-4 text-base font-extrabold text-violet-700 shadow-[0_16px_36px_-10px_rgba(0,0,0,0.45)] ring-1 ring-white/70 hover:bg-violet-50 hover:scale-[1.02] active:scale-[.98] transition">{t('create_free_account')}</button>
         </div>
 
-        <p className="mt-10 text-xs text-slate-400 flex items-center justify-center gap-1.5"><Repeat size={12} /> {t('market_note')}</p>
-        <p className="mt-3 text-xs text-slate-400">{t('footer_note')} · support@novawallet.pp.ua</p>
+        <p className="mt-10 text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5"><Repeat size={12} /> {t('market_note')}</p>
+        <p className="mt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">{t('footer_note')} · support@novawallet.pp.ua</p>
         <nav aria-label="NovaWallet" className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-semibold">
-          <Link to="/register" className="text-violet-600 dark:text-violet-400 hover:underline">Create a free NovaWallet account</Link>
-          <Link to="/login" className="text-violet-600 dark:text-violet-400 hover:underline">Log in to NovaWallet</Link>
-          <Link to="/terms" className="text-violet-600 dark:text-violet-400 hover:underline">NovaWallet Terms of Service</Link>
-          <Link to="/privacy" className="text-violet-600 dark:text-violet-400 hover:underline">NovaWallet Privacy Policy</Link>
+          <Link to="/register" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">Create a free NovaWallet account</Link>
+          <Link to="/login" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">Log in to NovaWallet</Link>
+          <Link to="/terms" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">NovaWallet Terms of Service</Link>
+          <Link to="/privacy" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">NovaWallet Privacy Policy</Link>
         </nav>
       </section>
     </div>
   )
   return (
-    <div className="relative min-h-screen overflow-hidden bg-gradient-to-b from-violet-50 via-slate-50 to-slate-100 dark:from-slate-950 dark:via-[#0b0722] dark:to-slate-950 flex items-center justify-center p-4">
+    <div className="relative min-h-dvh overflow-hidden bg-gradient-to-b from-violet-50 via-slate-50 to-slate-100 dark:from-slate-950 dark:via-[#0b0722] dark:to-slate-950 flex items-start sm:items-center justify-center p-4 pt-8 sm:pt-4">
       {/* Ambient glow — same drifting blobs as the lock screen */}
       <div className="pointer-events-none absolute -top-28 -left-24 w-80 h-80 rounded-full bg-violet-500/25 blur-3xl animate-[nw-drift_8s_ease-in-out_infinite_alternate]" />
       <div className="pointer-events-none absolute -bottom-32 -right-20 w-96 h-96 rounded-full bg-cyan-400/20 blur-3xl animate-[nw-drift_10s_ease-in-out_infinite_alternate-reverse]" />
       <div className="pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 w-72 h-72 rounded-full bg-fuchsia-500/10 blur-3xl" />
-      <div className="relative w-full max-w-md anim-fade-up">
+      <div className="relative w-full max-w-md lg:max-w-xl anim-fade-up">
         <div className="flex flex-col items-center mb-6">
           <div className="rounded-[26px] p-[2px] bg-gradient-to-br from-violet-500 via-fuchsia-500 to-cyan-400 shadow-[0_0_36px_rgba(139,92,246,.45)] mb-3.5">
             <div className="rounded-[24px] bg-white dark:bg-slate-950 px-5 py-3.5"><Logo size={40} /></div>
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white text-center">{step === 'forgot' ? 'Reset your password' : mode === 'login' ? <>Welcome back to <span className="bg-gradient-to-r from-violet-600 via-purple-500 to-cyan-500 bg-clip-text text-transparent">NovaWallet</span></> : <>Join <span className="bg-gradient-to-r from-violet-600 via-purple-500 to-cyan-500 bg-clip-text text-transparent">NovaWallet</span></>}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 text-center">{step === 'forgot' ? 'Verify it\'s you and pick a new password.' : mode === 'login' ? 'Your money & crypto, one global wallet.' : 'Create your free account in under a minute.'}</p>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white text-center">{step === 'forgot' ? t('reset_password') : mode === 'login' ? <>{t('welcome_back_to')} <span className="bg-gradient-to-r from-violet-600 via-purple-500 to-cyan-500 bg-clip-text text-transparent">NovaWallet</span></> : <>{t('join_word')} <span className="bg-gradient-to-r from-violet-600 via-purple-500 to-cyan-500 bg-clip-text text-transparent">NovaWallet</span></>}</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 text-center">{step === 'forgot' ? t('auth_forgot_sub') : mode === 'login' ? t('auth_login_sub') : t('auth_register_sub')}</p>
         </div>
         <div className="rounded-[26px] p-[1.5px] bg-gradient-to-br from-violet-500/50 via-slate-200/60 to-cyan-400/50 dark:from-violet-500/60 dark:via-slate-700/50 dark:to-cyan-400/50 shadow-2xl shadow-violet-600/15">
         <div className="rounded-[25px] bg-white/95 dark:bg-slate-900/95 backdrop-blur p-6">
           {step === 'auth' && !pendingBootstrap && <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 mb-5">
             {(['login', 'register'] as const).map(m => (
-              <button key={m} onClick={() => { navigate(m === 'login' ? '/login' : '/register'); setErr(''); setRegStep('form') }} className={`py-2 rounded-xl text-sm font-bold ${mode === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{m === 'login' ? t('login') : t('register')}</button>
+              <button key={m} aria-pressed={mode === m} onClick={() => { navigate(m === 'login' ? '/login' : '/register'); setErr(''); setRegStep('form') }} className={`min-h-11 rounded-xl text-sm font-bold ${mode === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-600 dark:text-slate-300'}`}>{m === 'login' ? t('login') : t('register')}</button>
             ))}
           </div>}
-          {err && <div className="mb-4 rounded-2xl bg-rose-100 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 px-4 py-3 text-sm font-semibold">{err}</div>}
+          <div aria-live="polite" className="min-h-[3.25rem] mb-1">
+            {err && <div ref={errRef} role="alert" className="mb-3 rounded-2xl bg-rose-100 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 px-4 py-3 text-sm font-semibold flex gap-2"><AlertTriangle size={17} aria-hidden className="shrink-0 mt-0.5" /><span>{err}</span></div>}
+          </div>
           {pendingBootstrap ? (
             <div className="space-y-4">
               <div>
-                <p className="font-extrabold text-lg">Finish setting up your wallet</p>
+                <p className="font-extrabold text-lg">{t('finish_setup')}</p>
                 <p className="text-sm text-slate-500 mt-1 leading-relaxed">
                   {pendingBootstrap.reason === 'username_taken'
                     ? 'That username is already taken. Choose a different username below, verify your email, and setup will finish.'
@@ -438,127 +442,129 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
                       ? 'New registrations are currently closed. If you already created this account, verify your email below to finish setup — or contact support.'
                       : 'Your account was created but wallet setup did not finish. Confirm your details and verify your email to complete it.'}
                 </p>
-                <p className="text-xs font-bold text-slate-400 mt-2">{pendingBootstrap.email}</p>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">{pendingBootstrap.email}</p>
               </div>
-              <Input label={t('full_name')} placeholder="Your name" value={bootForm.name} onChange={e => setBootForm(f => ({ ...f, name: e.target.value }))} />
-              <Input label={t('username')} placeholder="username" value={bootForm.username} onChange={e => setBootForm(f => ({ ...f, username: e.target.value }))} />
-              <Input label={t('phone')} placeholder="+880 1XXX-XXXXXX" value={bootForm.phone} onChange={e => setBootForm(f => ({ ...f, phone: e.target.value }))} />
-              {pendingBootstrap.needsPin && <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={bootForm.pin} onChange={e => setBootForm(f => ({ ...f, pin: e.target.value }))} />}
+              <Input label={t('full_name')} placeholder={t('your_name')} autoComplete="name" value={bootForm.name} onChange={e => setBootForm(f => ({ ...f, name: e.target.value }))} />
+              <Input label={t('username')} placeholder="username" autoComplete="username" autoCapitalize="none" value={bootForm.username} onChange={e => setBootForm(f => ({ ...f, username: e.target.value }))} />
+              <Input label={t('phone')} type="tel" inputMode="tel" autoComplete="tel" placeholder={t('phone_placeholder')} value={bootForm.phone} onChange={e => setBootForm(f => ({ ...f, phone: e.target.value }))} />
+              {pendingBootstrap.needsPin && <PinBoxes label={t('pin_4digit')} value={bootForm.pin} onChange={v => setBootForm(f => ({ ...f, pin: v }))} />}
               {!bootSent ? (
-                <Btn className="w-full py-3.5" disabled={bootBusy} onClick={sendBootCode}>{bootBusy ? <Loader2 size={17} className="animate-spin" /> : 'Send 6-digit verification code'}</Btn>
+                <Btn className="w-full py-3.5 min-h-11" busy={bootBusy} disabled={bootBusy} onClick={sendBootCode}>{t('send_code_6')}</Btn>
               ) : (
                 <>
                   <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
-                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{pendingBootstrap.email}</b>. It expires in 2 minutes.</p>
+                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 flex-wrap"><Mail size={14} aria-hidden /> {t('code_sent_a')} <b>{pendingBootstrap.email}</b>. {t('code_sent_b')}</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
                   </div>
-                  <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={bootOtp} onChange={setBootOtp} />
-                  <Btn className="w-full py-3.5" disabled={bootOtp.length !== 6 || bootBusy} onClick={finishBoot}>{bootBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify & finish setup'}</Btn>
-                  <button onClick={sendBootCode} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+                  <PinBoxes label={t('enter_code_6')} length={6} showDigits value={bootOtp} onChange={setBootOtp} />
+                  <Btn className="w-full py-3.5 min-h-11" busy={bootBusy} disabled={bootOtp.length !== 6 || bootBusy} title={bootOtp.length !== 6 ? t('enter_code_6') : undefined} onClick={finishBoot}>{t('verify_finish')}</Btn>
+                  <button onClick={sendBootCode} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
                 </>
               )}
-              <button onClick={() => { cancelBootstrap(); setErr('') }} className="w-full text-center text-sm font-bold text-slate-500">← Cancel and sign out</button>
+              <button onClick={() => { cancelBootstrap(); setErr('') }} className="w-full min-h-11 flex items-center justify-center gap-1.5 text-center text-sm font-bold text-slate-600 dark:text-slate-300"><ArrowLeft size={15} aria-hidden /> {t('cancel_sign_out')}</button>
             </div>
           ) : step === 'forgot' ? (
             <div className="space-y-4">
               <div>
-                <p className="font-extrabold text-lg">Reset your password</p>
+                <p className="font-extrabold text-lg">{t('reset_password')}</p>
                 <p className="text-sm text-slate-500 mt-1">Choose how to verify it's you, then pick a new password.</p>
               </div>
               <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
-                {([['email', '✉️ With Email'], ['pin', '🔢 With PIN']] as const).map(([m, l]) => (
-                  <button key={m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className={`py-2.5 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-500'}`}>{l}</button>
+                {([['email', t('with_email')], ['pin', t('with_pin')]] as const).map(([m, l]) => (
+                  <button key={m} aria-pressed={fpMethod === m} onClick={() => { setFpMethod(m); setErr(''); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className={`min-h-11 rounded-xl text-sm font-bold transition ${fpMethod === m ? 'bg-white dark:bg-slate-900 shadow text-violet-600' : 'text-slate-600 dark:text-slate-300'}`}>{l}</button>
                 ))}
               </div>
               {fpMethod === 'pin' ? fpPinStep === 1 ? (
                 <>
                   <p className="text-sm text-slate-500 leading-relaxed">Step 1 of 2 — enter your email and transaction PIN to verify it's you.</p>
-                  <Input label="Email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(f => ({ ...f, email: e.target.value }))} />
-                  <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={fp.pin} onChange={e => setFp(f => ({ ...f, pin: e.target.value.replace(/\D/g, '') }))} onKeyDown={e => e.key === 'Enter' && doVerifyPin()} />
-                  <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doVerifyPin}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify'}</Btn>
+                  <Input label={t('email_label')} type="email" inputMode="email" autoComplete="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(f => ({ ...f, email: e.target.value }))} />
+                  <PinBoxes label={t('pin_4digit')} value={fp.pin} onChange={v => setFp(f => ({ ...f, pin: v }))} onEnter={doVerifyPin} />
+                  <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fpBusy} onClick={doVerifyPin}>{t('verify_word')}</Btn>
                 </>
               ) : (
                 <>
                   <p className="text-center text-sm font-bold text-emerald-600">✓ Verified — step 2 of 2, choose your new password.</p>
-                  <Input label="Enter new password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
-                  <Input label="Confirm password" type="password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doReset()} />
-                  <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doReset}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
-                  <button onClick={() => { setErr(''); setFpPinStep(1) }} className="w-full text-center text-sm font-bold text-slate-500">← Back</button>
+                  <Input label={t('new_password_min')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
+                  <Input label={t('confirm_new_password')} type="password" autoComplete="new-password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doReset()} />
+                  <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fpBusy} onClick={doReset}>{t('reset_password')}</Btn>
+                  <button onClick={() => { setErr(''); setFpPinStep(1) }} className="w-full min-h-11 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-600 dark:text-slate-300"><ArrowLeft size={15} aria-hidden /> {t('back_word')}</button>
                 </>
               ) : !fpSent ? (
                 <>
-                  <Input label="Email" type="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(f => ({ ...f, email: e.target.value }))} />
+                  <Input label={t('email_label')} type="email" inputMode="email" autoComplete="email" placeholder="you@email.com" value={fp.email} onChange={e => setFp(f => ({ ...f, email: e.target.value }))} />
                   <p className="text-sm text-slate-500 leading-relaxed">We'll send a <b>6-digit verification code</b> to this email address. Enter the code to prove it's you.</p>
-                  <Btn className="w-full py-3.5" disabled={!fp.email.trim() || fpBusy} onClick={sendFpCode}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Send 6-digit code'}</Btn>
+                  <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={!fp.email.trim() || fpBusy} title={!fp.email.trim() ? t('email_label') : undefined} onClick={sendFpCode}>{t('send_code')}</Btn>
                 </>
               ) : !fpOtpVerified ? (
                 <>
                   <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
-                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{fp.email}</b>. It expires in 2 minutes.</p>
+                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 flex-wrap"><Mail size={14} aria-hidden /> {t('code_sent_a')} <b>{fp.email}</b>. {t('code_sent_b')}</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
                   </div>
-                  <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={fpOtp} onChange={setFpOtp} />
-                  <Btn className="w-full py-3.5" disabled={fpOtp.length !== 6 || fpBusy} onClick={verifyFpCode}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify code'}</Btn>
-                  <button onClick={sendFpCode} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
+                  <PinBoxes label={t('enter_code_6')} length={6} showDigits value={fpOtp} onChange={setFpOtp} />
+                  <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fpOtp.length !== 6 || fpBusy} title={fpOtp.length !== 6 ? t('enter_code_6') : undefined} onClick={verifyFpCode}>{t('verify_code')}</Btn>
+                  <button onClick={sendFpCode} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
                 </>
               ) : (
                 <>
                   <p className="text-center text-sm font-bold text-emerald-600">✓ Email verified — choose your new password.</p>
-                  <Input label="Enter new password (min 6 characters)" type="password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
-                  <Input label="Confirm password" type="password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doResetOtp()} />
-                  <Btn className="w-full py-3.5" disabled={fpBusy} onClick={doResetOtp}>{fpBusy ? <Loader2 size={17} className="animate-spin" /> : 'Reset password'}</Btn>
+                  <Input label={t('new_password_min')} type="password" autoComplete="new-password" placeholder="••••••••" value={fp.password} onChange={e => setFp(f => ({ ...f, password: e.target.value }))} />
+                  <Input label={t('confirm_new_password')} type="password" autoComplete="new-password" placeholder="••••••••" value={fpConfirm} onChange={e => setFpConfirm(e.target.value)} onKeyDown={e => e.key === 'Enter' && doResetOtp()} />
+                  <Btn className="w-full py-3.5 min-h-11" busy={fpBusy} disabled={fpBusy} onClick={doResetOtp}>{t('reset_password')}</Btn>
                 </>
               )}
-              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className="w-full text-center text-sm font-bold text-slate-500">← Back to login</button>
+              <button onClick={() => { setErr(''); setStep('auth'); setFpSent(false); setFpGrant(null); setFpOtpVerified(false); setFpPinStep(1); setFpConfirm('') }} className="w-full min-h-11 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-600 dark:text-slate-300"><ArrowLeft size={15} aria-hidden /> {t('back_to_login')}</button>
             </div>
           ) : mode === 'login' ? (
             <div className="space-y-4">
-              <Input label={t('email_or_username')} placeholder="you@email.com" value={loginId} onChange={e => setLoginId(e.target.value)} />
-              <Input label={t('password')} type="password" placeholder="••••••••" value={loginPw} onChange={e => setLoginPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && doLogin()} />
-              <Btn className="w-full py-3.5" disabled={loginBusy} onClick={() => doLogin()}>{loginBusy ? <Loader2 size={17} className="animate-spin" /> : t('login')}</Btn>
-              <button onClick={() => { setErr(''); setStep('forgot') }} className="w-full text-center text-sm font-bold text-violet-600">Forgot password?</button>
+              <Input label={t('email_or_username')} inputMode="email" autoComplete="username" autoCapitalize="none" placeholder="you@email.com" value={loginId} onChange={e => setLoginId(e.target.value)} />
+              <Input label={t('password')} type="password" autoComplete="current-password" placeholder="••••••••" value={loginPw} onChange={e => setLoginPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && doLogin()} />
+              <Btn className="w-full py-3.5 min-h-11" busy={loginBusy} disabled={loginBusy} onClick={() => doLogin()}>{t('login')}</Btn>
+              <button onClick={() => { setErr(''); setStep('forgot') }} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('forgot_password')}</button>
             </div>
           ) : regStep === 'otp' ? (
             <div className="space-y-4">
               <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3.5 text-center">
-                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">📩 We've sent a 6-digit code to <b>{form.email.trim().toLowerCase()}</b>. It expires in 2 minutes.</p>
+                <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 flex-wrap"><Mail size={14} aria-hidden /> {t('code_sent_a')} <b>{form.email.trim().toLowerCase()}</b>. {t('code_sent_b')}</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">{t('spam_pre')} <b>{t('spam_folder')}</b> {t('spam_post')}</p>
               </div>
-              <PinBoxes label="Enter the 6-digit code" length={6} showDigits value={regOtp} onChange={setRegOtp} />
-              <Btn className="w-full py-3.5" disabled={regOtp.length !== 6 || regBusy} onClick={verifyRegAndRegister}>{regBusy ? <Loader2 size={17} className="animate-spin" /> : 'Verify & create account'}</Btn>
-              <button onClick={resendRegCode} className="w-full text-center text-sm font-bold text-violet-600">Didn't get it? Resend code</button>
-              <button onClick={() => { setRegStep('form'); setErr('') }} className="w-full text-center text-sm font-bold text-slate-500">← Use a different email</button>
+              <PinBoxes label={t('enter_code_6')} length={6} showDigits value={regOtp} onChange={setRegOtp} />
+              <Btn className="w-full py-3.5 min-h-11" busy={regBusy} disabled={regOtp.length !== 6 || regBusy} title={regOtp.length !== 6 ? t('enter_code_6') : undefined} onClick={verifyRegAndRegister}>{t('verify_create')}</Btn>
+              <button onClick={resendRegCode} className="w-full min-h-11 text-center text-sm font-bold text-violet-600">{t('didnt_get_it')}</button>
+              <button onClick={() => { setRegStep('form'); setErr('') }} className="w-full min-h-11 flex items-center justify-center gap-1.5 text-sm font-bold text-slate-600 dark:text-slate-300"><ArrowLeft size={15} aria-hidden /> {t('use_different_email')}</button>
             </div>
           ) : (
             <div className="space-y-4">
-              <Input label={t('full_name')} placeholder="Your name" value={form.name} onChange={set('name')} />
-              <Input label={t('username')} placeholder="username" value={form.username} onChange={set('username')} />
-              {unameState === 'ok' && <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-500 -mt-1"><CheckCircle2 size={14} /> Username available</p>}
-              {unameState === 'taken' && <p className="flex items-center gap-1.5 text-xs font-semibold text-rose-500 -mt-1"><XCircle size={14} /> That username is already taken</p>}
-              {unameState === 'invalid' && <p className="text-xs font-semibold text-rose-500 -mt-1">3–24 characters: lowercase letters, numbers or underscore</p>}
-              {unameState === 'checking' && <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 -mt-1"><Loader2 size={14} className="animate-spin" /> Checking availability…</p>}
-              <Input label={t('phone')} placeholder="+880 1XXX-XXXXXX · +91 · +1 · …" value={form.phone} onChange={set('phone')} />
-              <Input label="Email" type="email" placeholder="you@email.com" value={form.email} onChange={set('email')} />
-              <Input label={t('password_min')} type="password" placeholder="••••••••" value={form.password} onChange={set('password')} />
-              <Input label={t('pin_4digit')} type="password" inputMode="numeric" maxLength={4} placeholder="••••" value={form.pin} onChange={set('pin')} />
+              <Input label={t('full_name')} placeholder={t('your_name')} autoComplete="name" value={form.name} onChange={set('name')} />
+              <Input label={t('username')} placeholder="username" autoComplete="username" autoCapitalize="none" value={form.username} onChange={set('username')} />
+              <div aria-live="polite" className="min-h-[1.25rem] -mt-2">
+              {unameState === 'ok' && <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-500 -mt-1"><CheckCircle2 size={14} /> {t('username_available')}</p>}
+              {unameState === 'taken' && <p className="flex items-center gap-1.5 text-xs font-semibold text-rose-500 -mt-1"><XCircle size={14} /> {t('username_taken')}</p>}
+              {unameState === 'invalid' && <p className="text-xs font-semibold text-rose-500 -mt-1">{t('username_rule')}</p>}
+              {unameState === 'checking' && <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 -mt-1"><Loader2 size={14} className="animate-spin" /> {t('checking_availability')}</p>}
+              </div>
+              <Input label={t('phone')} type="tel" inputMode="tel" autoComplete="tel" placeholder={t('phone_placeholder')} value={form.phone} onChange={set('phone')} />
+              <Input label={t('email_label')} type="email" inputMode="email" autoComplete="email" placeholder="you@email.com" value={form.email} onChange={set('email')} />
+              <Input label={t('password_min')} type="password" autoComplete="new-password" placeholder="••••••••" value={form.password} onChange={set('password')} />
+              <PinBoxes label={t('pin_4digit')} value={form.pin} onChange={v => setForm(f => ({ ...f, pin: v }))} />
               <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 px-4 py-3">
-                <p className="text-xs text-amber-700 dark:text-amber-200 leading-relaxed">⚠️ <b>Remember this PIN forever.</b> Your transaction PIN can <b>never be changed</b> after registration — you will need it for every send, cash out and loan action. Pick one you will always remember, and never share it with anyone.</p>
+                <p className="text-xs text-amber-800 dark:text-amber-200 leading-relaxed flex gap-1.5"><AlertTriangle size={15} aria-hidden className="shrink-0 mt-0.5" /><span><b>Remember this PIN forever.</b> Your transaction PIN can <b>never be changed</b> after registration — you will need it for every send, cash out and loan action. Pick one you will always remember, and never share it with anyone.</span></p>
               </div>
               {form.referralCode.trim() && (
                 <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-4 py-3">
-                  <p className="text-xs text-emerald-700 dark:text-emerald-200 leading-relaxed">🎁 <b>Referral code applied!</b> You will get a <b>$5 bonus</b> automatically as soon as your KYC verification is complete.</p>
+                  <p className="text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed flex gap-1.5"><Gift size={15} aria-hidden className="shrink-0 mt-0.5" /><span><b>Referral code applied!</b> You will get a <b>$5 bonus</b> automatically as soon as your KYC verification is complete.</span></p>
                 </div>
               )}
-              <Input label={t('referral_code_opt')} placeholder="NWXXXXXXXX" value={form.referralCode} onChange={set('referralCode')} />
+              <Input label={t('referral_code_opt')} autoComplete="off" autoCapitalize="characters" placeholder="NWXXXXXXXX" value={form.referralCode} onChange={set('referralCode')} />
               {TURNSTILE_SITE_KEY && <div ref={tsRef} className="flex justify-center" />}
-              <Btn className="w-full py-3.5" disabled={regBusy} onClick={startRegister}>{regBusy ? <Loader2 size={17} className="animate-spin" /> : t('create_account')}</Btn>
-              <p className="text-[11px] text-center text-slate-400 leading-relaxed">{t('join_pre')} <Link to="/terms" className="font-bold text-violet-600 dark:text-violet-400 underline underline-offset-2">{t('join_terms_word')}</Link> {t('join_and')} <Link to="/privacy" className="font-bold text-violet-600 dark:text-violet-400 underline underline-offset-2">{t('join_privacy_word')}</Link>{t('join_post')}</p>
+              <Btn className="w-full py-3.5 min-h-11" busy={regBusy} disabled={regBusy} onClick={startRegister}>{t('create_account')}</Btn>
+              <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">{t('join_pre')} <Link to="/terms" className="font-bold text-violet-600 dark:text-violet-400 underline underline-offset-2 inline-block py-2 -my-2 px-0.5">{t('join_terms_word')}</Link> {t('join_and')} <Link to="/privacy" className="font-bold text-violet-600 dark:text-violet-400 underline underline-offset-2 inline-block py-2 -my-2 px-0.5">{t('join_privacy_word')}</Link>{t('join_post')}</p>
             </div>
           )}
         </div>
         </div>
-        <button onClick={() => navigate('/')} className="mt-4 w-full text-center text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-violet-600 transition">← {t('back_to_home')}</button>
-        <p className="mt-3 text-center text-[11px] text-slate-400 dark:text-slate-500">🔒 Secured sign-in · Your data stays protected</p>
+        <button onClick={() => navigate('/')} className="mt-2 w-full min-h-11 flex items-center justify-center gap-1.5 text-center text-sm font-semibold text-slate-600 dark:text-slate-300 hover:text-violet-600 transition"><ArrowLeft size={15} aria-hidden /> {t('back_to_home')}</button>
+        <p className="mt-1 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5"><Lock size={12} aria-hidden /> {t('secured_signin')}</p>
       </div>
     </div>
   )

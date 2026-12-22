@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, BookOpen, Check, Info, KeyRound, Loader2, Mail, MoreVertical, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Check, Info, KeyRound, Loader2, Lock, Mail, MoreVertical, ShieldCheck, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost } from '../lib/api'
-import { Avatar, Badge, Btn, Card, Empty, Input, MsgTicks } from '../components/ui'
+import { Avatar, Badge, Btn, Card, Empty, MsgTicks } from '../components/ui'
 import LogoLoader from '../components/LogoLoader'
-import { fmtDateTime } from '../lib/utils'
+import { fmtDateLocale, fmtTimeLocale, humanLabel, isNonLatinLang } from '../lib/i18n'
 import type { SupportTicket } from '../lib/types'
 
 // Fixed support subjects — users pick from this list only (no typing);
@@ -17,14 +17,14 @@ export const SUPPORT_SUBJECTS = [
   'App Problem / Bug', 'Feedback & Suggestion', 'Others',
 ]
 
-const statusBadge = (st: string) => st === 'pending' ? <Badge tone="amber">Pending</Badge> : st === 'processing' ? <Badge tone="violet">Processing</Badge> : <Badge tone="green">Resolved</Badge>
+const statusBadge = (t: (k: string) => string, st: string) => <Badge tone={st === 'pending' ? 'amber' : st === 'processing' ? 'violet' : 'green'}>{humanLabel(t, 'st', st)}</Badge>
 
 // The PIN card works like a scratch card on the user's side: the PIN
 // stays masked until the user taps, and it hides itself again after
 // 10 seconds. Admins always see **** (the server never sends them the
 // real PIN in the first place).
 function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: string; ticketId: string; pinAvailable?: boolean; selfFrom: 'user' | 'admin' }) {
-  const { t } = useApp()
+  const { t, lang } = useApp()
   const [pin, setPin] = useState<string | null>(null)
   const [spent, setSpent] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -36,7 +36,7 @@ function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: s
   if (selfFrom === 'admin') return (
     <div className="flex justify-center px-2">
       <div className="text-center px-5 py-3.5 rounded-3xl bg-slate-300/75 dark:bg-slate-600/75 text-slate-700 dark:text-slate-100 max-w-[86%]">
-        <p className="text-[11px] font-extrabold uppercase tracking-wide opacity-80">🔐 Transaction PIN sent to the user</p>
+        <p className={`text-[11px] font-extrabold ${isNonLatinLang(lang) ? '' : 'uppercase tracking-wide'} opacity-90 flex items-center justify-center gap-1.5`}><Lock size={13} aria-hidden /> Transaction PIN sent to the user</p>
         <p className="text-2xl font-extrabold tracking-[0.35em] mt-1">****</p>
         <p className="text-[11px] font-semibold leading-relaxed mt-1.5 opacity-90">Hidden for privacy — only the user can see their PIN.</p>
       </div>
@@ -56,7 +56,7 @@ function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: s
   return (
     <div className="flex justify-center px-2">
       <button onClick={reveal} className="text-center px-5 py-3.5 rounded-3xl bg-slate-300/75 dark:bg-slate-600/75 text-slate-700 dark:text-slate-100 max-w-[86%]">
-        <p className="text-[11px] font-extrabold uppercase tracking-wide opacity-80">🔐 {t('pin_title')}</p>
+        <p className={`text-[11px] font-extrabold ${isNonLatinLang(lang) ? '' : 'uppercase tracking-wide'} opacity-90 flex items-center justify-center gap-1.5`}><Lock size={13} aria-hidden /> {t('pin_title')}</p>
         <p className="text-2xl font-extrabold tracking-[0.35em] mt-1">{pin ?? '****'}</p>
         <p className="text-[11px] font-bold leading-relaxed mt-1.5 text-violet-700 dark:text-violet-300">{busy ? '…' : pin ? t('pin_hint_shown') : isSpent ? t('pin_spent') : t('pin_hint_hidden')}</p>
         <p className="text-[11px] font-semibold leading-relaxed mt-1 opacity-90">{t('pin_note')}</p>
@@ -69,10 +69,25 @@ function PinCard({ messageId, ticketId, pinAvailable, selfFrom }: { messageId: s
 // prompts and results) sit centred at ~75% opacity, as the owner asked;
 // regular bubbles keep the WhatsApp-style layout with read ticks.
 function ChatMessages({ tk, selfFrom, otherName }: { tk: SupportTicket; selfFrom: 'user' | 'admin'; otherName: string }) {
-  const { t } = useApp()
+  const { t, lang } = useApp()
+  const dayLabel = (iso: string) => {
+    const d = new Date(iso); const now = new Date()
+    const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+    if (sameDay(d, now)) return t('today_word')
+    const y = new Date(now); y.setDate(now.getDate() - 1)
+    return sameDay(d, y) ? t('yesterday_word') : fmtDateLocale(iso, lang)
+  }
+  let lastDay = ''
   return (
     <>
       {tk.messages.map(m => {
+        const day = dayLabel(m.at)
+        const sep = day !== lastDay ? (lastDay = day, (
+          <div key={'sep-' + m.id} className="flex justify-center py-1" aria-hidden>
+            <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-slate-200/80 dark:bg-slate-700/70 text-slate-600 dark:text-slate-200">{day}</span>
+          </div>
+        )) : null
+        const body = (() => {
         if (m.from === 'system' && m.text.startsWith('PINSECURE::')) return <PinCard key={m.id} messageId={m.id} ticketId={tk.id} pinAvailable={m.pinAvailable} selfFrom={selfFrom} />
         if (m.from === 'system') return (
           <div key={m.id} className="flex justify-center px-2">
@@ -85,16 +100,18 @@ function ChatMessages({ tk, selfFrom, otherName }: { tk: SupportTicket; selfFrom
             <div className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-sm ${mine ? 'bg-violet-600 text-white rounded-br-md' : 'bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 rounded-bl-md'}`}>
               {!mine && <p className="text-[10px] font-extrabold text-violet-500 mb-0.5">{m.from === 'admin' ? t('chat_team') : otherName}</p>}
               <p className="whitespace-pre-wrap break-words">{m.text}</p>
-              <p className={`text-[10px] mt-1 ${mine ? 'text-violet-200' : 'text-slate-400'}`}>
-                {fmtDateTime(m.at)}
+              <p className={`text-[10px] font-semibold mt-1 ${mine ? 'text-violet-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                {fmtTimeLocale(m.at, lang)}
                 {mine && (m.pending
-                  ? <span className="ml-1.5 font-bold">Sending…</span>
+                  ? <span className="ml-1.5 font-bold">{t('sending_word')}</span>
                   : <MsgTicks at={m.at} readAt={selfFrom === 'user' ? tk.adminReadAt : tk.userReadAt} fetchedAt={selfFrom === 'user' ? tk.adminFetchedAt : tk.userFetchedAt} label />)}
                 {!mine && m.from === 'user' && <MsgTicks at={m.at} readAt={tk.adminReadAt} fetchedAt={tk.adminFetchedAt} tone="dark" label />}
               </p>
             </div>
           </div>
         )
+        })()
+        return <div key={m.id} className="contents">{sep}{body}</div>
       })}
     </>
   )
@@ -128,10 +145,28 @@ function useScrollToBottom(dep: unknown) {
   return ref
 }
 
+/* 16px autogrowing composer (16px stops iOS focus zoom); Enter sends,
+   Shift+Enter adds a line. Height follows content up to ~5 lines. */
+function Composer({ value, onChange, onSend, placeholder, label }: { value: string; onChange: (v: string) => void; onSend?: () => void; placeholder?: string; label?: string }) {
+  const ref = useRef<HTMLTextAreaElement | null>(null)
+  useEffect(() => {
+    const el = ref.current; if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 132) + 'px'
+  }, [value])
+  return (
+    <textarea ref={ref} value={value} rows={1} aria-label={label ?? placeholder}
+      onChange={e => onChange(e.target.value)}
+      onKeyDown={e => { if (onSend && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSend() } }}
+      placeholder={placeholder}
+      className="flex-1 min-w-0 w-full resize-none overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-base font-medium outline-none focus:border-violet-400" />
+  )
+}
+
 /* ---------------- User: ticket list + new chat ---------------- */
 
 export function SupportListPage() {
-  const { db, user, addTicket, toast, t } = useApp()
+  const { db, user, addTicket, toast, t, lang } = useApp()
   const navigate = useNavigate()
   const [form, setForm] = useState({ subject: '', message: '' })
   const [starting, setStarting] = useState(false)
@@ -151,40 +186,40 @@ export function SupportListPage() {
   return (
     <div>
       <div className="flex items-center gap-3 mb-4">
-        <button onClick={() => navigate('/profile')} className="w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
+        <button onClick={() => navigate('/profile')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
         <div>
           <h1 className="font-extrabold text-lg leading-tight">{t('p_support')}</h1>
-          <p className="text-xs text-slate-500">Chat with our support team — we usually reply within 1 hour.</p>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">{t('support_reply_time')}</p>
         </div>
       </div>
       <Card className="p-5 mb-5">
         <p className="font-extrabold text-sm mb-3">{t('chat_new')}</p>
         <div className="space-y-4">
           <div>
-            <label className="block text-xs font-bold text-slate-500 mb-1.5">Subject</label>
-            <select value={form.subject} onChange={e => setForm(x => ({ ...x, subject: e.target.value }))} className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-medium outline-none focus:border-violet-400">
-              <option value="" disabled>Select a subject</option>
+            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('subject_word')}</label>
+            <select value={form.subject} aria-label={t('subject_word')} onChange={e => setForm(x => ({ ...x, subject: e.target.value }))} className="w-full min-h-11 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-base font-medium outline-none focus:border-violet-400">
+              <option value="" disabled>{t('select_subject')}</option>
               {SUPPORT_SUBJECTS.map(x => <option key={x} value={x}>{x}</option>)}
             </select>
           </div>
-          <Input label="Message" value={form.message} onChange={e => setForm(x => ({ ...x, message: e.target.value }))} />
-          <Btn className="w-full py-3.5" disabled={starting} onClick={start}>{starting ? <Loader2 size={16} className="animate-spin" /> : t('chat_start')}</Btn>
+          <div><span className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">{t('message_word')}</span><Composer value={form.message} onChange={v => setForm(x => ({ ...x, message: v }))} placeholder={t('chat_placeholder')} label={t('message_word')} /></div>
+          <Btn className="w-full py-3.5 min-h-11" busy={starting} disabled={starting} onClick={start}>{t('chat_start')}</Btn>
         </div>
       </Card>
       {mine.length > 0 && (
         <>
           <p className="font-extrabold text-sm mb-2.5">{t('chat_history')}</p>
-          <div className="space-y-2">
+          <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-2 lg:space-y-0">
             {mine.map(x => (
               <button key={x.id} onClick={() => navigate('/support/' + x.id)} className="w-full text-left">
                 <Card className="p-4">
                   <div className="flex items-center gap-2">
                     <span className="flex-1 min-w-0">
                       <span className="block font-bold text-sm truncate">{x.subject}</span>
-                      <span className="text-xs text-slate-400">{fmtDateTime(x.updatedAt)}{x.messages.length > 0 ? ' · ' + x.messages[x.messages.length - 1].text.slice(0, 60) : ''}</span>
+                      <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">{fmtDateLocale(x.updatedAt, lang, true)}{x.messages.length > 0 ? ' · ' + x.messages[x.messages.length - 1].text.replace(/\s+/g, ' ') : ''}</span>
                     </span>
                     {x.messages[x.messages.length - 1]?.from === 'admin' && (x.userReadAt ?? '') < x.updatedAt && <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />}
-                    {statusBadge(x.status)}
+                    {statusBadge(t, x.status)}
                   </div>
                 </Card>
               </button>
@@ -208,35 +243,35 @@ export function SupportChatPage() {
   useEffect(() => { if (ticketId) void markTicketRead(ticketId, false) }, [ticketId])
   if (!user) return null
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100dvh - 190px)', minHeight: 340 }}>
+    <div className="flex flex-col h-[calc(100dvh-11rem)] lg:h-[calc(100dvh-9rem)] min-h-[340px]">
       <div className="flex items-center gap-3 mb-3 shrink-0">
-        <button onClick={() => navigate('/support')} className="w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
-        <p className="font-extrabold text-sm flex-1 truncate">{tk?.subject ?? 'Support chat'}</p>
-        {tk?.verifyStatus === 'verified' && <Badge tone="green">✅ Verified</Badge>}
-        {tk && statusBadge(tk.status)}
+        <button onClick={() => navigate('/support')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
+        <h1 className="font-extrabold text-sm flex-1 truncate">{tk?.subject ?? t('support_chat')}</h1>
+        {tk?.verifyStatus === 'verified' && <Badge tone="green"><Check size={12} aria-hidden /> {t('verified')}</Badge>}
+        {tk && statusBadge(t, tk.status)}
       </div>
       {!tk ? (
-        <Card className="p-6"><Empty title="Chat not available" body="This conversation may have been deleted, or it belongs to another account." /></Card>
+        <Card className="p-6"><Empty title={t('chat_not_available')} body="This conversation may have been deleted, or it belongs to another account." /></Card>
       ) : (
         <>
-          <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
+          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
             <ChatMessages tk={tk} selfFrom="user" otherName="Support" />
           </div>
           {tk.status === 'resolved' ? (
             <div className="shrink-0">
               {tk.ratingAsked && !tk.rating ? (
                 <div className="flex items-center gap-2 bg-violet-50 dark:bg-violet-500/10 rounded-2xl px-3.5 py-3 mb-2">
-                  <p className="flex-1 text-xs font-bold">How was your support experience?</p>
-                  <button onClick={() => void replyTicket(tk.id, '👍', 'user')} className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg">👍</button>
-                  <button onClick={() => void replyTicket(tk.id, '👎', 'user')} className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-lg">👎</button>
+                  <p className="flex-1 text-xs font-bold">{t('how_was_support')}</p>
+                  <button onClick={() => void replyTicket(tk.id, '👍', 'user')} aria-label="Good" className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-emerald-600"><ThumbsUp size={18} aria-hidden /></button>
+                  <button onClick={() => void replyTicket(tk.id, '👎', 'user')} aria-label="Bad" className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-rose-600"><ThumbsDown size={18} aria-hidden /></button>
                 </div>
               ) : null}
               <p className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl px-3.5 py-3">{t('chat_closed_note')}</p>
             </div>
           ) : (
-            <div className="flex gap-2 shrink-0">
-              <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send() }} placeholder={t('chat_placeholder')} className="flex-1 min-w-0 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-medium outline-none focus:border-violet-400" />
-              <Btn className="!px-5 shrink-0" disabled={sending} onClick={send}>{sending ? <Loader2 size={16} className="animate-spin" /> : t('chat_send')}</Btn>
+            <div className="flex gap-2 shrink-0 items-end">
+              <Composer value={text} onChange={setText} onSend={send} placeholder={t('chat_placeholder')} />
+              <Btn className="px-5 shrink-0 min-h-11" busy={sending} disabled={sending || !text.trim()} title={!text.trim() ? t('message_word') : undefined} onClick={send}>{t('chat_send')}</Btn>
             </div>
           )}
         </>
@@ -248,7 +283,7 @@ export function SupportChatPage() {
 /* ---------------- Admin: full-page chat ---------------- */
 
 export function AdminSupportChatPage() {
-  const { db, user, markTicketRead, resolveTicket, deleteTicket, startChatVerify, setChatVerify, sendChatPin, toast, walletOf, fmtMoney } = useApp()
+  const { db, user, markTicketRead, resolveTicket, deleteTicket, startChatVerify, setChatVerify, sendChatPin, toast, walletOf, fmtMoney, t } = useApp()
   const navigate = useNavigate()
   const { ticketId } = useParams()
   const tk = db.tickets.find(x => x.id === ticketId)
@@ -261,6 +296,7 @@ export function AdminSupportChatPage() {
   const [menuBusy, setMenuBusy] = useState('')
   const [tplOpen, setTplOpen] = useState(false)
   const [canned, setCanned] = useState<{ id: string; title: string; text: string }[] | null>(null)
+  const [tplDelArm, setTplDelArm] = useState('')
   const [tplForm, setTplForm] = useState<{ id?: string; title: string; text: string } | null>(null)
   const [tplBusy, setTplBusy] = useState(false)
   useEffect(() => { if (ticketId) void markTicketRead(ticketId, true) }, [ticketId])
@@ -305,24 +341,24 @@ export function AdminSupportChatPage() {
   }
   const menuItem = "w-full flex items-center gap-3 px-4 py-3 text-left text-sm font-bold hover:bg-slate-50 dark:hover:bg-slate-800/70 disabled:opacity-50"
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100dvh - 152px)', minHeight: 340 }}>
+    <div className="flex flex-col h-[calc(100dvh-9.5rem)] min-h-[340px]">
       <div className="flex items-center gap-2.5 flex-wrap mb-3 shrink-0">
-        <button onClick={() => navigate('/admin?tab=support')} className="w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
+        <button onClick={() => navigate('/admin?tab=support')} className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0"><ArrowLeft size={17} /></button>
         <Avatar name={tku?.name ?? '?'} photo={tku?.photo} />
         <div className="flex-1 min-w-0">
-          <p className="font-extrabold truncate">{tk?.subject ?? 'Support chat'}</p>
-          <p className="text-xs text-slate-400 truncate">{tku?.name} · @{tku?.username} · {tku?.email}</p>
+          <h1 className="font-extrabold truncate">{tk?.subject ?? t('support_chat')}</h1>
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 truncate">{tku?.name} · @{tku?.username} · {tku?.email}</p>
         </div>
         {tk && (
           <div className="relative shrink-0">
-            <button onClick={() => { setMenuOpen(o => !o); setMenuDelArm(false) }} title="Chat menu" className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center"><MoreVertical size={18} /></button>
+            <button onClick={() => { setMenuOpen(o => !o); setMenuDelArm(false) }} title="Chat menu" className="w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center"><MoreVertical size={18} /></button>
             {menuOpen && (
               <>
                 <button aria-hidden className="fixed inset-0 z-30 cursor-default" onClick={() => setMenuOpen(false)} />
                 <div className="absolute right-0 top-12 z-40 w-64 rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-700 py-1.5 overflow-hidden anim-fade-up max-h-[75vh] overflow-y-auto">
                   <button className={menuItem} onClick={() => setInfoOpen(o => !o)}>
                     <Info size={17} className="text-sky-500" />
-                    <span className="flex-1">Info<span className="block text-[11px] font-semibold text-slate-400">Customer & chat details</span></span>
+                    <span className="flex-1">Info<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Customer & chat details</span></span>
                   </button>
                   {infoOpen && tku && (
                     <div className="mx-3 mb-2 rounded-2xl bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 space-y-1.5">
@@ -336,33 +372,33 @@ export function AdminSupportChatPage() {
                         ['Open chats', String(db.tickets.filter(x => x.userId === tku.id && x.status !== 'resolved').length)],
                         ...(tk.rating ? [['Rating', tk.rating === 'good' ? '👍 Good' : '👎 Bad']] : []),
                       ].map(([k, v]) => (
-                        <p key={k} className="flex justify-between gap-3 text-xs"><span className="font-semibold text-slate-400">{k}</span><span className="font-bold capitalize text-right">{v}</span></p>
+                        <p key={k} className="flex justify-between gap-3 text-xs"><span className="font-semibold text-slate-500 dark:text-slate-400">{k}</span><span className="font-bold capitalize text-right">{v}</span></p>
                       ))}
                     </div>
                   )}
                   <button className={menuItem} disabled={!!menuBusy} onClick={() => runMenu('verify', () => setChatVerify(tk.id, tk.verifyStatus !== 'verified'), tk.verifyStatus === 'verified' ? 'Marked as Unverified' : 'Marked as Verified')}>
-                    <ShieldCheck size={17} className={tk.verifyStatus === 'verified' ? 'text-emerald-500' : 'text-slate-400'} />
-                    <span className="flex-1">{tk.verifyStatus === 'verified' ? 'Verified' : 'Unverified'}<span className="block text-[11px] font-semibold text-slate-400">{tk.verifyStatus === 'verified' ? 'Tap to mark unverified' : 'Tap to mark verified manually'}</span></span>
+                    <ShieldCheck size={17} className={tk.verifyStatus === 'verified' ? 'text-emerald-500' : 'text-slate-500 dark:text-slate-400'} />
+                    <span className="flex-1">{tk.verifyStatus === 'verified' ? 'Verified' : 'Unverified'}<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">{tk.verifyStatus === 'verified' ? 'Tap to mark unverified' : 'Tap to mark verified manually'}</span></span>
                     {menuBusy === 'verify' && <Loader2 size={15} className="animate-spin" />}
                   </button>
                   {tk.status !== 'resolved' && (
                     <button className={menuItem} disabled={!!menuBusy} onClick={() => runMenu('code', () => startChatVerify(tk.id), 'Verification code sent', 'The code was emailed to ' + (tku?.email ?? 'the user') + '. Ask them to send it here in the chat.')}>
                       <Mail size={17} className="text-violet-500" />
-                      <span className="flex-1">{tk.verifyStatus === 'pending' ? 'Resend Code' : 'Send Code'}<span className="block text-[11px] font-semibold text-slate-400">Email a 6-digit verification code</span></span>
+                      <span className="flex-1">{tk.verifyStatus === 'pending' ? 'Resend Code' : 'Send Code'}<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Email a 6-digit verification code</span></span>
                       {menuBusy === 'code' && <Loader2 size={15} className="animate-spin" />}
                     </button>
                   )}
                   {tk.status !== 'resolved' && (
                     <button className={menuItem} disabled={!!menuBusy} onClick={() => runMenu('pin', () => sendChatPin(tk.id), 'PIN sent to the user', 'Only the user can see it — it stays **** here.')}>
                       <KeyRound size={17} className="text-amber-500" />
-                      <span className="flex-1">Send PIN<span className="block text-[11px] font-semibold text-slate-400">Send the current PIN — visible only to the user</span></span>
+                      <span className="flex-1">Send PIN<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Send the current PIN — visible only to the user</span></span>
                       {menuBusy === 'pin' && <Loader2 size={15} className="animate-spin" />}
                     </button>
                   )}
                   {tk.status !== 'resolved' && (
                     <button className={menuItem} onClick={() => { resolveTicket(tk.id); setMenuOpen(false); toast({ kind: 'success', title: 'Chat resolved & closed' }) }}>
                       <Check size={17} className="text-emerald-500" />
-                      <span className="flex-1">Resolved<span className="block text-[11px] font-semibold text-slate-400">Mark resolved and close this chat</span></span>
+                      <span className="flex-1">Resolved<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Mark resolved and close this chat</span></span>
                     </button>
                   )}
                   <button className={menuItem} onClick={() => {
@@ -370,7 +406,7 @@ export function AdminSupportChatPage() {
                     deleteTicket(tk.id); setMenuOpen(false); toast({ kind: 'success', title: 'Chat deleted', body: 'The whole conversation was removed.' }); navigate('/admin?tab=support')
                   }}>
                     <Trash2 size={17} className="text-rose-500" />
-                    <span className="flex-1 text-rose-600">{menuDelArm ? 'Tap again to delete' : 'Delete'}<span className="block text-[11px] font-semibold text-slate-400">Delete this whole conversation</span></span>
+                    <span className="flex-1 text-rose-600">{menuDelArm ? 'Tap again to delete' : 'Delete'}<span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Delete this whole conversation</span></span>
                   </button>
                 </div>
               </>
@@ -379,20 +415,20 @@ export function AdminSupportChatPage() {
         )}
       </div>
       {!tk ? (
-        <Card className="p-6"><Empty title="Chat not available" body="This conversation may have been deleted." /></Card>
+        <Card className="p-6"><Empty title={t('chat_not_available')} body="This conversation may have been deleted." /></Card>
       ) : (
         <>
-          <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
+          <div ref={scrollRef} role="log" aria-live="polite" aria-label={t('new_messages')} className="flex-1 min-h-0 overflow-y-auto rounded-3xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 mb-3">
             <ChatMessages tk={tk} selfFrom="admin" otherName={tku?.name ?? 'User'} />
           </div>
           {tk.status === 'resolved' ? (
             <p className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-800 rounded-xl px-3.5 py-3 shrink-0">This chat is resolved and closed. The customer must open a new chat for further help.</p>
           ) : (
             <div className="shrink-0">
-              <div className="flex gap-2">
-                <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send() }} placeholder="Type your reply…" className="flex-1 min-w-0 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-sm font-medium outline-none focus:border-violet-400" />
-                <button onClick={() => setTplOpen(o => !o)} title="Quick replies" className={`shrink-0 w-11 rounded-2xl border flex items-center justify-center ${tplOpen ? 'bg-violet-600 text-white border-violet-600' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'}`}><BookOpen size={17} /></button>
-                <Btn className="!px-5 shrink-0" disabled={sending} onClick={send}>{sending ? <Loader2 size={16} className="animate-spin" /> : 'Send'}</Btn>
+              <div className="flex gap-2 items-end">
+                <Composer value={text} onChange={setText} onSend={send} placeholder={t('chat_placeholder')} />
+                <button onClick={() => setTplOpen(o => !o)} title="Quick replies" aria-pressed={tplOpen} className={`shrink-0 w-11 h-11 rounded-2xl border flex items-center justify-center ${tplOpen ? 'bg-violet-600 text-white border-violet-600' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}><BookOpen size={17} /></button>
+                <Btn className="px-5 shrink-0 min-h-11" busy={sending} disabled={sending || !text.trim()} title={!text.trim() ? t('message_word') : undefined} onClick={send}>{t('chat_send')}</Btn>
               </div>
               {tplOpen && (
                 <div className="mt-2 rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 max-h-72 overflow-y-auto">
@@ -400,25 +436,25 @@ export function AdminSupportChatPage() {
                     <p className="font-extrabold text-sm">Quick replies</p>
                     <button onClick={() => setTplForm({ title: '', text: '' })} className="text-xs font-bold text-violet-600">+ New template</button>
                   </div>
-                  {canned === null ? <div className="flex items-center gap-2.5 py-2"><LogoLoader size={24} /><span className="text-xs text-slate-400">Loading…</span></div>
-                    : canned.length === 0 ? <p className="text-xs text-slate-400 py-2">No templates yet — create your first one.</p>
+                  {canned === null ? <div className="flex items-center gap-2.5 py-2"><LogoLoader size={24} /><span className="text-xs text-slate-500 dark:text-slate-400">Loading…</span></div>
+                    : canned.length === 0 ? <p className="text-xs text-slate-500 dark:text-slate-400 py-2">No templates yet — create your first one.</p>
                     : canned.map(c => (
                       <div key={c.id} className="flex items-start gap-2 py-2 border-b border-slate-100 dark:border-slate-800 last:border-0">
                         <button className="flex-1 min-w-0 text-left" onClick={() => setText(c.text)}>
                           <span className="block font-bold text-xs">{c.title}</span>
-                          <span className="block text-xs text-slate-400 truncate">{c.text}</span>
+                          <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{c.text}</span>
                         </button>
-                        <button onClick={() => setTplForm({ id: c.id, title: c.title, text: c.text })} className="text-[11px] font-bold text-slate-400 shrink-0">Edit</button>
-                        <button onClick={() => void delCanned(c.id)} className="text-[11px] font-bold text-rose-500 shrink-0">Delete</button>
+                        <button onClick={() => setTplForm({ id: c.id, title: c.title, text: c.text })} className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0 min-w-11 min-h-11 -my-2">Edit</button>
+                        <button onClick={() => { if (tplDelArm !== c.id) { setTplDelArm(c.id); window.setTimeout(() => setTplDelArm(a => a === c.id ? '' : a), 4000); return } setTplDelArm(''); void delCanned(c.id) }} className="text-[11px] font-bold text-rose-600 dark:text-rose-400 shrink-0 min-w-11 min-h-11 -my-2">{tplDelArm === c.id ? 'Tap again to delete' : 'Delete'}</button>
                       </div>
                     ))}
                   {tplForm && (
                     <div className="mt-3 space-y-2">
-                      <input value={tplForm.title} onChange={e => setTplForm(f => f && ({ ...f, title: e.target.value }))} placeholder="Template title" className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm font-medium outline-none focus:border-violet-400" />
-                      <textarea value={tplForm.text} onChange={e => setTplForm(f => f && ({ ...f, text: e.target.value }))} placeholder="Reply text" rows={3} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm font-medium outline-none focus:border-violet-400" />
+                      <input value={tplForm.title} onChange={e => setTplForm(f => f && ({ ...f, title: e.target.value }))} placeholder="Template title" className="w-full min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-base font-medium outline-none focus:border-violet-400" />
+                      <textarea value={tplForm.text} onChange={e => setTplForm(f => f && ({ ...f, text: e.target.value }))} placeholder="Reply text" rows={3} className="w-full min-h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-base font-medium outline-none focus:border-violet-400" />
                       <div className="flex items-center gap-3">
-                        <Btn className="!py-2 !px-4" disabled={tplBusy} onClick={saveCanned}>{tplBusy ? <Loader2 size={14} className="animate-spin" /> : 'Save template'}</Btn>
-                        <button onClick={() => setTplForm(null)} className="text-xs font-bold text-slate-400">Cancel</button>
+                        <Btn className="min-h-11" busy={tplBusy} disabled={tplBusy} onClick={saveCanned}>Save template</Btn>
+                        <button onClick={() => setTplForm(null)} className="text-xs font-bold text-slate-500 dark:text-slate-400">Cancel</button>
                       </div>
                     </div>
                   )}

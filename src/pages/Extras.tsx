@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeftRight, Award, BadgePercent, Coins, Globe, Nfc, Snowflake, Sparkles } from 'lucide-react'
+import { ArrowLeftRight, Award, BadgePercent, Bell, CheckCircle2, Coins, Download, Globe, Monitor, Nfc, Share, Smartphone, Snowflake, Sparkles, Zap, Expand } from 'lucide-react'
 import LogoMark from '../components/LogoMark'
 import { useApp } from '../lib/store'
 import { floorFee } from '../lib/api'
@@ -522,37 +522,81 @@ export function InstallPage() {
     } finally { setInstalling(false) }
   }
   const claim = async () => { if (claiming) return; setClaiming(true); try { await claimAppBonus() } finally { setClaiming(false) } }
-  const stepDot = "shrink-0 w-6 h-6 rounded-full bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300 text-xs font-extrabold flex items-center justify-center"
+  const ua = navigator.userAgent
+  const platform = /iphone|ipad|ipod/i.test(ua) ? 'ios' : /android/i.test(ua) ? 'android' : 'desktop'
+  const benefits = [
+    { icon: Zap, title: t('install_b_fast'), sub: t('install_b_fast_sub') },
+    { icon: Bell, title: t('install_b_notif'), sub: t('install_b_notif_sub') },
+    { icon: Expand, title: t('install_b_full'), sub: t('install_b_full_sub') },
+    { icon: Smartphone, title: t('install_b_home'), sub: t('install_b_home_sub') },
+  ]
+  const platforms = [
+    { id: 'android', icon: Smartphone, label: t('install_android'), how: t('install_android_how') },
+    { id: 'ios', icon: Share, label: t('install_ios_label'), how: t('install_ios_steps') },
+    { id: 'desktop', icon: Monitor, label: t('install_desktop'), how: t('install_desktop_how') },
+  ].sort((a, b) => (a.id === platform ? -1 : b.id === platform ? 1 : 0))
   return (
-    <div>
+    <div className="space-y-4 anim-fade-up">
       <PageHead title={t('act_install')} sub={t('install_body')} />
-      <Card className="p-6 text-center lg:max-w-xl lg:mx-auto">
-        <span className="inline-block rounded-3xl bg-gradient-to-br from-violet-700 to-indigo-800 p-2 shadow-lg shadow-violet-700/30"><LogoMark size={52} /></span>
-        <p className="font-extrabold text-lg mt-3">{t('install_title')}</p>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">{t('install_body')}</p>
-        <p className="mt-3 inline-block text-xs font-extrabold px-3 py-1 rounded-full bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400">🎁 $2 bonus</p>
-        {appInstalled ? (
-          <div>
-            <div className="mt-5 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-extrabold py-3.5 px-4">✓ {t('install_done')}</div>
-            {claimed
-              ? <p className="mt-3 text-sm font-bold text-emerald-600 dark:text-emerald-400">✓ {t('install_claimed')}</p>
-              : <Btn className="w-full py-3.5 mt-3" busy={claiming} disabled={claiming} onClick={claim}>{claiming ? 'Claiming…' : t('install_claim')}</Btn>}
-          </div>
-        ) : (
-          <div>
-            {claimed && <p className="mt-4 text-sm font-bold text-emerald-600 dark:text-emerald-400">✓ {t('install_claimed')}</p>}
-            <Btn className="w-full py-3.5 mt-4" busy={installing} disabled={installing} onClick={install}>{installing ? 'Opening install…' : <>⬇ {t('install_now')}</>}</Btn>
-          </div>
-        )}
-      </Card>
+      {/* Hero */}
+      <div className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 text-white p-7 text-center shadow-2xl shadow-violet-700/30 lg:max-w-xl lg:mx-auto">
+        <div className="absolute -right-10 -top-10 w-48 h-48 rounded-full bg-cyan-400/20 blur-2xl" />
+        <div className="absolute -left-8 -bottom-14 w-44 h-44 rounded-full bg-fuchsia-500/20 blur-2xl" />
+        <div className="relative">
+          <span className="inline-block rounded-[26px] bg-white/15 backdrop-blur p-2.5 shadow-lg ring-1 ring-white/25"><LogoMark size={64} /></span>
+          <h2 className="font-extrabold text-2xl mt-4 tracking-tight">{t('install_title')}</h2>
+          <p className="text-sm text-white/85 mt-1.5 leading-relaxed max-w-sm mx-auto">{t('install_body')}</p>
+          <p className="mt-4 inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-amber-400 text-amber-950 shadow"><Sparkles size={13} aria-hidden /> $2 bonus</p>
+          {appInstalled ? (
+            <div className="mt-6">
+              <div className="rounded-2xl bg-emerald-400/20 ring-1 ring-emerald-300/40 text-emerald-100 font-extrabold py-3.5 px-4 flex items-center justify-center gap-2"><CheckCircle2 size={18} aria-hidden /> {t('install_done')}</div>
+              {claimed
+                ? <p className="mt-3 text-sm font-bold text-emerald-200">✓ {t('install_claimed')}</p>
+                : <button className="w-full mt-3 rounded-2xl bg-white text-violet-700 font-extrabold py-3.5 shadow-lg active:scale-[.98] transition disabled:opacity-60" disabled={claiming} aria-busy={claiming} onClick={claim}>{claiming ? 'Claiming…' : t('install_claim')}</button>}
+            </div>
+          ) : (
+            <div className="mt-6">
+              {claimed && <p className="mb-3 text-sm font-bold text-emerald-200">✓ {t('install_claimed')}</p>}
+              <button className="w-full rounded-2xl bg-white text-violet-700 font-extrabold py-4 text-[15px] shadow-lg active:scale-[.98] transition disabled:opacity-60 inline-flex items-center justify-center gap-2" disabled={installing} aria-busy={installing} onClick={install}>
+                {installing ? <span className="w-4 h-4 rounded-full border-2 border-violet-300 border-t-violet-700 animate-spin" aria-hidden /> : <Download size={17} aria-hidden />}
+                {installing ? 'Opening install…' : t('install_now')}
+              </button>
+              <p className="mt-3 text-[11px] font-semibold text-white/70">novawallet.pp.ua</p>
+            </div>
+          )}
+        </div>
+      </div>
+      {/* Benefits */}
+      <div className="lg:max-w-xl lg:mx-auto">
+        <h3 className="font-extrabold mb-3">{t('install_benefits')}</h3>
+        <div className="grid grid-cols-2 gap-3">
+          {benefits.map(b => (
+            <Card key={b.title} className="p-4">
+              <span className="w-10 h-10 rounded-2xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center justify-center"><b.icon size={19} aria-hidden /></span>
+              <p className="font-extrabold text-sm mt-2.5">{b.title}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{b.sub}</p>
+            </Card>
+          ))}
+        </div>
+      </div>
+      {/* Steps per platform */}
       {!appInstalled && (
-        <Card className="p-5 mt-4 lg:max-w-xl lg:mx-auto">
-          <h3 className="font-extrabold mb-3">How to install</h3>
-          <ol className="space-y-3.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            <li className="flex gap-2.5"><span className={stepDot}>1</span><span><b>Android (Chrome):</b> {t('install_how')}</span></li>
-            <li className="flex gap-2.5"><span className={stepDot}>2</span><span><b>iPhone (Safari):</b> {t('install_ios')}</span></li>
-            <li className="flex gap-2.5"><span className={stepDot}>3</span><span>{t('install_open_hint')}</span></li>
+        <Card className="p-5 lg:max-w-xl lg:mx-auto">
+          <h3 className="font-extrabold mb-4">{t('install_how_title')}</h3>
+          <ol className="space-y-4">
+            {platforms.map((pf, i) => (
+              <li key={pf.id} className={`flex gap-3 rounded-2xl p-3.5 ${pf.id === platform ? 'bg-violet-50 dark:bg-violet-500/10 ring-1 ring-violet-200/70 dark:ring-violet-500/25' : ''}`}>
+                <span className="shrink-0 w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-700 text-white flex items-center justify-center shadow"><pf.icon size={16} aria-hidden /></span>
+                <div className="min-w-0">
+                  <p className="font-extrabold text-sm flex items-center gap-2 flex-wrap">{i + 1}. {pf.label}
+                    {pf.id === platform && <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-violet-600 text-white">{t('install_your_device')}</span>}
+                  </p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{pf.how}</p>
+                </div>
+              </li>
+            ))}
           </ol>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-4 leading-relaxed">{t('install_open_hint')}</p>
         </Card>
       )}
     </div>

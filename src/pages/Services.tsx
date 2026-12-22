@@ -710,32 +710,79 @@ export function ReceiveMoney() {
     setCopiedKey(label); setTimeout(() => setCopiedKey(''), 1600)
     toast({ kind: 'success', title: label + ' copied' })
   }
-  // Real PNG download: serialize the rendered QR SVG, rasterize it on a
-  // white canvas (quiet zone included) and trigger a file download.
+  // Branded share card PNG (1080x1350): violet gradient, NovaWallet logo,
+  // white card with the QR (quiet zone kept), name/@username/ID, domain.
   const saveQr = async () => {
     if (savingQr) return
     const svg = qrRef.current?.querySelector('svg')
     if (!svg) return toast({ kind: 'error', title: 'QR code is not ready yet' })
     setSavingQr(true)
     try {
+      const loadImg = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image(); im.onload = () => resolve(im); im.onerror = reject; im.src = src
+      })
       const clone = svg.cloneNode(true) as SVGSVGElement
       clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-      clone.setAttribute('width', '760'); clone.setAttribute('height', '760')
+      clone.setAttribute('width', '620'); clone.setAttribute('height', '620')
       const svgUrl = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' }))
-      const img = new Image()
-      await new Promise<void>((resolve, reject) => { img.onload = () => resolve(); img.onerror = () => reject(new Error('qr render failed')); img.src = svgUrl })
-      const canvas = document.createElement('canvas'); canvas.width = 880; canvas.height = 880
+      const qrImg = await loadImg(svgUrl)
+      const logoImg = await loadImg('/icons/icon-512.png').catch(() => null)
+      const W = 1080, H = 1350
+      const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H
       const ctx = canvas.getContext('2d'); if (!ctx) throw new Error('canvas unavailable')
-      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 880, 880)
-      ctx.drawImage(img, 60, 60, 760, 760)
+      const rr = (x: number, y: number, w: number, h: number, r: number) => {
+        ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r)
+        ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath()
+      }
+      // Background gradient + glows (brand violet -> indigo)
+      const grad = ctx.createLinearGradient(0, 0, W, H)
+      grad.addColorStop(0, '#6d28d9'); grad.addColorStop(0.55, '#7e22ce'); grad.addColorStop(1, '#3730a3')
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H)
+      const glow = (x: number, y: number, r: number, color: string) => {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r)
+        g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)')
+        ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2)
+      }
+      glow(W - 60, 40, 420, 'rgba(34,211,238,0.35)')
+      glow(40, H - 60, 420, 'rgba(217,70,239,0.30)')
+      ctx.textAlign = 'center'
+      const fit = (text: string, weight: number, size: number, maxW: number, family = 'system-ui, sans-serif') => {
+        let sz = size
+        ctx.font = `${weight} ${sz}px ${family}`
+        while (ctx.measureText(text).width > maxW && sz > 20) { sz -= 2; ctx.font = `${weight} ${sz}px ${family}` }
+        return sz
+      }
+      // Logo + brand
+      const logoSize = 168, logoX = (W - logoSize) / 2, logoY = 84
+      ctx.save(); rr(logoX, logoY, logoSize, logoSize, 44); ctx.clip()
+      if (logoImg) ctx.drawImage(logoImg, logoX, logoY, logoSize, logoSize)
+      else { ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(logoX, logoY, logoSize, logoSize)
+        ctx.fillStyle = '#ffffff'; ctx.font = '800 96px system-ui, sans-serif'; ctx.fillText('N', W / 2, logoY + 122) }
+      ctx.restore()
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; rr(logoX, logoY, logoSize, logoSize, 44); ctx.stroke()
+      ctx.fillStyle = '#ffffff'; fit('NovaWallet', 800, 72, 900); ctx.fillText('NovaWallet', W / 2, 348)
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; fit('USDT Crypto Wallet · Staking · Loans · Rewards', 600, 30, 920)
+      ctx.fillText('USDT Crypto Wallet · Staking · Loans · Rewards', W / 2, 398)
+      // White card with QR + identity
+      const cardX = 90, cardY = 448, cardW = W - 180, cardH = 700
+      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 48; ctx.shadowOffsetY = 18
+      ctx.fillStyle = '#ffffff'; rr(cardX, cardY, cardW, cardH, 48); ctx.fill(); ctx.restore()
+      ctx.drawImage(qrImg, (W - 500) / 2, cardY + 44, 500, 500) // quiet zone inside white card
       URL.revokeObjectURL(svgUrl)
+      ctx.fillStyle = '#0f172a'; fit(user.name, 800, 46, cardW - 120); ctx.fillText(user.name, W / 2, cardY + 612)
+      ctx.fillStyle = '#64748b'; fit('@' + user.username + '  ·  ' + user.id, 600, 30, cardW - 120)
+      ctx.fillText('@' + user.username + '  ·  ' + user.id, W / 2, cardY + 658)
+      // Scan hint + domain
+      ctx.fillStyle = 'rgba(255,255,255,0.9)'; fit('Scan to pay me on NovaWallet', 700, 34, 920)
+      ctx.fillText('Scan to pay me on NovaWallet', W / 2, 1222)
+      ctx.fillStyle = '#ffffff'; fit('novawallet.pp.ua', 800, 54, 920); ctx.fillText('novawallet.pp.ua', W / 2, 1296)
       const a = document.createElement('a')
       a.href = canvas.toDataURL('image/png')
-      a.download = 'novawallet-qr-' + user.username + '.png'
+      a.download = 'novawallet-qr.png'
       document.body.appendChild(a); a.click(); a.remove()
-      toast({ kind: 'success', title: 'QR code saved', body: 'The PNG image has been downloaded to your device.' })
+      toast({ kind: 'success', title: 'QR card saved', body: 'Your NovaWallet QR card has been downloaded.' })
     } catch {
-      toast({ kind: 'error', title: 'Could not save the QR code', body: 'Please try again, or screenshot the QR code instead.' })
+      toast({ kind: 'error', title: 'Could not save the QR card', body: 'Please try again, or screenshot the QR code instead.' })
     } finally { setSavingQr(false) }
   }
   return (

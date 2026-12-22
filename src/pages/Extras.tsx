@@ -154,7 +154,10 @@ const PLANS = [
   { days: 180, apy: 16, label: '180 days', note: 'Max return' },
 ]
 export function EarnPage() {
-  const { user, db, earnInfo, convertPoints, toast, t } = useApp()
+  const { user, db, earnInfo, convertPoints, toast, t, refreshServer } = useApp()
+  // Earn state is DB-synced: pull server truth on open so points and
+  // claimed states are never the stale local copy after a refresh.
+  useEffect(() => { refreshServer() }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const [converting, setConverting] = useState(false)
   if (!user) return null
   const einfo = earnInfo()

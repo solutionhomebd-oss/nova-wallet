@@ -372,7 +372,8 @@ export function SpinPage() {
    Verified (once) + Daily (fact-checked, resets daily) + Ad tasks.
    No honor-system social tasks — every claim is server-verified. */
 export function TasksPage() {
-  const { earnInfo, completeDailyTask, completePromoTask, watchAdReward, toast, t } = useApp()
+  const { earnInfo, completeDailyTask, completePromoTask, watchAdReward, toast, t, refreshServer } = useApp()
+  useEffect(() => { refreshServer() }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const navigate = useNavigate()
   const info = earnInfo()
   const [claimingId, setClaimingId] = useState<string | null>(null)

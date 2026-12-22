@@ -2540,15 +2540,18 @@ function dhakaWeek(offsetWeeks = 0) {
 async function loadEarnState(db, uid) {
   const b = dhakaDayBounds();
   const empty = { day: b.day, streak: 0, checkinStreak: 0, lastCheckin: "", checkedInToday: false, adsToday: 0, spinsToday: 0, scratchesToday: 0, tasksDone: [], completedTaskIds: [], quizDay: "", quizPlayedToday: false, points: 0, pointsTotalEarned: 0, pointsTotalConverted: 0 };
+  // Points balance is fetched FIRST and on its own: a failure in any
+  // secondary slice (pool/draw/facts) must never zero the balance or
+  // resurrect claimed tasks on refresh (owner bug 2026-12-22).
+  let pts = { balance: 0, totalEarned: 0, totalConverted: 0 };
+  try { await ensureEarnSchema(db); pts = await earnPointsBalance(db, uid); } catch { /* keep zeros */ }
   try {
-    await ensureEarnSchema(db);
     const cfg = await getEarnCfg(db);
     const settings = await getSettings(db);
     const rate = settings.bdtPerUsd;
-    const [ledgerRows, legacyRows, pts, pool, elig, facts, drawRow, promoRows, recentRows, dailyFacts] = await Promise.all([
+    const settled = await Promise.allSettled([
       db.prepare("SELECT kind, claim_key, created_at FROM earn_ledger WHERE user_id = ? AND delta_pts >= 0 AND (created_at >= ? OR kind IN ('checkin', 'promo')) ORDER BY created_at DESC LIMIT 1000").bind(uid, b.start).all(),
       db.prepare("SELECT note, title, created_at FROM transactions WHERE user_id = ? AND category = 'earn' AND note = 'earn:checkin' ORDER BY created_at DESC LIMIT 1000").bind(uid).all(),
-      earnPointsBalance(db, uid),
       ensureEarnPool(db, cfg, rate),
       earnEligibility(db, uid),
       promoFacts(db, uid, rate),
@@ -2557,6 +2560,13 @@ async function loadEarnState(db, uid) {
       db.prepare("SELECT delta_pts, reason, kind, created_at FROM earn_ledger WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10").bind(uid).all(),
       dailyTaskFacts(db, uid, rate),
     ]);
+    const pick = (i, fb) => settled[i].status === "fulfilled" ? settled[i].value : fb;
+    const ledgerRows = pick(0, { results: [] }), legacyRows = pick(1, { results: [] });
+    const pool = pick(2, { budget_pts: 0, spent_pts: 0 });
+    const elig = pick(3, { full: false, hasDeposit: false, level: 1 });
+    const facts = pick(4, { referrals: 0, hasDeposit: false, stakeUsdt: 0, kycVerified: false, installed: false });
+    const drawRow = pick(5, null), promoRows = pick(6, { results: [] });
+    const recentRows = pick(7, { results: [] }), dailyFacts = pick(8, {});
     const dayOf = (r) => new Date(Date.parse(isoOf(r.created_at)) + 6 * 3600e3).toISOString().slice(0, 10);
     const checkinDays = new Set();
     const dailyClaimed = new Set();
@@ -2627,7 +2637,7 @@ async function loadEarnState(db, uid) {
       },
       recentLedger: recentRows.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, createdAt: isoOf(r.created_at) })),
     };
-  } catch { return empty; }
+  } catch { return { ...empty, points: pts.balance, pointsTotalEarned: pts.totalEarned, pointsTotalConverted: pts.totalConverted }; }
 }
 
 async function handleEarnClaim(request, env, auth, body) {
@@ -2919,7 +2929,7 @@ async function handleAdminEarn(request, env, auth) {
   const cfg = await getEarnCfg(db);
   const settings = await getSettings(db);
   const pool = await ensureEarnPool(db, cfg, settings.bdtPerUsd);
-  const [totals, holders, recent, draws] = await Promise.all([
+  const [totals, holders, recent, draws, coinRows] = await Promise.all([
     db.prepare("SELECT COALESCE(SUM(balance),0) AS outstanding, COALESCE(SUM(total_earned),0) AS earned, COALESCE(SUM(total_converted),0) AS converted, COUNT(*) AS users FROM earn_points").first(),
     db.prepare(`SELECT p.user_id, p.balance, p.total_earned, u.username, pr.full_name AS name FROM earn_points p
       JOIN users u ON u.id = p.user_id LEFT JOIN user_profiles pr ON pr.user_id = p.user_id
@@ -2927,6 +2937,10 @@ async function handleAdminEarn(request, env, auth) {
     db.prepare(`SELECT l.delta_pts, l.reason, l.kind, l.created_at, l.ip, u.username FROM earn_ledger l
       LEFT JOIN users u ON u.id = l.user_id ORDER BY l.created_at DESC, l.rowid DESC LIMIT 50`).all(),
     db.prepare("SELECT * FROM earn_draws ORDER BY week_key DESC LIMIT 8").all(),
+    db.prepare(`SELECT u.id AS user_id, u.username, u.level, u.status, pr.full_name AS name,
+      COALESCE(p.balance, 0) AS balance, COALESCE(p.total_earned, 0) AS total_earned, COALESCE(p.total_converted, 0) AS total_converted
+      FROM users u LEFT JOIN earn_points p ON p.user_id = u.id LEFT JOIN user_profiles pr ON pr.user_id = u.id
+      ORDER BY balance DESC, u.created_at ASC LIMIT 1000`).all(),
   ]);
   return json(request, {
     ok: true,
@@ -2935,6 +2949,8 @@ async function handleAdminEarn(request, env, auth) {
       pool: { day: pool.day, budgetPts: Number(pool.budget_pts), spentPts: Number(pool.spent_pts), remainingPts: Math.max(0, Number(pool.budget_pts) - Number(pool.spent_pts)), feeIncomeBdt: Number(pool.fee_income_bdt) },
       totals: { outstandingPts: Number(totals?.outstanding || 0), earnedPts: Number(totals?.earned || 0), convertedPts: Number(totals?.converted || 0), usersWithPoints: Number(totals?.users || 0) },
       holders: holders.results.map((r) => ({ userId: r.user_id, name: r.name || "", username: r.username, balance: Number(r.balance), totalEarned: Number(r.total_earned) })),
+      pointsPerUsd: cfg.pointsPerUsd,
+      coinUsers: coinRows.results.map((r) => ({ userId: r.user_id, name: r.name || "", username: r.username, level: Number(r.level || 1), status: r.status, balance: Number(r.balance), totalEarned: Number(r.total_earned), totalConverted: Number(r.total_converted) })),
       recent: recent.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, username: r.username || "", ip: r.ip || "", createdAt: isoOf(r.created_at) })),
       draws: draws.results.map((r) => ({ weekKey: r.week_key, winnerId: r.winner_id, prizePts: Number(r.prize_pts), eligibleCount: Number(r.eligible_count), status: r.status, drawnAt: isoOf(r.drawn_at) })),
     },
@@ -3881,6 +3897,17 @@ async function handleAdminUserExtras(request, env, auth, targetUid) {
   // sessions count. A device-label match alone is a WEAK signal (labels
   // are generic); it is a red flag only when the IP matches too.
   const sameDevice = await db.prepare("SELECT s2.user_id AS uid2, s2.device AS device, MAX(CASE WHEN s1.ip != '' AND s2.ip = s1.ip THEN 1 ELSE 0 END) AS same_ip, p.full_name AS name, us.username AS username FROM user_sessions s1 JOIN user_sessions s2 ON s2.device = s1.device AND s2.user_id != s1.user_id JOIN users us ON us.id = s2.user_id LEFT JOIN user_profiles p ON p.user_id = us.id WHERE s1.user_id = ? AND s1.device != '' AND s1.revoked = 0 AND s2.revoked = 0 AND s1.expires_at > ? AND s2.expires_at > ? GROUP BY s2.user_id, s2.device LIMIT 10").bind(targetUid, nowIso, nowIso).all();
+  let earnPts = null;
+  if (!support) {
+    try {
+      await ensureEarnSchema(db);
+      const cfg2 = await getEarnCfg(db);
+      const bal = await earnPointsBalance(db, targetUid);
+      const led = await db.prepare("SELECT delta_pts, reason, kind, balance_after, created_at FROM earn_ledger WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 20").bind(targetUid).all();
+      earnPts = { balance: bal.balance, totalEarned: bal.totalEarned, totalConverted: bal.totalConverted, pointsPerUsd: cfg2.pointsPerUsd,
+        recentLedger: led.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, balanceAfter: Number(r.balance_after), createdAt: isoOf(r.created_at) })) };
+    } catch { earnPts = null; }
+  }
   const blocksMap = await getSettingKey(db, "user_feature_blocks", {});
   const limitsMap = await getSettingKey(db, "user_limits", {});
   const extrasRate = (await getSettings(db)).bdtPerUsd;
@@ -3899,6 +3926,7 @@ async function handleAdminUserExtras(request, env, auth, targetUid) {
     sameDeviceUsers: sameDevice.results.map(r => ({ id: r.uid2, name: r.name || "", username: r.username, device: r.device, sameIp: Number(r.same_ip || 0) === 1, flag: Number(r.same_ip || 0) === 1 ? "red" : "weak" })),
     featureBlocks: featureBlocksView(blocksMap?.[targetUid]),
     userLimits: support ? null : userLimitsView(limitsMap?.[targetUid], extrasRate),
+    earn: earnPts,
     otpCount7d: Number(otp?.n || 0),
     redacted: support,
   } });

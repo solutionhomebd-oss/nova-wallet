@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Activity, AlertTriangle, ArrowDownCircle, ArrowLeft, ArrowLeftRight, ArrowUpCircle, Award, BarChart3, Bell, CheckCheck, ChevronDown, CreditCard, Gift, HandCoins, LayoutDashboard, Mail, Megaphone, Menu, MessageCircle, Newspaper, ScrollText, Search, Send, Server, Settings as SettingsIcon, ShieldCheck, ToggleLeft, Users, Wallet, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowDownCircle, ArrowLeft, ArrowLeftRight, ArrowUpCircle, Award, BarChart3, Bell, CheckCheck, ChevronDown, Coins, CreditCard, Gift, HandCoins, LayoutDashboard, Mail, Megaphone, Menu, MessageCircle, Newspaper, ScrollText, Search, Send, Server, Settings as SettingsIcon, ShieldCheck, ToggleLeft, Users, Wallet, X } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { Avatar, Badge, Empty, Modal } from './ui'
 import { fmtDateTime } from '../lib/utils'
@@ -11,6 +11,7 @@ export const TABS = [
   { id: 'withdrawals', label: 'Withdrawals', icon: ArrowUpCircle },
   { id: 'txs', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'users', label: 'Users', icon: Users },
+  { id: 'coin', label: 'Coin', icon: Coins },
   { id: 'kyc', label: 'KYC Verification', icon: ShieldCheck },
   { id: 'loans', label: 'Loans', icon: HandCoins },
   { id: 'referrals', label: 'Referrals', icon: Gift },
@@ -36,7 +37,7 @@ export const TABS = [
  * are unchanged, so scopes, badges and deep links keep working. */
 export const MENU_GROUPS = [
   { id: 'g-finance', label: 'Finance', icon: Wallet, children: ['deposits', 'withdrawals', 'txs'] },
-  { id: 'g-users', label: 'Users', icon: Users, children: ['users', 'kyc', 'levels', 'wishlist'] },
+  { id: 'g-users', label: 'Users', icon: Users, children: ['users', 'coin', 'kyc', 'levels', 'wishlist'] },
   { id: 'g-content', label: 'Content', icon: Newspaper, children: ['broadcast', 'news', 'banners'] },
   { id: 'g-settings', label: 'Settings', icon: SettingsIcon, children: ['settings', 'features', 'payments', 'danger'] },
   { id: 'g-system', label: 'System', icon: Server, children: ['audit', 'reports', 'health', 'emaillog'] },
@@ -102,7 +103,7 @@ export function AdminMenuNav({ tabs, badges, active, onGo }: { tabs: readonly Me
 /** Which tabs each admin scope may see. 'full' (the owner) sees all.
  * The Worker enforces the same boundaries on the API itself. */
 export const SCOPE_TABS: Record<string, string[]> = {
-  finance: ['overview', 'deposits', 'withdrawals', 'txs', 'users', 'loans', 'referrals', 'levels', 'reports', 'audit'],
+  finance: ['overview', 'deposits', 'withdrawals', 'txs', 'users', 'coin', 'loans', 'referrals', 'levels', 'reports', 'audit'],
   content: ['users', 'support', 'broadcast', 'news', 'banners', 'audit'],
   support: ['users', 'kyc', 'wishlist', 'support'],
 }

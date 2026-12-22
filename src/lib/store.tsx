@@ -707,6 +707,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const rekey = (rows: any[]) => rows.forEach(r => { if (r && mine.has(r.userId)) r.userId = sessionId })
     rekey(d.wallets); rekey(d.txs); rekey(d.deposits); rekey(d.withdrawals); rekey(d.loans)
     rekey(d.stakes); rekey(d.notifications); rekey(d.earnStates); rekey(d.levelRequests); rekey(d.tickets)
+    // Duplicate earnStates for the session user (optimistic local copy +
+    // server-applied copy under a duplicate id, rekeyed to the same id)
+    // made earnInfo() read the STALE first copy — points vanished and
+    // claimed tasks reappeared after refresh. Keep exactly one: the
+    // server-richest (points/promo/daily fields), then highest points.
+    const mineEarn = d.earnStates.filter(x => x.userId === sessionId)
+    if (mineEarn.length > 1) {
+      const score = (x: any) => (x.promoTasks ? 4 : 0) + (x.dailyTasks ? 2 : 0) + (x.recentLedger ? 1 : 0)
+      mineEarn.sort((a: any, b: any) => score(b) - score(a) || (b.points ?? 0) - (a.points ?? 0))
+      d.earnStates = [...d.earnStates.filter(x => x.userId !== sessionId), mineEarn[0]]
+    }
     for (const k of Object.keys(d.watchlist ?? {})) {
       if (k !== sessionId && mine.has(k)) {
         d.watchlist[sessionId] = [...new Set([...(d.watchlist[sessionId] ?? []), ...d.watchlist[k]])]
@@ -825,8 +836,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (se && typeof se === 'object') {
       const num = (...ks: string[]) => { for (const k of ks) if (typeof se[k] === 'number') return se[k]; return undefined }
       const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
+      // One earnState per person, keyed by the session id: drop copies
+      // filed under the server uid or a duplicate local id so a stale
+      // copy can never shadow the server truth applied below.
+      const serverId = state.profile?.id
+      d.earnStates = d.earnStates.filter(x => x.userId === localId || (x.userId !== serverId && !d.users.some(u => u.id === x.userId && serverId && u.fbUid === serverId)))
       let es = d.earnStates.find(x => x.userId === localId)
       if (!es) { es = { userId: localId, day: today, lastCheckin: '', streak: 0, ads: 0, spins: 0, scratches: 0, tasksDone: [], quizDay: '' }; d.earnStates.push(es) }
+      d.earnStates = [...d.earnStates.filter(x => x.userId !== localId), es]
       es.day = typeof se.day === 'string' ? se.day : today
       const streak = num('streak', 'checkinStreak', 'checkInStreak'); if (streak !== undefined) es.streak = streak
       if (typeof se.lastCheckin === 'string') es.lastCheckin = se.lastCheckin
@@ -2170,6 +2187,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/app-bonus/claim', {})
       applyMoneyResult(r)
+      persistPendingRef.current = dbRef.current; flushPersistRef.current()
       if ((r as any)?.credited) toast({ kind: 'success', title: '🎉 ' + ((r as any)?.points ?? 2000).toLocaleString('en-US') + ' points!', body: 'Your $2 install bonus arrived as points — convert them to USDT from the Earn page.' })
       return null
     } catch (e: any) { return e.message }
@@ -2181,13 +2199,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/earn/claim', { kind, idempotencyKey: newIdempotencyKey(), ...(opts.taskId ? { taskId: opts.taskId } : {}), ...(opts.answers ? { answers: opts.answers } : {}), ...(opts.sessionToken ? { sessionToken: opts.sessionToken } : {}) })
       applyMoneyResult(r)
+      // Persist NOW (not the 800ms debounce): a refresh right after a
+      // claim must not resurrect the pre-claim local copy.
+      persistPendingRef.current = dbRef.current; flushPersistRef.current()
       if (r?.earn && user && userIdRef.current === user.id && !r?.state) mutate(d => applyStateInto(d, user.id, { wallet: walletOf(user.id), transactions: d.txs.filter(t => t.userId === user.id), deposits: d.deposits.filter(x => x.userId === user.id), withdrawals: d.withdrawals.filter(x => x.userId === user.id), loans: d.loans.filter(x => x.userId === user.id), stakes: d.stakes.filter(x => x.userId === user.id), earn: r.earn }))
       return { r }
     } catch (e: any) { return { err: e.message } }
   }
   const earnInfo: Ctx['earnInfo'] = () => {
     if (!user) return freshEarn('')
-    const st = db.earnStates.find(x => x.userId === user.id)
+    const cands = db.earnStates.filter(x => x.userId === user.id || (user.fbUid && x.userId === user.fbUid))
+    const score = (x: any) => (x.promoTasks ? 4 : 0) + (x.dailyTasks ? 2 : 0) + (x.recentLedger ? 1 : 0)
+    cands.sort((a: any, b: any) => score(b) - score(a) || (b.points ?? 0) - (a.points ?? 0))
+    const st = cands[0]
     return st ? normEarn({ ...st, tasksDone: [...st.tasksDone] }) : freshEarn(user.id)
   }
   const claimCheckin: Ctx['claimCheckin'] = async (sessionToken) => {

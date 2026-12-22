@@ -170,14 +170,15 @@ export function EarnPage() {
     toast({ kind: 'success', title: '🎉 ' + fmtPts(r.points ?? 0) + ' → ' + (r.amountUsdt ?? 0).toFixed(2) + ' USDT', body: t('earn_converted') })
   }
   const todayL = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
-  const rewardOptions = [
+  const dailyOptions = [
     { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
-    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: ptsOf(2) + '–' + ptsOf(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
-    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
-    { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: 'Simple tasks, real rewards', badge: Math.max(EARN_TASKS.length - einfo.tasksDone.length, 0) + ' open' },
     { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
     { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
+    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: ptsOf(2) + '–' + ptsOf(8) + ' per ad', badge: Math.max(ADS_PER_DAY - einfo.ads, 0) + ' left today' },
+    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
   ]
+  const promoOpen = (einfo.promoTasks ?? []).filter(x => !x.claimed)
+  const promoClaimable = promoOpen.filter(x => x.eligible).length
   return (
     <div>
       <PageHead title="Earn" sub={'Earn points every day — ' + perUsd.toLocaleString('en-US') + ' ' + t('earn_how_points')} />
@@ -229,34 +230,9 @@ export function EarnPage() {
           </div>
         </Card>
       )}
-      <h3 className="font-extrabold mb-3">{t('earn_grow')}</h3>
-      <div className="grid grid-cols-3 gap-2.5 mb-6 lg:max-w-3xl">
-        <Link to="/crypto" className="block">
-          <Card className="p-4 h-full hover:border-violet-400 transition text-center">
-            <span className="text-2xl">₿</span>
-            <p className="font-extrabold text-sm mt-1.5">{t('act_crypto')}</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">{t('earn_crypto_sub')}</p>
-          </Card>
-        </Link>
-        <Link to="/staking" className="block">
-          <Card className="p-4 h-full hover:border-violet-400 transition text-center">
-            <span className="text-2xl">🌱</span>
-            <p className="font-extrabold text-sm mt-1.5">{t('act_staking')}</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">{t('earn_staking_sub')}</p>
-          </Card>
-        </Link>
-        <Link to="/install" className="block">
-          <Card className="p-4 h-full hover:border-violet-400 transition text-center">
-            <span className="text-2xl">📲</span>
-            <p className="font-extrabold text-sm mt-1.5">{t('act_install')}</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">{t('earn_install_sub')}</p>
-            <span className="inline-block mt-2 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300">{user.appBonusAt ? t('install_claimed') : '2,000 pts bonus'}</span>
-          </Card>
-        </Link>
-      </div>
-      <h3 className="font-extrabold mb-3">Rewards — earn points daily</h3>
+      <h3 className="font-extrabold mb-3">{t('earn_daily_title')}</h3>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 mb-6">
-        {rewardOptions.map(o => (
+        {dailyOptions.map(o => (
           <Link key={o.to} to={o.to} className="block">
             <Card className="p-4 h-full hover:border-violet-400 transition">
               <span className="text-2xl">{o.icon}</span>
@@ -267,6 +243,33 @@ export function EarnPage() {
           </Link>
         ))}
       </div>
+      {(einfo.promoTasks?.length ?? 0) > 0 && (
+        <>
+          <h3 className="font-extrabold mb-1">{t('earn_promo_title')}</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">{t('earn_promo_sub')}</p>
+          <Link to="/earn/tasks" className="block mb-6">
+            <Card className="p-4 flex items-center gap-3 hover:border-violet-400 transition">
+              <span className="text-2xl w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center shrink-0">🏆</span>
+              <div className="flex-1 min-w-0">
+                <p className="font-extrabold text-sm">{t('earn_promo_title')}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">{promoOpen.length} open{promoClaimable > 0 ? ' · ' + promoClaimable + ' ready to claim' : ''}</p>
+              </div>
+              <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{promoClaimable > 0 ? 'Claim now' : 'View'}</span>
+            </Card>
+          </Link>
+        </>
+      )}
+      <h3 className="font-extrabold mb-3">{t('earn_tasks_title')}</h3>
+      <Link to="/earn/tasks" className="block">
+        <Card className="p-4 flex items-center gap-3 hover:border-violet-400 transition">
+          <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">✅</span>
+          <div className="flex-1 min-w-0">
+            <p className="font-extrabold text-sm">Complete Tasks</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Simple tasks, real rewards · {einfo.tasksDone.length} of {EARN_TASKS.length} completed</p>
+          </div>
+          <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{Math.max(EARN_TASKS.length - einfo.tasksDone.length, 0)} open</span>
+        </Card>
+      </Link>
       <EarnHistory />
     </div>
   )

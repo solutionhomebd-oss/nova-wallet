@@ -22,13 +22,13 @@ export function MsgTicks({ at, readAt, fetchedAt, tone = 'light', label = false 
 }
 
 export function StepUpField({ amountBdt, value, onChange }: { amountBdt: number; value: string; onChange: (v: string) => void }) {
-  const { db } = useApp()
+  const { db, fmtMoney } = useApp()
   const th = db.settings.stepUpThresholdBdt ?? 0
   if (!th || amountBdt <= th) return null
   return (
     <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 p-4 space-y-2.5">
       <p className="font-extrabold text-sm">🔐 Extra verification</p>
-      <p className="text-xs text-slate-500 leading-relaxed">Transfers above ৳{th.toLocaleString()} need your account password once, on top of the PIN — it protects large amounts if your phone is ever misused.</p>
+      <p className="text-xs text-slate-500 leading-relaxed">Transfers above {fmtMoney(th)} need your account password once, on top of the PIN — it protects large amounts if your phone is ever misused.</p>
       <Input type="password" placeholder="Account password" value={value} onChange={e => onChange(e.target.value)} />
     </div>
   )

@@ -8,7 +8,7 @@ import { withdrawMethods, CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 import { ADS_PER_DAY, EARN_TASKS, SPINS_PER_DAY, SCRATCH_PER_DAY } from '../lib/earn'
 import { COIN_META, useMarket } from '../lib/market'
 import { Badge, Btn, Card, Empty, FeatureOff, Input, MaxBtn, Modal, Select, TxDirIcon , StepBar, StepUpField, WizardNav } from '../components/ui'
-import { fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { fmtDateTime, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt } from '../lib/utils'
 import { PageHead, ResultModal, SuccessModal } from './Services'
 import { useStepParam } from '../lib/stepNav'
 import { promptInstall } from '../lib/install'
@@ -60,7 +60,7 @@ export function DirectWithdraw() {
     if (user && user.level < 2) return setGate(true)
     const suThD = db.settings.stepUpThresholdBdt ?? 0
     if (suThD && amtBDT > suThD) {
-      if (!stepPw) return setErrMsg('This withdrawal is above ৳' + suThD.toLocaleString() + ' — enter your account password for the extra verification.')
+      if (!stepPw) return setErrMsg('This withdrawal is above ' + fmtMoney(suThD) + ' — enter your account password for the extra verification.')
       const se = await stepUp(stepPw); if (se) return setErrMsg(se); setStepPw('')
     }
     const err = await directWithdraw({ method: fullMethod, amount: amtBDT, destination: dest.trim() })
@@ -95,7 +95,6 @@ export function DirectWithdraw() {
           <Input label={`Amount (${currency})`} type="number" value={amount} onChange={e => setAmount(e.target.value)} />
           <MaxBtn onClick={() => setAmount(String(Math.round(fromBDT(w?.available ?? 0) * 100) / 100))} />
         </div>
-        {currency !== 'BDT' && amt > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} at today's rate.</p>}
         <Input label={destLabel} value={dest} onChange={e => setDest(e.target.value)} />
         <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
           <div className="flex justify-between"><span className="text-slate-500">Payment fee</span><span className="font-bold">{fmtMoney(fee)}</span></div>
@@ -150,7 +149,7 @@ export function EarnPage() {
   const { user, db, earnInfo, t } = useApp()
   if (!user) return null
   const einfo = earnInfo()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const todayL = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
   const rewardOptions = [
     { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + usd(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
@@ -211,7 +210,7 @@ export function StakingPage() {
   const [relReq, setRelReq] = useState<any>(null); const [relMsg, setRelMsg] = useState(''); const [okModal, setOkModal] = useState<{ title: string; rows: [string, string][] } | null>(null); const [errMsg, setErrMsg] = useState('')
   const [stakeBusy, setStakeBusy] = useState(false); const [unstakingId, setUnstakingId] = useState<string | null>(null)
   if (!user) return null
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const w = walletOf(user.id)
   const availUsd = w.available / db.settings.bdtPerUsd + (w.holdings.USDT ?? 0)
   const amt = Number(amount) || 0

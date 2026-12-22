@@ -18,12 +18,14 @@ export function hashSecret(s: string): string {
   return 'h$' + (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16)
 }
 
-export const fmtBDT = (n: number, dec = 0) =>
-  '৳' + n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
 export const fmtUSD = (n: number, dec = 2) =>
   '$' + n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
 export const fmtUSDT = (n: number, dec = 2) =>
   n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) + ' USDT'
+/** Decimals so tiny earn rewards never render as 0.00 USDT. */
+export const usdtDecimals = (usdt: number) => { const a = Math.abs(usdt); return a === 0 || a >= 1 ? 2 : a >= 0.01 ? 4 : 6 }
+/** Stored BDT amount -> USDT display (owner rule: everything shows in USDT). */
+export const fmtUsdtBdt = (bdt: number, bdtPerUsd: number) => { const u = bdt / (bdtPerUsd || 121); return fmtUSDT(u, usdtDecimals(u)) }
 export const priceDecimals = (p: number) => p >= 100 ? 0 : p >= 1 ? 2 : p >= 0.01 ? 4 : 8
 export const fmtPrice = (p: number) => fmtUSDT(p, priceDecimals(p))
 /** Money direction of a transaction for display: money IN shows green with a +, money OUT red with a -, swap stays neutral. */

@@ -33,7 +33,7 @@ export default function Home() {
   const [bannerIdx, setBannerIdx] = useState(0)
   const activeBanners = db.banners.filter(b => b.active).map(b => {
     // The shipped seed banners promise fixed numbers ("Earn 5%",
-    // "Instant loan up to ৳100,000", "Zero-fee USDT deposits"). Rewrite
+    // "Instant loan up to ...", "Zero-fee USDT deposits"). Rewrite
     // that seed copy from live settings so it can never over-promise;
     // banners an admin edited (different title) pass through untouched.
     if (b.id === 'b1' && b.title.startsWith('Earn 5%')) return { ...b, title: 'Earn ' + Number((db.settings.referralPct * 0.1).toFixed(2)) + '% on every referral', subtitle: 'Invite friends, earn commission on their deposits.' }
@@ -73,7 +73,6 @@ export default function Home() {
             <button onClick={() => setHide(h => !h)} className="p-2 rounded-full bg-white/15">{hide ? <EyeOff size={16} /> : <Eye size={16} />}</button>
           </div>
           <p className="mt-1 text-4xl font-extrabold tracking-tight">{hide ? '••••••' : fmtAmount(Math.round(w.available + usdtBdt))} <span className="text-xl font-extrabold text-white/85 align-middle">{currency}</span></p>
-          <p className="text-white/70 text-sm">≈ {hide ? '••••' : fmtUSDT((w.available + usdtBdt) / db.settings.bdtPerUsd)}</p>
           <div className="grid grid-cols-3 gap-3 mt-5">
             {[{ k: 'total' as const, l: t('total'), v: Math.round(total), lock: false }, { k: 'locked' as const, l: t('locked'), v: w.locked, lock: true }, { k: 'crypto' as const, l: t('in_crypto'), v: Math.round(cryptoBdt), lock: false }].map(x => (
               <button key={x.l} onClick={() => setBd(x.k)} className="rounded-2xl bg-white/12 backdrop-blur px-3 py-2.5 min-w-0 text-left active:scale-[.97] transition hover:bg-white/20">

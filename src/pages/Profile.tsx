@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Award, Bell, Camera, Car, ChevronRight, Coins, CreditCard, Download, FileText, Fingerprint, Globe, Hash, HelpCircle, KeyRound, Lock, LogOut, Mail, MessageCircle, ScanFace, Send, ShieldCheck, Smartphone, Upload, UserRound, Loader2 } from 'lucide-react'
+import { Award, Bell, Camera, Car, ChevronRight, CreditCard, Download, FileText, Fingerprint, Globe, Hash, HelpCircle, KeyRound, Lock, LogOut, Mail, MessageCircle, ScanFace, Send, ShieldCheck, Smartphone, Upload, UserRound, Loader2 } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { promptInstall } from '../lib/install'
 import { apiPost } from '../lib/api'
@@ -10,7 +10,6 @@ import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 import { fileToScaledDataUrl, fmtUSDT, fmtDateTime, RASTER_IMAGE_ACCEPT } from '../lib/utils'
 import { LANGUAGES } from '../lib/i18n'
 import { SuccessModal } from './Services'
-import { CURRENCIES, PINNED, currencyName } from '../lib/currencies'
 
 // Support contact channels. WhatsApp/Telegram are not connected yet
 // (owner's rule, 2026-12-21): tapping them shows a Currently Unavailable
@@ -21,7 +20,7 @@ const SUPPORT_CHANNELS: { label: string; href: string | null; icon: typeof Mail;
   { label: 'Email', href: 'mailto:support@novawallet.pp.ua', icon: Mail, cls: 'bg-violet-600' },
 ]
 export default function Profile() {
-  const { user, db, walletOf, updateProfile, changePassword, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, signOut, submitKyc, revokeSession, toast, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, requestUpgrade, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, t, lang, setLanguage, currency, currencyIsAuto, detectedCurrency, setCurrency, fmtMoney } = useApp()
+  const { user, db, walletOf, updateProfile, changePassword, requestEmailOtp, verifyEmailOtp, resetPasswordByGrant, resetPasswordByPin, addUserPayMethod, updateUserPayMethod, removeUserPayMethod, signOut, submitKyc, revokeSession, toast, emailPrefs, setTxEmails, startEmailChange, verifyCurrentEmail, requestNewEmailOtp, confirmEmailChange, requestUpgrade, devicePinSet, fingerprintSet, setDevicePin, clearDevicePin, setupFingerprint, clearFingerprint, t, lang, setLanguage, fmtMoney } = useApp()
   const wEarlyP = db.wallets.find(x => x.userId === user?.id)
   const { coins } = useMarket(wEarlyP && Object.entries(wEarlyP.holdings).some(([s, a]) => s !== 'USDT' && a > 0) ? 10_000 : 60_000)
   const navigate = useNavigate()
@@ -144,7 +143,6 @@ export default function Profile() {
     } catch { toast({ kind: 'error', title: 'Could not change push notifications on this device' }) }
     finally { setPushBusy(false) }
   }
-  const [curQ, setCurQ] = useState('')
   const [kycStep, setKycStep] = useState(1)
   const [kycDocType, setKycDocType] = useState('nid')
   const [kycDocNumber, setKycDocNumber] = useState('')
@@ -192,7 +190,7 @@ export default function Profile() {
   const rows: [string, string, any][] = [
     ['p_edit', 'edit', <UserRound size={18} />], ['p_password', 'pw', <KeyRound size={18} />],
     ['p_login_options', 'login', <Fingerprint size={18} />], ['p_kyc', 'kyc', <ShieldCheck size={18} />], ['p_methods', 'methods', <CreditCard size={18} />],
-    ['p_notif', 'notif', <Bell size={18} />], ['p_language', 'lang', <Globe size={18} />], ['p_currency', 'currency', <Coins size={18} />],
+    ['p_notif', 'notif', <Bell size={18} />], ['p_language', 'lang', <Globe size={18} />],
     ['p_sessions', 'sessions', <Smartphone size={18} />], ['p_email', 'email', <Mail size={18} />], ['p_terms', 'terms', <FileText size={18} />],
   ]
   const [ecStep, setEcStep] = useState<'current' | 'new' | 'newcode'>('current'); const [ecSent, setEcSent] = useState(false); const [ecEmail, setEcEmail] = useState(''); const [ecCode, setEcCode] = useState(''); const [ecBusy, setEcBusy] = useState(false)
@@ -288,7 +286,6 @@ export default function Profile() {
             {id === 'login' && <Badge tone={(devicePinSet || fingerprintSet) ? 'green' : 'slate'}>{(devicePinSet || fingerprintSet) ? t('on') : t('off')}</Badge>}
             {id === 'kyc' && <Badge tone={user.kyc === 'verified' ? 'green' : user.kyc === 'pending' ? 'amber' : 'slate'}>{user.kyc === 'verified' ? t('verified') : user.kyc === 'pending' ? '⏳ Pending' : t('non_kyc')}</Badge>}
             {id === 'lang' && <span className="ml-auto text-sm text-slate-400">{LANGUAGES.find(l => l.code === lang)?.native ?? 'English'}</span>}
-            {id === 'currency' && <span className="ml-auto text-lg font-extrabold text-violet-600">{currency}{currencyIsAuto ? <span className="text-[10px] font-bold text-slate-400 align-middle"> · AUTO</span> : ''}</span>}
             <ChevronRight size={17} className="ml-auto text-slate-300" />
           </button>
         ))}
@@ -763,33 +760,6 @@ export default function Profile() {
               {lang === l.code && <Badge tone="violet">{t('current')}</Badge>}
             </button>
           ))}
-        </div>
-        <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
-      </Modal>
-      <Modal open={modal === 'currency'} onClose={() => setModal(null)} title={t('p_currency')}>
-        <div className="rounded-3xl bg-gradient-to-br from-violet-700 via-purple-700 to-indigo-800 text-white p-5 mb-4 text-center">
-          <p className="text-4xl font-extrabold tracking-wide">{currency}</p>
-          <p className="text-white/75 text-sm font-semibold mt-1">{currencyName(currency)}{currencyIsAuto ? ' · ' + t('currency_auto') : ''}</p>
-        </div>
-        <ModalDesc>{t('currency_choose')}</ModalDesc>
-        <div className="space-y-2.5 max-h-[52vh] overflow-y-auto pr-0.5">
-          <button onClick={() => { setCurrency(null); toast({ kind: 'success', title: t('currency_auto') + ': ' + detectedCurrency }) }}
-            className={`w-full flex items-center gap-3 rounded-2xl border-2 px-4 py-3.5 text-left ${currencyIsAuto ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
-            <span className="flex-1"><span className="block font-bold">{t('currency_auto')}</span><span className="text-xs text-slate-500">{t('currency_detected')}: {detectedCurrency} · {currencyName(detectedCurrency)}</span></span>
-            {currencyIsAuto && <Badge tone="violet">{t('current')}</Badge>}
-          </button>
-          <Input placeholder={t('search_currency')} value={curQ} onChange={e => setCurQ(e.target.value)} />
-          {[...CURRENCIES.filter(c => PINNED.includes(c.code)), ...CURRENCIES.filter(c => !PINNED.includes(c.code))]
-            .filter(c => (c.code + ' ' + c.name).toLowerCase().includes(curQ.trim().toLowerCase()))
-            .map(c => (
-              <button key={c.code} onClick={() => { setCurrency(c.code); toast({ kind: 'success', title: t('p_currency') + ': ' + c.code }) }}
-                className={`w-full flex items-center gap-3 rounded-2xl border-2 px-4 py-3 text-left ${!currencyIsAuto && currency === c.code ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10' : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
-                <span className="font-extrabold w-12 shrink-0">{c.code}</span>
-                <span className="flex-1 text-sm font-semibold text-slate-600 dark:text-slate-300">{c.name}</span>
-                {PINNED.includes(c.code) && <span className="text-amber-500 text-xs">★</span>}
-                {!currencyIsAuto && currency === c.code && <Badge tone="violet">{t('current')}</Badge>}
-              </button>
-            ))}
         </div>
         <ModalActions><Btn variant="ghost" className="w-full py-3.5" onClick={() => setModal(null)}>{t('done')}</Btn></ModalActions>
       </Modal>

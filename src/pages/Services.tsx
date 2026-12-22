@@ -365,7 +365,7 @@ export function AddMoney() {
 }
 
 export function CashOut() {
-  const { requestWithdraw, db, user, walletOf, toast, t, stepUp } = useApp()
+  const { requestWithdraw, db, user, walletOf, toast, t, stepUp, fmtMoney } = useApp()
   const navigate = useNavigate()
   const [amount, setAmount] = useState(''); const [dest, setDest] = useState(''); const [pin, setPin] = useState(''); const [network, setNetwork] = useState('')
   const [done, setDone] = useState(false); const [errMsg, setErrMsg] = useState('')
@@ -395,7 +395,7 @@ export function CashOut() {
     if (user && user.level < 2) return toast({ kind: 'error', title: 'Level 2 required', body: 'Cash out unlocks at Level 2 — reach ' + fmtUSDT(10000 / db.settings.bdtPerUsd) + ' in deposits or refer 50 friends.' })
     const suThC = db.settings.stepUpThresholdBdt ?? 0
     if (suThC && amtBDT > suThC) {
-      if (!stepPw) return setErrMsg('This cash out is above ৳' + suThC.toLocaleString() + ' — enter your account password for the extra verification.')
+      if (!stepPw) return setErrMsg('This cash out is above ' + fmtMoney(suThC) + ' — enter your account password for the extra verification.')
       const se = await stepUp(stepPw); if (se) return setErrMsg(se); setStepPw('')
     }
     const err = await requestWithdraw({ method: fullMethod, amount: amtBDT, destination: dest.trim(), pin })
@@ -569,8 +569,7 @@ export function SendMoney() {
             {to && to.level < 2 && (
               <p className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 px-4 py-3 text-xs font-semibold text-amber-700 dark:text-amber-200">⚠️ This account is Level {to.level} — it can't receive money yet. The receiving account must be Level 2 or higher.</p>
             )}
-            <Input label={`Amount (${currency})`} type="number" placeholder="e.g. 1000" value={amount} onChange={e => setAmount(e.target.value)} />
-            {currency !== 'BDT' && amt > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} at today's rate.</p>}
+            <Input label={`Amount (${currency})`} type="number" placeholder="e.g. 10" value={amount} onChange={e => setAmount(e.target.value)} />
             <Input label="Note (optional)" placeholder="What's it for?" value={note} onChange={e => setNote(e.target.value)} />
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Transfer fee</span><span className="font-bold">{fmtMoney(fee)}</span></div>

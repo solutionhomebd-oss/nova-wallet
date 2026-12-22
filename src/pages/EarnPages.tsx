@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useApp } from '../lib/store'
 import { Btn, Card, Modal } from '../components/ui'
 import { PageHead } from './Services'
-import { fmtUSDT, fmtDateTime } from '../lib/utils'
+import { fmtUSDT, fmtDateTime, fmtUsdtBdt } from '../lib/utils'
 import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, QUIZ_PER_CORRECT, SCRATCH_PER_DAY, SPINS_PER_DAY, WHEEL_PRIZES, type QuizQ } from '../lib/earn'
 import { apiGet } from '../lib/api'
 
@@ -66,7 +66,7 @@ function BackLink() {
 /* ---------------- Daily Check-in ---------------- */
 export function CheckinPage() {
   const { earnInfo, claimCheckin, toast, db } = useApp()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const claimed = info.lastCheckin === todayStr()
   const continuing = info.lastCheckin === yesterdayStr()
@@ -157,7 +157,7 @@ async function adBlockerActive(): Promise<boolean> {
 }
 export function AdsPage() {
   const { earnInfo, watchAdReward, toast, db, user } = useApp()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const left = ADS_PER_DAY - info.ads
   // A watched-but-unclaimed ad locks the next watch until it is claimed —
@@ -251,7 +251,7 @@ export function AdsPage() {
 const SEG_COLORS = ['#7c3aed', '#06b6d4', '#f59e0b', '#ec4899', '#10b981', '#64748b', '#8b5cf6', '#f43f5e']
 export function SpinPage() {
   const { earnInfo, spinReward, toast, db } = useApp()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const left = SPINS_PER_DAY - info.spins
   const [rot, setRot] = useState(0)
@@ -305,7 +305,7 @@ export function SpinPage() {
 export function TasksPage() {
   const { earnInfo, completeEarnTask, toast, db, user } = useApp()
   const navigate = useNavigate()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const [phase, setPhase] = useState<Record<string, number>>({})
   const timers = useRef<Record<string, ReturnType<typeof setInterval>>>({})
@@ -372,7 +372,7 @@ export function TasksPage() {
    what the server returned. */
 export function ScratchPage() {
   const { earnInfo, scratchDraw, toast, db, t } = useApp()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const left = SCRATCH_PER_DAY - info.scratches
   const [claiming, setClaiming] = useState(false)
@@ -410,7 +410,7 @@ export function ScratchPage() {
    answers are sent as an array and the SERVER scores them. */
 export function QuizPage() {
   const { earnInfo, submitQuiz, toast, db, t } = useApp()
-  const usd = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usd = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const info = earnInfo()
   const playedToday = info.quizDay === todayStr()
   // Questions come from the server WITHOUT answers; the server scores the

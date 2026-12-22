@@ -333,7 +333,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
               <div className="flex justify-between"><span className="text-slate-500">Total payable</span><span className="font-bold">{fmtMoney(active.totalPayable)}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Paid so far</span><span className="font-bold text-emerald-600">{fmtMoney(active.paid)}</span></div>
               <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">Payoff amount today</span><span className="font-extrabold text-rose-500">{fmtMoney(outstanding)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Early-closure fee</span><span className="font-bold">৳0</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Early-closure fee</span><span className="font-bold">0.00 USDT</span></div>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">Closing pays the entire remaining balance from your wallet at once. The loan is marked repaid immediately — no more EMIs.</p>
             <PinField pin={txPin} setPin={setTxPin} />
@@ -393,7 +393,6 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
             {wstep === 0 && (
               <div className="space-y-4 anim-fade-up">
                 <Input label={`Amount in ${currency} (min ${fmtMoney(s.minLoan)} – max ${fmtMoney(s.maxLoan)})`} type="number" value={amount} onChange={e => { setAmount(e.target.value); setAck(false); setTxPin('') }} />
-                {currency !== 'BDT' && amt > 0 && <p className="text-xs text-slate-400 -mt-2">≈ {fmtUSDT(amtBDT / db.settings.bdtPerUsd)} at today's rate.</p>}
                 <Select label="Duration" value={months} onChange={(e: any) => { setMonths(e.target.value); setAck(false); setTxPin('') }}>
                   {[3, 6, 12, 18, 24].map(m => <option key={m} value={m}>{m} months</option>)}
                 </Select>
@@ -406,7 +405,7 @@ export function LoanPage({ view = 'hub' }: { view?: LoanView }) {
                 </div>
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-sm">
                   <div className="flex justify-between"><span className="text-slate-500">Interest rate</span><span className="font-bold">{s.loanRatePct}% / year</span></div>
-                  <div className="flex justify-between"><span className="text-slate-500">Service charge</span><span className="font-bold">৳0</span></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Service charge</span><span className="font-bold">0.00 USDT</span></div>
                   <div className="flex justify-between"><span className="text-slate-500">Total interest</span><span className="font-bold">{fmtMoney(Math.round(calc.interest))}</span></div>
                   <div className="flex justify-between"><span className="text-slate-500">Monthly EMI</span><span className="font-bold text-violet-600">{fmtMoney(Math.round(calc.emi))}</span></div>
                   <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2"><span className="text-slate-500">Total payable</span><span className="font-extrabold">{fmtMoney(Math.round(calc.total))}</span></div>

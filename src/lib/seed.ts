@@ -20,7 +20,7 @@ export function seedDB(): DB {
     deposits: [], withdrawals: [], loans: [], news: [],
     banners: [
       { id: 'b1', title: 'Earn 5% on every referral', subtitle: 'Invite friends, earn commission on their fees — forever.', gradient: 'from-violet-600 via-purple-600 to-indigo-600', active: true },
-      { id: 'b2', title: 'Instant loan up to ৳100,000', subtitle: 'Apply in 2 minutes. Admin-reviewed, transparent EMI.', gradient: 'from-cyan-600 via-blue-600 to-indigo-700', active: true },
+      { id: 'b2', title: 'Instant loan in USDT', subtitle: 'Apply in 2 minutes. Admin-reviewed, transparent EMI.', gradient: 'from-cyan-600 via-blue-600 to-indigo-700', active: true },
       { id: 'b3', title: 'Zero-fee USDT deposits', subtitle: 'Deposit crypto directly to your NovaWallet address.', gradient: 'from-emerald-600 via-teal-600 to-cyan-700', active: true },
     ],
     notifications: [],

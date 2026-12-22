@@ -5,7 +5,7 @@ import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'rec
 import { useApp } from '../lib/store'
 import { COIN_META, useMarket, type Coin } from '../lib/market'
 import { Badge, Btn, Card, Input, Modal, SkeletonRows , MaxBtn } from '../components/ui'
-import { fmtBDT, fmtPrice, fmtUSDT } from '../lib/utils'
+import { fmtPrice, fmtUSDT } from '../lib/utils'
 import { PageHead, ResultModal, SuccessModal } from './Services'
 
 export default function Market() {
@@ -32,18 +32,18 @@ export default function Market() {
     const sym = selected.symbol
     if (mode === 'buy') {
       const got = buyPreview
-      const err = await buyCrypto(sym, Number(amount), live.priceUsd)
+      const err = await buyCrypto(sym, sym === 'USDT' ? Math.round(Number(amount) * db.settings.bdtPerUsd) : Number(amount), live.priceUsd)
       if (err) return setErrMsg(err)
-      setOkModal({ title: 'Bought ' + sym + ' ✓', rows: [['Paid', sym === 'USDT' ? fmtBDT(Number(amount)) : fmtUSDT(Number(amount))], ['You received', got.toFixed(sym === 'USDT' ? 2 : 6) + ' ' + sym], ['Price', fmtPrice(live.priceUsd)], ['Status', 'Completed']] })
+      setOkModal({ title: 'Bought ' + sym + ' ✓', rows: [['Paid', fmtUSDT(Number(amount))], ['You received', got.toFixed(sym === 'USDT' ? 2 : 6) + ' ' + sym], ['Price', fmtPrice(live.priceUsd)], ['Status', 'Completed']] })
     } else {
       const got = sellPreview
       const err = await sellCrypto(sym, Number(amount), live.priceUsd)
       if (err) return setErrMsg(err)
-      setOkModal({ title: 'Sold ' + sym + ' ✓', rows: [['You sold', Number(amount) + ' ' + sym], ['You received', sym === 'USDT' ? fmtBDT(Math.round(got * db.settings.bdtPerUsd)) : fmtUSDT(got)], ['Price', fmtPrice(live.priceUsd)], ['Status', 'Completed']] })
+      setOkModal({ title: 'Sold ' + sym + ' ✓', rows: [['You sold', Number(amount) + ' ' + sym], ['You received', fmtUSDT(got)], ['Price', fmtPrice(live.priceUsd)], ['Status', 'Completed']] })
     }
     setSelected(null)
   }
-  const buyPreview = selected && mode === 'buy' && Number(amount) ? (selected.symbol === 'USDT' ? Number(amount) / db.settings.bdtPerUsd : Number(amount) / selected.priceUsd) : 0
+  const buyPreview = selected && mode === 'buy' && Number(amount) ? (selected.symbol === 'USDT' ? Number(amount) : Number(amount) / selected.priceUsd) : 0
   const sellPreview = selected && mode === 'sell' && Number(amount) ? Number(amount) * selected.priceUsd : 0
   return (
     <div>
@@ -99,7 +99,7 @@ export default function Market() {
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 text-sm space-y-1.5">
               <div className="flex justify-between"><span className="text-slate-500">Market price</span><span className="font-bold">{fmtPrice(selected.priceUsd)} <Badge tone={selected.live ? 'green' : 'amber'}>{selected.live ? 'Live' : 'Cached'}</Badge></span></div>
               <div className="flex justify-between"><span className="text-slate-500">24h change</span><span className={`font-bold ${selected.change24h >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{selected.change24h.toFixed(2)}%</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Your balance</span><span className="font-bold">{mode === 'buy' ? (selected.symbol === 'USDT' ? fmtBDT(w?.available ?? 0) : fmtUSDT(spendableUSDT)) : `${w?.holdings[selected.symbol] ?? 0} ${selected.symbol}`}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Your balance</span><span className="font-bold">{mode === 'buy' ? (selected.symbol === 'USDT' ? fmtUSDT((w?.available ?? 0) / db.settings.bdtPerUsd) : fmtUSDT(spendableUSDT)) : `${w?.holdings[selected.symbol] ?? 0} ${selected.symbol}`}</span></div>
             </div>
             <div className="h-28">
               <ResponsiveContainer>
@@ -128,11 +128,11 @@ export default function Market() {
               </>
             ) : (
               <div className="relative">
-                <Input label={mode === 'buy' ? 'Amount in BDT' : `Amount in ${selected.symbol}`} type="number" placeholder={mode === 'buy' ? 'e.g. 5000' : 'e.g. 0.01'} value={amount} onChange={e => setAmount(e.target.value)} />
-                <MaxBtn onClick={() => setAmount(String(mode === 'buy' ? (w?.available ?? 0) : (w?.holdings[selected.symbol] ?? 0)))} />
+                <Input label={mode === 'buy' ? 'Amount in USDT' : `Amount in ${selected.symbol}`} type="number" placeholder={mode === 'buy' ? 'e.g. 50' : 'e.g. 0.01'} value={amount} onChange={e => setAmount(e.target.value)} />
+                <MaxBtn onClick={() => setAmount(String(mode === 'buy' ? Math.round((w?.available ?? 0) / db.settings.bdtPerUsd * 100) / 100 : (w?.holdings[selected.symbol] ?? 0)))} />
               </div>
             )}
-            {Number(amount) > 0 && <p className="text-sm text-slate-500">You {mode === 'buy' ? `receive ≈ ${buyPreview.toFixed(selected.symbol === 'USDT' ? 2 : 6)} ${selected.symbol}` : selected.symbol === 'USDT' ? `receive ≈ ${fmtBDT(Math.round(sellPreview * db.settings.bdtPerUsd))}` : `receive ≈ ${fmtUSDT(sellPreview)}`}. Final executable price is confirmed at execution.</p>}
+            {Number(amount) > 0 && <p className="text-sm text-slate-500">You {mode === 'buy' ? `receive ≈ ${buyPreview.toFixed(selected.symbol === 'USDT' ? 2 : 6)} ${selected.symbol}` : `receive ≈ ${fmtUSDT(sellPreview)}`}. Final executable price is confirmed at execution.</p>}
             <Btn className="w-full py-3.5" variant={mode === 'buy' ? 'primary' : 'danger'} disabled={!Number(amount)} onClick={trade}>{mode === 'buy' ? 'Buy' : 'Sell'} {selected.symbol}</Btn>
           </div>
         )}

@@ -3,8 +3,8 @@ import { ADS_PER_DAY, CHECKIN_REWARDS, EARN_TASKS, SCRATCH_PER_DAY, SPINS_PER_DA
 import type { DB, Loan, NewsItem, Tx, User , LoanInfo, EarnState, SupportTicket } from './types'
 import { DEFAULT_LEVELS, seedDB } from './seed'
 import { translate } from './i18n'
-import { detectCurrency, FALLBACK_RATES } from './currencies'
-import { fmtBDT } from './utils'
+import { detectCurrency } from './currencies'
+import { fmtUsdtBdt, usdtDecimals } from './utils'
 import { hashSecret, nowISO, rid, uid } from './utils'
 import { createUserWithEmailAndPassword, EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut as fbSignOut, updatePassword as fbUpdatePassword } from 'firebase/auth'
 import { firebaseAuth } from './firebase'
@@ -371,14 +371,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const theme: 'light' | 'dark' = themePref === 'system' ? (systemDark ? 'dark' : 'light') : themePref
   const setThemePref = useCallback((p: 'system' | 'light' | 'dark') => setThemePrefState(p), [])
   const [langPref, setLangPref] = useState<string>(() => localStorage.getItem('nova.lang') || 'en')
-  const [currencyPref, setCurrencyPref] = useState<string | null>(() => localStorage.getItem('nova.currency'))
-  const [rates, setRates] = useState<Record<string, number>>(FALLBACK_RATES)
   const detected = useMemo(() => detectCurrency(), [])
-  useEffect(() => {
-    let alive = true
-    fetch('https://open.er-api.com/v6/latest/USD').then(r => r.json()).then(j => { if (alive && j && j.rates) setRates(j.rates) }).catch(() => { /* keep fallback rates */ })
-    return () => { alive = false }
-  }, [])
   const [toasts, setToasts] = useState<Toast[]>([])
   const dbRef = useRef(db); dbRef.current = db
 
@@ -437,43 +430,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const user = useMemo(() => db.users.find(u => u.id === userId) ?? null, [db, userId])
   const lang = user?.language || langPref
   const t = useCallback((key: string) => translate(lang, key), [lang])
-  const currency = user?.currency || currencyPref || detected.code
-  const currencyIsAuto = !user?.currency && !currencyPref
-  const setCurrency = useCallback((code: string | null) => {
-    setCurrencyPref(code); try { code ? localStorage.setItem('nova.currency', code) : localStorage.removeItem('nova.currency') } catch { /* ignore */ }
-    setDb(d => userId ? { ...d, users: d.users.map(u => u.id === userId ? { ...u, currency: code ?? undefined } : u) } : d)
-  }, [userId])
-  const fmtMoney = useCallback((bdt: number) => {
-    if (currency === 'BDT') return fmtBDT(bdt)
-    const rate = rates[currency]
-    if (!rate) return fmtBDT(bdt)
-    const value = (bdt / dbRef.current.settings.bdtPerUsd) * rate
-    try {
-      return new Intl.NumberFormat(lang === 'en' ? 'en-US' : lang, { style: 'currency', currency }).format(value)
-    } catch { return currency + ' ' + value.toLocaleString('en-US', { maximumFractionDigits: 2 }) }
-  }, [currency, rates, lang])
-  const toBDT = useCallback((amount: number) => {
-    if (currency === 'BDT') return amount
-    const rate = rates[currency]
-    if (!rate) return amount
-    return amount / rate * dbRef.current.settings.bdtPerUsd
-  }, [currency, rates])
-  const fromBDT = useCallback((bdt: number) => {
-    if (currency === 'BDT') return bdt
-    const rate = rates[currency]
-    if (!rate) return bdt
-    return (bdt / dbRef.current.settings.bdtPerUsd) * rate
-  }, [currency, rates])
+  // Owner rule (2026-12-22): every amount displays in USDT, always.
+  // The old display-currency system is locked to USDT; amount inputs
+  // (send/payment/loan) are therefore entered in USDT too.
+  const currency = 'USDT'
+  const currencyIsAuto = false
+  const setCurrency = useCallback((_code: string | null) => { /* locked to USDT */ }, [])
+  const fmtMoney = useCallback((bdt: number) => fmtUsdtBdt(bdt, dbRef.current.settings.bdtPerUsd), [])
+  const toBDT = useCallback((amount: number) => amount * dbRef.current.settings.bdtPerUsd, [])
+  const fromBDT = useCallback((bdt: number) => bdt / dbRef.current.settings.bdtPerUsd, [])
   const fmtAmount = useCallback((bdt: number) => {
-    if (currency === 'BDT') return Math.round(bdt).toLocaleString('en-US')
-    const rate = rates[currency]
-    if (!rate) return Math.round(bdt).toLocaleString('en-US')
-    const value = (bdt / dbRef.current.settings.bdtPerUsd) * rate
-    try {
-      return new Intl.NumberFormat(lang === 'en' ? 'en-US' : lang, { style: 'currency', currency }).formatToParts(value)
-        .filter(part => part.type !== 'currency').map(part => part.value).join('').trim()
-    } catch { return value.toLocaleString('en-US', { maximumFractionDigits: 2 }) }
-  }, [currency, rates, lang])
+    const u = bdt / dbRef.current.settings.bdtPerUsd
+    return u.toLocaleString('en-US', { minimumFractionDigits: usdtDecimals(u), maximumFractionDigits: usdtDecimals(u) })
+  }, [])
   const setLanguage = useCallback((code: string) => {
     setLangPref(code); try { localStorage.setItem('nova.lang', code) } catch { /* ignore */ }
     setDb(d => userId ? { ...d, users: d.users.map(u => u.id === userId ? { ...u, language: code } : u) } : d)
@@ -950,7 +919,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const st = d.stakes.find(y => y.id === x.id); if (!st || st.maturedNotified) return
         st.maturedNotified = true
         const interest = Math.round(st.amount * st.apy / 100 * st.termDays / 365)
-        notify(d, userId, '🎉 Stake matured', 'Your ' + st.termDays + '-day stake of ৳' + st.amount.toLocaleString() + ' has matured (interest ≈ ৳' + interest.toLocaleString() + '). You can unstake it now from Earn.', 'earn', '/earn')
+        notify(d, userId, '🎉 Stake matured', 'Your ' + st.termDays + '-day stake of ' + fmtMoney(st.amount) + ' has matured (interest ≈ ' + fmtMoney(interest) + '). You can unstake it now from Earn.', 'earn', '/earn')
       })
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1685,8 +1654,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       idemDone('deposit', depPayload)
       applyMoneyResult(r)
       mutate(d => {
-        notifyAdmins(d, '💰 New deposit request', user.name + ' requested a ' + p.method + ' deposit of ৳' + p.amount.toLocaleString() + ' — review it in Finance.', 'deposit', '/admin?tab=deposits')
-        notify(d, user.id, 'Deposit request submitted', 'Your ' + p.method + ' deposit of ৳' + p.amount.toLocaleString() + (p.verification === 'auto' ? ' is queued for automatic verification — it settles as soon as the payment provider confirms it.' : ' is pending admin review.'), 'deposit')
+        notifyAdmins(d, '💰 New deposit request', user.name + ' requested a ' + p.method + ' deposit of ' + fmtMoney(p.amount) + ' — review it in Finance.', 'deposit', '/admin?tab=deposits')
+        notify(d, user.id, 'Deposit request submitted', 'Your ' + p.method + ' deposit of ' + fmtMoney(p.amount) + (p.verification === 'auto' ? ' is queued for automatic verification — it settles as soon as the payment provider confirms it.' : ' is pending admin review.'), 'deposit')
       })
       return null
     } catch (e: any) { return e.message }
@@ -1721,8 +1690,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       recordSuccess(user.id)
       applyMoneyResult(r)
       mutate(d => {
-        notifyAdmins(d, '💸 New cash out request', user.name + ' requested a cash out of ৳' + p.amount.toLocaleString() + ' to ' + p.destination + ' — review it in Finance.', 'withdraw', '/admin?tab=withdrawals')
-        notify(d, user.id, 'Cash out requested', 'Your cash out of ৳' + p.amount.toLocaleString() + ' is pending admin review.', 'withdraw')
+        notifyAdmins(d, '💸 New cash out request', user.name + ' requested a cash out of ' + fmtMoney(p.amount) + ' to ' + p.destination + ' — review it in Finance.', 'withdraw', '/admin?tab=withdrawals')
+        notify(d, user.id, 'Cash out requested', 'Your cash out of ' + fmtMoney(p.amount) + ' is pending admin review.', 'withdraw')
       })
       return null
     } catch (e: any) { return e.message } // server PIN lockout only — never double-count locally
@@ -1750,7 +1719,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const r = await apiPost('/v1/stake', withIdem('stake', stakePayload))
       idemDone('stake', stakePayload)
       applyMoneyResult(r)
-      notifySelf('🌱 Stake started', 'You staked ৳' + amount.toLocaleString() + ' at ' + apy + '% APY (' + (termDays === 0 ? 'Flexible — unstake anytime' : termDays + ' days') + ').', 'earn', '/earn')
+      notifySelf('🌱 Stake started', 'You staked ' + fmtMoney(amount) + ' at ' + apy + '% APY (' + (termDays === 0 ? 'Flexible — unstake anytime' : termDays + ' days') + ').', 'earn', '/earn')
       return null
     } catch (e: any) { return e.message }
   }
@@ -1845,7 +1814,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       applyMoneyResult(r)
       mutate(d => {
         notify(d, user.id, 'Loan application submitted', 'Your loan application is under admin review. No loan is approved automatically.', 'loan')
-        notifyAdmins(d, '📄 New loan application', user.name + ' applied for a loan of ৳' + amount.toLocaleString() + ' over ' + months + ' months — review it in Loans.', 'loan', '/admin?tab=loans')
+        notifyAdmins(d, '📄 New loan application', user.name + ' applied for a loan of ' + fmtMoney(amount) + ' over ' + months + ' months — review it in Loans.', 'loan', '/admin?tab=loans')
       })
       return null
     } catch (e: any) { return e.message }

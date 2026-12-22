@@ -1418,7 +1418,7 @@ async function handleSend(request, env, auth, body) {
     return apiErr(request, "server_error", serverErr(e, "Send failed \u2014 please try again."), 500);
   }
   const state = await loadState(db, auth.uid);
-  await notifyServer(db, toUserId, "tx", "💰 Money received", (sender.full_name || sender.username) + " sent you ৳" + Number(amount).toLocaleString("en-US") + (note ? " — " + note : ""), "/transactions?tx=" + recvTx.pub);
+  await notifyServer(db, toUserId, "tx", "💰 Money received", (sender.full_name || sender.username) + " sent you " + fmtUsdtW(amount) + (note ? " — " + note : ""), "/transactions?tx=" + recvTx.pub);
   await sendUserEmail(env, db, toUserId, "tx", "You received " + fmtTk(amount) + " from " + (sender.full_name || sender.username), "Money received", [(sender.full_name || sender.username) + " sent you " + fmtTk(amount) + (note ? " — \u201C" + note + "\u201D" : "") + ". The amount is available in your wallet now."], fmtTk(amount));
   await sendUserEmail(env, db, auth.uid, "tx", "You sent " + fmtTk(amount) + " to " + (recipient.full_name || recipient.username), "Money sent", ["You sent " + fmtTk(amount) + " to " + (recipient.full_name || recipient.username) + ". Fee: " + fmtTk(fee) + ". Transaction ID: " + sendTx.pub + "."], fmtTk(amount));
   return json(request, {
@@ -1899,7 +1899,7 @@ async function handleLoanApply(request, env, auth, body) {
   if (info?.error) return apiErr(request, "invalid_request", info.error, 400);
   if (!wholeTaka(amount)) return apiErr(request, "invalid_amount", "Enter a valid amount in whole taka.", 400);
   const settings = await getSettings(db);
-  if (amount < settings.minLoan || amount > settings.maxLoan) return apiErr(request, "invalid_amount", "Loan amount must be between ৳" + settings.minLoan.toLocaleString() + " and ৳" + settings.maxLoan.toLocaleString() + ".", 400);
+  if (amount < settings.minLoan || amount > settings.maxLoan) return apiErr(request, "invalid_amount", "Loan amount must be between " + fmtUsdtW(settings.minLoan) + " and " + fmtUsdtW(settings.maxLoan) + ".", 400);
   // Per-level loan limit (admin override wins), enforced server-side.
   const def = await levelDef(db, Number(lvlRow.level));
   const overrides = await getSettingKey(db, "user_loan_limits", {});
@@ -1947,7 +1947,7 @@ async function handleLoanRepay(request, env, auth, body) {
   const loan = await db.prepare("SELECT * FROM loans WHERE id = ? AND user_id = ?").bind(loanId, auth.uid).first();
   if (!loan || loan.status !== "active") return apiErr(request, "loan_not_found", "Active loan not found.", 404);
   const remaining = Number(loan.total_payable) - Number(loan.paid);
-  if (amount > remaining) return apiErr(request, "invalid_amount", "Amount exceeds outstanding balance of ৳" + remaining.toLocaleString() + ".", 400);
+  if (amount > remaining) return apiErr(request, "invalid_amount", "Amount exceeds outstanding balance of " + fmtUsdtW(remaining) + ".", 400);
   if (await dupTx(db, auth.uid, "loan_repayment", amount)) return apiErr(request, "duplicate_recent", DUP_ERR, 400);
   const wallet = await getWallet(db, auth.uid);
   if (!wallet) return apiErr(request, "wallet_not_found", "Wallet not found.", 404);
@@ -2427,8 +2427,8 @@ async function maybeAutoLevel2(db, env, userId, reason) {
     await db.prepare("UPDATE users SET level = 2 WHERE id = ?").bind(userId).run();
     await auditLog(db, { uid: userId }, "level.auto_upgrade", "AUTO: " + userId + " -> Level 2 (" + reason + ")");
     const l2Usdt = await level2UsdtText(db);
-    await notifyServer(db, userId, "level", "\u{1F389} You reached Level 2!", reason === "deposit" ? "Your approved deposits reached " + l2Usdt + " USDT (10,000 BDT) \u2014 your account is now Level 2. Cash Out, Payment and higher limits are active right away." : "You completed 50 referrals \u2014 your account is now Level 2. Cash Out, Payment and higher limits are active right away.", "/level");
-    await sendUserEmail(env, db, userId, "account", "Your NovaWallet level was upgraded \u2014 you are now Level 2 \u{1F389}", "Level upgraded", [reason === "deposit" ? "Great news \u2014 your approved deposits reached " + l2Usdt + " USDT (10,000 BDT), so your account has been upgraded to Level 2." : "Great news \u2014 you completed 50 referrals, so your account has been upgraded to Level 2.", "Your higher limits and benefits are active right away."], "Level 2");
+    await notifyServer(db, userId, "level", "\u{1F389} You reached Level 2!", reason === "deposit" ? "Your approved deposits reached " + l2Usdt + " USDT \u2014 your account is now Level 2. Cash Out, Payment and higher limits are active right away." : "You completed 50 referrals \u2014 your account is now Level 2. Cash Out, Payment and higher limits are active right away.", "/level");
+    await sendUserEmail(env, db, userId, "account", "Your NovaWallet level was upgraded \u2014 you are now Level 2 \u{1F389}", "Level upgraded", [reason === "deposit" ? "Great news \u2014 your approved deposits reached " + l2Usdt + " USDT, so your account has been upgraded to Level 2." : "Great news \u2014 you completed 50 referrals, so your account has been upgraded to Level 2.", "Your higher limits and benefits are active right away."], "Level 2");
     return true;
   } catch { return false; }
 }
@@ -2770,7 +2770,7 @@ async function handleTicketReply(request, env, auth, body) {
         const txRow = await db.prepare("SELECT * FROM transactions WHERE public_id = ? AND (user_id = ? OR counterparty = ?)").bind(mTx[0].toUpperCase(), tk.user_id, tk.user_id).first();
         if (txRow) {
           const when = new Date(isoOf(txRow.created_at)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-          await db.prepare("INSERT INTO ticket_messages (id, ticket_id, sender, text) VALUES (?, ?, 'system', ?)").bind(pubId("MSG"), ticketId, "🧾 " + txRow.public_id + " · " + txRow.category + " · ৳" + Math.abs(Number(txRow.amount)).toLocaleString("en-US") + " · " + txRow.status + " · " + when).run();
+          await db.prepare("INSERT INTO ticket_messages (id, ticket_id, sender, text) VALUES (?, ?, 'system', ?)").bind(pubId("MSG"), ticketId, "🧾 " + txRow.public_id + " · " + txRow.category + " · " + fmtUsdtW(Math.abs(Number(txRow.amount))) + " · " + txRow.status + " · " + when).run();
         }
       }
     }
@@ -4549,7 +4549,7 @@ async function handleDecideDeposit(request, env, auth, body) {
     // the owner rule itself (= 10000 / bdtPerUsd USDT at the live rate).
     if (Number(tot?.t || 0) >= 10000) await maybeAutoLevel2(db, env, dep.user_id, "deposit");
   }
-  await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + dep.amount + " was approved and credited." + (bonusGranted > 0 ? " \u{1F381} First-deposit bonus: +" + bonusGranted + " credited!" : "") : "Your deposit of " + dep.amount + " was rejected. Please check the details and try again.", null);
+  await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + fmtUsdtW(dep.amount) + " was approved and credited." + (bonusGranted > 0 ? " \u{1F381} First-deposit bonus: +" + fmtUsdtW(bonusGranted) + " credited!" : "") : "Your deposit of " + fmtUsdtW(dep.amount) + " was rejected. Please check the details and try again.", null);
   await sendUserEmail(env, db, dep.user_id, "tx", ok ? "Deposit approved — " + fmtTk(dep.amount) + " credited" : "Deposit not approved", ok ? "Deposit approved" : "Deposit not approved", [ok ? "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " has been approved and credited to your wallet." + (bonusGranted > 0 ? " You also received a first-deposit bonus of " + fmtTk(bonusGranted) + "." : "") : "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " was not approved, so nothing was credited. Please check the details and try again, or contact support."], ok ? fmtTk(Number(dep.amount) + bonusGranted) + " credited" : undefined);
   return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
@@ -4578,7 +4578,7 @@ async function handleDecideWithdraw(request, env, auth, body) {
     return apiErr(request, "server_error", serverErr(e, "Decision failed \u2014 please try again."), 500);
   }
   await auditLog(db, auth, ok ? "withdraw.approve" : "withdraw.reject", wd.id + " · user " + wd.user_id + " · " + wd.amount);
-  await notifyServer(db, wd.user_id, "withdraw", ok ? "Cash out completed" : "Cash out rejected", ok ? "Your cash out of " + wd.amount + " has been sent." : "Your cash out of " + wd.amount + " was rejected and the amount returned to your balance.", null);
+  await notifyServer(db, wd.user_id, "withdraw", ok ? "Cash out completed" : "Cash out rejected", ok ? "Your cash out of " + fmtUsdtW(wd.amount) + " has been sent." : "Your cash out of " + fmtUsdtW(wd.amount) + " was rejected and the amount returned to your balance.", null);
   await sendUserEmail(env, db, wd.user_id, "tx", ok ? "Cash out completed — " + fmtTk(wd.amount) : "Cash out not approved", ok ? "Cash out completed" : "Cash out not approved", [ok ? "Your cash out of " + fmtTk(wd.amount) + " to " + wd.destination + " has been completed." : "Your cash out of " + fmtTk(wd.amount) + " was not approved. The full amount has been returned to your wallet balance."]);
   return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
@@ -5110,6 +5110,8 @@ function brandedEmail(heading, paras, highlight) {
 // here and refreshed by every getSettings() call (seed = platform default).
 let emailRateBdtPerUsd = 121;
 const fmtTk = (n) => "$" + (Number(n) / (emailRateBdtPerUsd || 121)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// In-app amounts always display in USDT (owner rule 2026-12-22).
+const fmtUsdtW = (n) => { const u = Number(n) / (emailRateBdtPerUsd || 121); const d = u === 0 || Math.abs(u) >= 1 ? 2 : Math.abs(u) >= 0.01 ? 4 : 6; return u.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) + " USDT"; };
 async function logEmail(db, e) {
   try { await db.prepare("INSERT INTO email_log (user_id, to_email, kind, subject, status, error, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(e.userId || null, e.to || "", e.kind || "", e.subject || "", e.status || "", e.error ? String(e.error).slice(0, 300) : null, e.ip || null, Date.now()).run(); } catch { /* ignore */ }
 }

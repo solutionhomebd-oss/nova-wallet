@@ -6,7 +6,7 @@ import { useApp } from '../lib/store'
 import { apiGet, apiPost, errCode } from '../lib/api'
 import { Avatar, Badge, Btn, Card, Empty, Input, Modal, Select, TxDirIcon, statusTone } from '../components/ui'
 import LogoLoader, { PageLoader } from '../components/LogoLoader'
-import { fmtDateTime, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign } from '../lib/utils'
+import { fmtDateTime, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign, fmtUsdtBdt } from '../lib/utils'
 import { COIN_META, useMarket } from '../lib/market'
 import { CRYPTO_NETWORK_LABELS } from '../lib/localPayments'
 const CRYPTO_COINS = ['USDT', 'USDC', 'DAI', 'BUSD', 'BTC', 'ETH', 'BNB', 'TRX', 'LTC', 'DOGE', 'XRP', 'SOL', 'ADA', 'DOT', 'MATIC', 'AVAX', 'LINK', 'ATOM', 'XLM', 'TON']
@@ -83,7 +83,7 @@ function AutoCheckChips({ c, loan }: { c?: AutoChecks; loan?: boolean }) {
 
 export default function Admin() {
   const { user, db, decideDeposit, decideWithdraw, decideLoan, setLoanFee, confirmLoanFee, decideKyc, stepUp, txHold, txUnhold, txCancel, publishNews, deleteNews, updateSettings, toggleBanner, saveBanner, deleteBanner, moveBanner, toast, resetDemo, decideUpgrade, updateLevelDef, setUserLevel, markRead, markAllRead, broadcast, adminErrors, refreshServer } = useApp()
-  const usdt = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   useMarket(30_000)
   const navigate = useNavigate()
@@ -988,10 +988,10 @@ export default function Admin() {
                 <h3 className="font-extrabold flex items-center gap-2"><Download size={17} className="text-violet-500" /> Export data (CSV)</h3>
                 <p className="text-xs text-slate-400 mt-1 mb-4">Downloads open in Excel or Google Sheets — handy for accounting and tax records.</p>
                 <div className="grid sm:grid-cols-2 gap-2">
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-transactions.csv', db.txs.map(t => ({ id: t.id, date: t.createdAt, user: db.users.find(u => u.id === t.userId)?.email ?? t.userId, category: t.category, title: t.title, amount_bdt: t.amount, fee_bdt: t.fee || 0, status: t.status })))}>Transactions ({db.txs.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-transactions.csv', db.txs.map(t => ({ id: t.id, date: t.createdAt, user: db.users.find(u => u.id === t.userId)?.email ?? t.userId, category: t.category, title: t.title, amount_usdt: Math.round(t.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round((t.fee || 0) / db.settings.bdtPerUsd * 1e6) / 1e6, status: t.status })))}>Transactions ({db.txs.length})</Btn>
                   <Btn variant="outline" onClick={() => downloadCsv('novawallet-users.csv', db.users.map(u => ({ id: u.id, name: u.name, username: u.username, email: u.email, role: u.role, level: u.level, kyc: u.kyc, status: u.status, joined: u.createdAt })))}>Users ({db.users.length})</Btn>
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-deposits.csv', db.deposits.map(d => ({ id: d.id, date: d.createdAt, user: db.users.find(u => u.id === d.userId)?.email ?? d.userId, method: d.method, amount_bdt: d.amount, trx_id: d.trxId, status: d.status })))}>Deposits ({db.deposits.length})</Btn>
-                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-withdrawals.csv', db.withdrawals.map(w => ({ id: w.id, date: w.createdAt, user: db.users.find(u => u.id === w.userId)?.email ?? w.userId, method: w.method, amount_bdt: w.amount, fee_bdt: w.fee, destination: w.destination, status: w.status })))}>Withdrawals ({db.withdrawals.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-deposits.csv', db.deposits.map(d => ({ id: d.id, date: d.createdAt, user: db.users.find(u => u.id === d.userId)?.email ?? d.userId, method: d.method, amount_usdt: Math.round(d.amount / db.settings.bdtPerUsd * 1e6) / 1e6, trx_id: d.trxId, status: d.status })))}>Deposits ({db.deposits.length})</Btn>
+                  <Btn variant="outline" onClick={() => downloadCsv('novawallet-withdrawals.csv', db.withdrawals.map(w => ({ id: w.id, date: w.createdAt, user: db.users.find(u => u.id === w.userId)?.email ?? w.userId, method: w.method, amount_usdt: Math.round(w.amount / db.settings.bdtPerUsd * 1e6) / 1e6, fee_usdt: Math.round(w.fee / db.settings.bdtPerUsd * 1e6) / 1e6, destination: w.destination, status: w.status })))}>Withdrawals ({db.withdrawals.length})</Btn>
                 </div>
               </Card>
             </div>
@@ -1075,7 +1075,7 @@ export default function Admin() {
                 <Input label="BDT per USDT" type="number" value={setForm.bdtPerUsd} onChange={e => setSetForm(s => ({ ...s, bdtPerUsd: Number(e.target.value) }))} />
                 <Input label="Send fee %" type="number" step="0.1" value={setForm.sendFeePct} onChange={e => setSetForm(s => ({ ...s, sendFeePct: Number(e.target.value) }))} />
                 <Input label="Cash out fee %" type="number" step="0.1" value={setForm.cashoutFeePct} onChange={e => setSetForm(s => ({ ...s, cashoutFeePct: Number(e.target.value) }))} />
-                <Input label="Step-up verification above (BDT)" type="number" step="1000" value={setForm.stepUpThresholdBdt ?? 25000} onChange={e => setSetForm(s => ({ ...s, stepUpThresholdBdt: Number(e.target.value) }))} />
+                <Input label="Step-up verification above (USDT)" type="number" step="10" value={Math.round((setForm.stepUpThresholdBdt ?? 25000) / setForm.bdtPerUsd * 100) / 100} onChange={e => setSetForm(s => ({ ...s, stepUpThresholdBdt: Math.round(Number(e.target.value) * s.bdtPerUsd) }))} />
                 <Input label="First deposit bonus (%)" type="number" step="10" value={setForm.firstDepositBonusPct ?? 100} onChange={e => setSetForm(s => ({ ...s, firstDepositBonusPct: Number(e.target.value) }))} />
                 <div><Input label="Referral commission %" type="number" value={setForm.referralPct} onChange={e => setSetForm(s => ({ ...s, referralPct: Number(e.target.value) }))} /><p className="text-[11px] text-slate-400 mt-1">Users actually receive this × 0.1 = <b>{Number(((setForm.referralPct || 0) * 0.1).toFixed(2))}%</b> of each referred deposit — that effective rate is what the Referral page shows.</p></div>
                 <Input label="Loan interest % / year" type="number" value={setForm.loanRatePct} onChange={e => setSetForm(s => ({ ...s, loanRatePct: Number(e.target.value) }))} />
@@ -1293,7 +1293,7 @@ export function AdminUserPage() {
   const { userId } = useParams()
   const navigate = useNavigate()
   const { user, db, decideUpgrade, setUserLevel, setUserStatus, adjustBalance, adminResetPin, setUserLoanLimit, adminBuyCrypto, adminSellCrypto, adminReleaseStake, adminClearLocked, setAdminScope, setAdminRole, txUnhold, decideDeposit, decideWithdraw, decideLoan, toast } = useApp()
-  const usdt = (bdt: number) => fmtUSDT(bdt / db.settings.bdtPerUsd)
+  const usdt = (bdt: number) => fmtUsdtBdt(bdt, db.settings.bdtPerUsd)
   const byDateDesc = <T extends { createdAt: string }>(arr: T[]): T[] => [...arr].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   const { coins } = useMarket(30_000)
   const priceOfA = (sym: string) => sym === 'USDT' ? 1 : coins.find(c => c.symbol === sym)?.priceUsd ?? 0
@@ -1539,7 +1539,7 @@ export function AdminUserPage() {
                 <div className="space-y-3 mt-3">
                   <Input label="…or a custom title" value={mAdjTitle} onChange={e => setMAdjTitle(e.target.value)} />
                   <Input label={'Amount (USDT) — ' + (mAdjDir === 'add' ? 'added to Available' : 'deducted from Available')} type="number" value={mAdjAmt} onChange={e => setMAdjAmt(e.target.value)} />
-                  {Number(mAdjAmt) > 0 && <p className={`text-xs font-bold -mt-1 ${mAdjDir === 'add' ? 'text-emerald-600' : 'text-rose-500'}`}>{mAdjDir === 'add' ? '+' : '−'}≈ ৳{Math.round(Number(mAdjAmt) * db.settings.bdtPerUsd).toLocaleString('en-US')} {mAdjDir === 'add' ? 'will be added to' : 'will be deducted from'} the cash balance (available now: {usdt(sw?.available ?? 0)})</p>}
+                  {Number(mAdjAmt) > 0 && <p className={`text-xs font-bold -mt-1 ${mAdjDir === 'add' ? 'text-emerald-600' : 'text-rose-500'}`}>{mAdjDir === 'add' ? '+' : '−'}{Number(mAdjAmt).toLocaleString('en-US', { maximumFractionDigits: 6 })} USDT {mAdjDir === 'add' ? 'will be added to' : 'will be deducted from'} the cash balance (available now: {usdt(sw?.available ?? 0)})</p>}
                   <Input label="Note (optional)" placeholder="e.g. Support ticket #123 — service charge" value={mAdjNote} onChange={e => setMAdjNote(e.target.value)} />
                   <Btn variant={mAdjDir === 'add' ? 'success' : 'danger'} className="w-full" disabled={adjBusy} onClick={async () => { if (adjBusy) return; const a = Number(mAdjAmt); if (!a || a <= 0) return toast({ kind: 'error', title: 'Enter an amount' }); if (!mAdjTitle.trim()) return toast({ kind: 'error', title: 'A title is required — it appears in the statement' }); if (mAdjDir === 'deduct' && Math.round(a * db.settings.bdtPerUsd) > (sw?.available ?? 0)) return toast({ kind: 'error', title: 'Deduction exceeds the available balance' }); setAdjBusy(true); const ok = await confirmToast(adjustBalance(u.id, (mAdjDir === 'add' ? 1 : -1) * Math.round(a * db.settings.bdtPerUsd), mAdjTitle.trim(), mAdjNote.trim() || undefined) as unknown, { kind: 'success', title: (mAdjDir === 'add' ? 'Added' : 'Deducted') + ' — recorded in the statement as “' + mAdjTitle.trim() + '”' }).finally(() => setAdjBusy(false)); if (ok) { setMAdjAmt(''); setMAdjNote('') } }}>{adjBusy ? <Loader2 size={16} className="animate-spin" /> : (mAdjDir === 'add' ? '＋ Add' : '− Deduct') + ' — statement title: ' + (mAdjTitle.trim() || '…')}</Btn>
                 </div>
@@ -1724,7 +1724,7 @@ export function AdminUserPage() {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                 <p className="font-extrabold text-sm">Statement <span className="text-slate-400 font-semibold">— latest activity · tap a row for details, hold & cancel</span></p>
-                <Btn variant="outline" className="!py-1.5 !text-xs shrink-0" onClick={() => { const rows = byDateDesc(db.txs.filter(t => t.userId === u.id)); if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' }); const csv = [['Date', 'Transaction ID', 'Title', 'Category', 'Amount (BDT)', 'Status'].map(csvCell).join(','), ...rows.map(t => [new Date(t.createdAt).toISOString(), t.id, t.title, t.category, t.amount, t.status].map(csvCell).join(','))].join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })); a.download = 'statement-' + u.username + '.csv'; a.click(); URL.revokeObjectURL(a.href) }}><Download size={13} /> Export CSV</Btn>
+                <Btn variant="outline" className="!py-1.5 !text-xs shrink-0" onClick={() => { const rows = byDateDesc(db.txs.filter(t => t.userId === u.id)); if (!rows.length) return toast({ kind: 'error', title: 'Nothing to export yet' }); const csv = [['Date', 'Transaction ID', 'Title', 'Category', 'Amount (USDT)', 'Status'].map(csvCell).join(','), ...rows.map(t => [new Date(t.createdAt).toISOString(), t.id, t.title, t.category, Math.round(t.amount / db.settings.bdtPerUsd * 1e6) / 1e6, t.status].map(csvCell).join(','))].join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })); a.download = 'statement-' + u.username + '.csv'; a.click(); URL.revokeObjectURL(a.href) }}><Download size={13} /> Export CSV</Btn>
               </div>
                 {stmt.length === 0 ? <p className="text-sm text-slate-400">No transactions yet.</p> : (
                   <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">

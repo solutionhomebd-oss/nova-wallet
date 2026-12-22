@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2, Eye, Bot, Paperclip, Bitcoin, Hourglass, FileText, Globe, Sprout, ThumbsUp, ThumbsDown, CreditCard, Landmark, Coins } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Bell, Check, CheckCheck, Copy, Download, LayoutDashboard, Megaphone, Menu, MessageCircle, Search, Send, Lock, Pause, Play, RotateCcw, Settings as SettingsIcon, ShieldCheck, Wallet, X, HandCoins, Gift, ScrollText, Loader2, Mail, Tag, History, AlertTriangle, Smartphone, Trash2, Eye, Bot, Paperclip, Bitcoin, Hourglass, FileText, Globe, Sprout, ThumbsUp, ThumbsDown, CreditCard, Landmark, Coins, Database } from 'lucide-react'
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useApp } from '../lib/store'
 import { apiGet, apiPost, errCode } from '../lib/api'
@@ -280,6 +280,365 @@ function CoinTab({ db, openUser }: { db: any; openUser: (u: any) => void }) {
             </Card>
           ))}</div>)}
     </div>
+  )
+}
+
+/* System Health (GET /v1/admin/health): live service status, money
+   reconciliation, pending-queue aging, server errors, earn pool,
+   database counts and security counters. Fetched when the Health tab
+   opens (this component only mounts then) and on Refresh. A failed
+   fetch shows an error card with retry — never a fake green; a failed
+   refresh keeps the last good payload, labelled with its checked time.
+   Amounts arrive in BDT and render USDT-primary (settings rate) with
+   the ৳ figure small underneath, tabular and never truncated. Null
+   numbers render as '—'. */
+type HealthStatus = 'ok' | 'warn' | 'down' | 'unknown'
+type HealthNum = number | null | undefined
+interface HealthService { status?: HealthStatus | string | null; detail?: string | null; lastSentAt?: string | null; lastStatus?: string | null; subscriptions?: HealthNum }
+interface AdminHealth {
+  ok?: boolean
+  checkedAt?: string | null
+  services?: { api?: HealthService; d1?: HealthService; email?: HealthService; push?: HealthService; adsterra?: HealthService; firebase?: HealthService }
+  reconciliation?: {
+    balancesBdt?: HealthNum; ledgerBdt?: HealthNum; differenceBdt?: HealthNum; ok?: boolean | null; formula?: string | null
+    breakdown?: { depositsBdt?: HealthNum; withdrawalsBdt?: HealthNum; feesBdt?: HealthNum; bonusesBdt?: HealthNum; loansNetBdt?: HealthNum; stakingNetBdt?: HealthNum; earnConvertedBdt?: HealthNum; adjustmentsBdt?: HealthNum }
+  }
+  pending?: { deposits?: { count?: HealthNum; oldestHours?: HealthNum }; cashouts?: { count?: HealthNum; oldestHours?: HealthNum }; kyc?: { count?: HealthNum; oldestHours?: HealthNum }; loans?: { count?: HealthNum; oldestHours?: HealthNum } }
+  errors?: { last24h?: HealthNum; byEndpoint?: { endpoint?: string | null; count?: HealthNum }[] | null; recent?: { endpoint?: string | null; message?: string | null; createdAt?: string | null }[] | null }
+  earn?: { poolTotalBdt?: HealthNum; poolSpentBdt?: HealthNum; poolRemainingBdt?: HealthNum; spentPct?: HealthNum; adSessionsToday?: HealthNum; pointsOutstanding?: HealthNum }
+  db?: { users?: HealthNum; transactions?: HealthNum; notifications?: HealthNum; newUsers7d?: HealthNum; tx7d?: HealthNum }
+  security?: { pinLockoutsToday?: HealthNum; failedLoginsToday?: HealthNum; registrationsToday?: HealthNum; registrations7dAvg?: HealthNum; burst?: boolean | null }
+}
+
+function SystemHealthSection({ bdtPerUsd, lang }: { bdtPerUsd: number; lang: string }) {
+  const [data, setData] = useState<AdminHealth | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(true)
+  const busyRef = useRef(false)
+  const load = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      const r = await apiGet('/v1/admin/health')
+      const payload = (r?.health ?? r) as AdminHealth | null
+      if (!payload || typeof payload !== 'object' || (!payload.services && !payload.reconciliation && !payload.pending && !payload.errors)) {
+        throw new Error('The server returned an empty health report.')
+      }
+      setData(payload); setErr('')
+    } catch (e: any) {
+      setErr(e?.message || 'Could not load system health.')
+    } finally { busyRef.current = false; setBusy(false) }
+  }
+  useEffect(() => { void load() }, []) // eslint-disable-line react-hooks/exhaustive-deps -- fetch once when the Health tab opens; Refresh re-fetches
+
+  const num = (v: HealthNum) => (v == null || !Number.isFinite(v) ? null : v)
+  const count = (v: HealthNum) => { const n = num(v); return n == null ? '—' : Math.round(n).toLocaleString('en-US') }
+  const when = (iso?: string | null) => (iso ? fmtDateLocale(iso, lang, true) : '—')
+  const money = (v: HealthNum, cls = 'font-extrabold') => {
+    const n = num(v)
+    if (n == null) return <span className={`${cls} tabular-nums break-words`}>—</span>
+    return (
+      <span className="min-w-0">
+        <span className={`block ${cls} tabular-nums break-words leading-tight`}>{fmtUsdtBdt(n, bdtPerUsd)}</span>
+        <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums break-words">৳{n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
+      </span>
+    )
+  }
+  const labelCls = 'text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 break-words'
+  const tileCls = 'rounded-2xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3.5 min-w-0'
+
+  const statusOf = (s?: HealthService): HealthStatus => (s?.status === 'ok' || s?.status === 'warn' || s?.status === 'down' ? s.status : 'unknown')
+  const statusMeta: Record<HealthStatus, { dot: string; tone: string; label: string }> = {
+    ok: { dot: 'bg-emerald-500', tone: 'green', label: 'OK' },
+    warn: { dot: 'bg-amber-500', tone: 'amber', label: 'Warning' },
+    down: { dot: 'bg-rose-500', tone: 'red', label: 'Down' },
+    unknown: { dot: 'bg-slate-400 dark:bg-slate-500', tone: 'slate', label: 'Unknown' },
+  }
+  const services: { key: string; name: string; svc?: HealthService; extra?: string }[] = data ? [
+    { key: 'api', name: 'API server', svc: data.services?.api },
+    { key: 'd1', name: 'Database (D1)', svc: data.services?.d1 },
+    {
+      key: 'email', name: 'Email', svc: data.services?.email,
+      extra: 'Last sent: ' + when(data.services?.email?.lastSentAt) + (data.services?.email?.lastStatus ? ' · ' + data.services.email.lastStatus : ''),
+    },
+    {
+      key: 'push', name: 'Push notifications', svc: data.services?.push,
+      extra: 'Subscriptions: ' + count(data.services?.push?.subscriptions),
+    },
+    { key: 'adsterra', name: 'Adsterra ads', svc: data.services?.adsterra },
+    { key: 'firebase', name: 'Firebase Auth', svc: data.services?.firebase },
+  ] : []
+  const worst: HealthStatus = services.some(s => statusOf(s.svc) === 'down') ? 'down'
+    : services.some(s => statusOf(s.svc) === 'warn') ? 'warn'
+    : services.some(s => statusOf(s.svc) === 'unknown') ? 'unknown' : 'ok'
+
+  const rec = data?.reconciliation
+  const breakdown: [string, HealthNum][] = rec?.breakdown ? ([
+    ['Deposits', rec.breakdown.depositsBdt],
+    ['Withdrawals', rec.breakdown.withdrawalsBdt],
+    ['Fees', rec.breakdown.feesBdt],
+    ['Bonuses', rec.breakdown.bonusesBdt],
+    ['Loans (net)', rec.breakdown.loansNetBdt],
+    ['Staking (net)', rec.breakdown.stakingNetBdt],
+    ['Earn converted', rec.breakdown.earnConvertedBdt],
+    ['Adjustments', rec.breakdown.adjustmentsBdt],
+  ] as [string, HealthNum][]).filter(([, v]) => num(v) != null) : []
+
+  const age = (hours: HealthNum) => {
+    const h = num(hours)
+    if (h == null) return '—'
+    if (h < 1) return Math.max(1, Math.round(h * 60)) + 'm'
+    if (h < 48) return (Math.round(h * 10) / 10).toLocaleString('en-US') + 'h'
+    return (Math.round(h / 24 * 10) / 10).toLocaleString('en-US') + 'd (' + Math.round(h).toLocaleString('en-US') + 'h)'
+  }
+  const pendingTiles: { key: string; name: string; count?: HealthNum; oldestHours?: HealthNum }[] = data ? [
+    { key: 'deposits', name: 'Deposits', ...data.pending?.deposits },
+    { key: 'cashouts', name: 'Cash outs', ...data.pending?.cashouts },
+    { key: 'kyc', name: 'KYC', ...data.pending?.kyc },
+    { key: 'loans', name: 'Loans', ...data.pending?.loans },
+  ] : []
+
+  const errs = data?.errors
+  const byEndpoint = (errs?.byEndpoint ?? []).filter(e => e && (e.endpoint || num(e.count) != null))
+  const recentErrs = errs?.recent ?? []
+  const earn = data?.earn
+  const spentPct = num(earn?.spentPct)
+  const sec = data?.security
+  const regToday = num(sec?.registrationsToday)
+  const regAvg = num(sec?.registrations7dAvg)
+
+  return (
+    <section aria-label="System health" className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-extrabold text-lg flex items-center gap-2 flex-wrap">System health
+            {data && <Badge tone={statusMeta[worst].tone}>{worst === 'ok' ? 'All services OK' : statusMeta[worst].label}</Badge>}
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {data ? 'Checked ' + when(data.checkedAt) : busy ? 'Checking services…' : 'Not checked yet'}
+            {busy && data ? ' · refreshing…' : ''}
+          </p>
+        </div>
+        <Btn variant="outline" className="min-h-11 shrink-0" busy={busy} disabled={busy} onClick={() => void load()} aria-label="Refresh system health">
+          {!busy && <RotateCcw size={15} aria-hidden />} Refresh
+        </Btn>
+      </div>
+
+      {err && !data && (
+        <Card className="p-5">
+          <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 px-4 py-3.5">
+            <p className="font-extrabold text-rose-600 dark:text-rose-400 flex items-center gap-2"><AlertTriangle size={16} aria-hidden /> Could not load system health</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 break-words">{err}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Service status is unknown until this loads — nothing below is being shown as healthy.</p>
+            <Btn variant="outline" className="min-h-11 mt-3" busy={busy} disabled={busy} onClick={() => void load()}>Retry</Btn>
+          </div>
+        </Card>
+      )}
+      {err && data && (
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/10 px-4 py-3 flex flex-wrap items-center gap-3" role="alert">
+          <p className="text-sm font-semibold text-amber-700 dark:text-amber-300 flex-1 min-w-0 break-words">
+            <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden />Refresh failed: {err} Showing the last successful check ({when(data.checkedAt)}).
+          </p>
+          <Btn variant="outline" className="min-h-11 shrink-0" busy={busy} disabled={busy} onClick={() => void load()}>Retry</Btn>
+        </div>
+      )}
+
+      {busy && !data && (
+        <div aria-busy="true" aria-label="Loading system health" className="space-y-4">
+          <div className="grid grid-cols-1 min-[430px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3">
+            {[0, 1, 2, 3, 4, 5].map(i => (
+              <Card key={i} className="p-4"><div className="animate-pulse space-y-2.5"><div className="h-3 w-2/3 rounded bg-slate-200 dark:bg-slate-800" /><div className="h-5 w-1/2 rounded bg-slate-200 dark:bg-slate-800" /><div className="h-3 w-full rounded bg-slate-200 dark:bg-slate-800" /></div></Card>
+            ))}
+          </div>
+          <div className="grid lg:grid-cols-2 gap-4">
+            {[0, 1].map(i => (
+              <Card key={i} className="p-5"><div className="animate-pulse space-y-3"><div className="h-4 w-1/3 rounded bg-slate-200 dark:bg-slate-800" /><div className="h-8 w-2/3 rounded bg-slate-200 dark:bg-slate-800" /><div className="h-3 w-full rounded bg-slate-200 dark:bg-slate-800" /><div className="h-3 w-5/6 rounded bg-slate-200 dark:bg-slate-800" /></div></Card>
+            ))}
+          </div>
+          <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-2"><Loader2 size={15} className="animate-spin" aria-hidden /> Loading system health…</p>
+        </div>
+      )}
+
+      {data && (
+        <>
+          {/* 1. Services */}
+          <div className="grid grid-cols-1 min-[430px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3">
+            {services.map(({ key, name, svc, extra }) => {
+              const st = statusOf(svc)
+              return (
+                <Card key={key} className="p-4 min-w-0">
+                  <p className="font-extrabold text-sm flex items-center gap-2 min-w-0">
+                    <span className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${statusMeta[st].dot}`} aria-hidden />
+                    <span className="break-words min-w-0">{name}</span>
+                  </p>
+                  <p className="mt-2"><Badge tone={statusMeta[st].tone}>{statusMeta[st].label}</Badge></p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 break-words">{svc?.detail || 'No detail reported.'}</p>
+                  {extra && <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-1.5 tabular-nums break-words">{extra}</p>}
+                </Card>
+              )
+            })}
+          </div>
+
+          <div className="grid lg:grid-cols-2 gap-4 items-start">
+            {/* 2. Money reconciliation */}
+            <Card className="p-5 min-w-0">
+              <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><Wallet size={16} className="text-violet-500" aria-hidden /> Money reconciliation
+                {rec?.ok === true
+                  ? <Badge tone="green"><Check size={12} aria-hidden /> Balanced</Badge>
+                  : rec?.ok === false
+                    ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Mismatch</Badge>
+                    : <Badge tone="slate">Unknown</Badge>}
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">Total user balances against what the ledger says they should be.</p>
+              <div className="grid grid-cols-1 min-[430px]:grid-cols-3 gap-3">
+                <div className={tileCls}><p className={labelCls}>User balances</p><div className="mt-1.5">{money(rec?.balancesBdt, 'font-extrabold text-lg')}</div></div>
+                <div className={tileCls}><p className={labelCls}>Ledger total</p><div className="mt-1.5">{money(rec?.ledgerBdt, 'font-extrabold text-lg')}</div></div>
+                <div className={`${tileCls} ${rec?.ok === false ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10' : rec?.ok === true ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10' : ''}`}>
+                  <p className={labelCls}>Difference</p>
+                  <div className={`mt-1.5 flex items-start gap-1.5 ${rec?.ok === false ? 'text-rose-600 dark:text-rose-400' : rec?.ok === true ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                    {rec?.ok === false ? <AlertTriangle size={17} className="shrink-0 mt-0.5" aria-hidden /> : rec?.ok === true ? <Check size={17} className="shrink-0 mt-0.5" aria-hidden /> : null}
+                    {money(rec?.differenceBdt, 'font-extrabold text-lg')}
+                  </div>
+                </div>
+              </div>
+              {rec?.ok === false && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-3 break-words">Balances and ledger do not agree — investigate before approving payouts.</p>}
+              {breakdown.length > 0 && (
+                <div className="mt-4 space-y-1.5">
+                  <p className={labelCls}>Ledger breakdown</p>
+                  {breakdown.map(([name, v]) => (
+                    <div key={name} className="flex items-start justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 min-w-0">
+                      <span className="text-sm font-semibold break-words min-w-0">{name}</span>
+                      <span className="text-right min-w-0">{money(v, 'font-bold text-sm')}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {rec?.formula && <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-3 break-words tabular-nums">{rec.formula}</p>}
+            </Card>
+
+            {/* 3. Pending aging */}
+            <Card className="p-5 min-w-0">
+              <h4 className="font-extrabold flex items-center gap-2"><Hourglass size={16} className="text-violet-500" aria-hidden /> Pending queues</h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">How many are waiting, and how long the oldest one has waited.</p>
+              <div className="grid grid-cols-2 gap-3">
+                {pendingTiles.map(t => {
+                  const c = num(t.count); const h = num(t.oldestHours)
+                  const tone = c != null && c > 0 && h != null && h > 72 ? 'red' : c != null && c > 0 && h != null && h > 24 ? 'amber' : null
+                  return (
+                    <div key={t.key} className={`${tileCls} ${tone === 'red' ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10' : tone === 'amber' ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10' : ''}`}>
+                      <p className={labelCls}>{t.name}</p>
+                      <p className="font-extrabold text-2xl tabular-nums mt-1 break-words">{count(t.count)}</p>
+                      <p className={`text-xs font-semibold mt-0.5 tabular-nums break-words ${tone === 'red' ? 'text-rose-600 dark:text-rose-400' : tone === 'amber' ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                        {c === 0 ? 'Nothing waiting' : 'Oldest: ' + age(t.oldestHours)}
+                      </p>
+                      {tone && <p className="mt-1.5"><Badge tone={tone}>{tone === 'red' ? 'Over 3 days' : 'Over 24h'}</Badge></p>}
+                    </div>
+                  )
+                })}
+              </div>
+            </Card>
+          </div>
+
+          {/* 4. Server errors */}
+          <Card className="p-5 min-w-0">
+            <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><AlertTriangle size={16} className="text-violet-500" aria-hidden /> Server errors
+              <Badge tone={num(errs?.last24h) == null ? 'slate' : (errs!.last24h as number) > 0 ? 'red' : 'green'}>{count(errs?.last24h)} in last 24h</Badge>
+            </h4>
+            {num(errs?.last24h) === 0 && recentErrs.length === 0 ? (
+              <div className="mt-3"><Empty title="No server errors in last 24h" body="The API has not recorded any server-side errors in the past day." /></div>
+            ) : (
+              <>
+                {byEndpoint.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mt-4">
+                    {byEndpoint.map((e, i) => (
+                      <span key={(e.endpoint ?? 'endpoint') + '-' + i} className="inline-flex items-center gap-2 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 pl-3 pr-1.5 py-1 max-w-full">
+                        <span className="text-xs font-bold font-mono break-all min-w-0">{e.endpoint || 'Unknown endpoint'}</span>
+                        <Badge tone="red">{count(e.count)}</Badge>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {recentErrs.length > 0 ? (
+                  <div className="space-y-2 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-2 lg:items-start mt-4">
+                    {recentErrs.slice(0, 20).map((e, i) => (
+                      <div key={i} className="rounded-2xl border border-slate-200/70 dark:border-slate-800 p-3.5 min-w-0">
+                        <p className="font-bold text-sm font-mono break-all">{e.endpoint || 'Unknown endpoint'}</p>
+                        <p className="text-sm text-rose-500 dark:text-rose-400 mt-1 break-all">{e.message || 'No message recorded.'}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">{when(e.createdAt)}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-4">
+                    {num(errs?.last24h) == null ? 'Server error count is unavailable right now.' : 'No recent error details were returned.'}
+                  </p>
+                )}
+                {recentErrs.length > 20 && <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 tabular-nums">Showing the latest 20 of {recentErrs.length.toLocaleString('en-US')} recent errors.</p>}
+              </>
+            )}
+          </Card>
+
+          <div className="grid lg:grid-cols-2 gap-4 items-start">
+            {/* 5. Earn pool */}
+            <Card className="p-5 min-w-0">
+              <h4 className="font-extrabold flex items-center gap-2"><Coins size={16} className="text-violet-500" aria-hidden /> Earn pool</h4>
+              <div className="flex items-end justify-between gap-3 mt-4">
+                <p className={labelCls}>Pool spent</p>
+                <p className="font-extrabold text-lg tabular-nums break-words">{spentPct == null ? '—' : (Math.round(spentPct * 10) / 10).toLocaleString('en-US') + '%'}</p>
+              </div>
+              <div className="h-3 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden mt-1.5" role="progressbar" aria-label="Earn pool spent" aria-valuemin={0} aria-valuemax={100} aria-valuenow={spentPct == null ? undefined : Math.min(100, Math.max(0, spentPct))} aria-valuetext={spentPct == null ? 'Unknown' : undefined}>
+                {spentPct != null && <div className={`h-full rounded-full transition-all ${spentPct >= 100 ? 'bg-rose-500' : spentPct >= 80 ? 'bg-amber-500' : 'bg-gradient-to-r from-violet-600 to-indigo-600'}`} style={{ width: Math.min(100, Math.max(0, spentPct)) + '%' }} />}
+              </div>
+              <div className="grid grid-cols-1 min-[430px]:grid-cols-3 gap-3 mt-4">
+                <div className={tileCls}><p className={labelCls}>Total pool</p><div className="mt-1.5">{money(earn?.poolTotalBdt)}</div></div>
+                <div className={tileCls}><p className={labelCls}>Spent</p><div className="mt-1.5">{money(earn?.poolSpentBdt)}</div></div>
+                <div className={tileCls}><p className={labelCls}>Remaining</p><div className="mt-1.5">{money(earn?.poolRemainingBdt)}</div></div>
+                <div className={tileCls}><p className={labelCls}>Ad sessions today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(earn?.adSessionsToday)}</p></div>
+                <div className={tileCls}><p className={labelCls}>Points outstanding</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{num(earn?.pointsOutstanding) == null ? '—' : count(earn?.pointsOutstanding) + ' pts'}</p></div>
+              </div>
+            </Card>
+
+            <div className="space-y-4 min-w-0">
+              {/* 6. Database */}
+              <Card className="p-5 min-w-0">
+                <h4 className="font-extrabold flex items-center gap-2"><Database size={16} className="text-violet-500" aria-hidden /> Database</h4>
+                <div className="grid grid-cols-2 min-[430px]:grid-cols-3 gap-3 mt-4">
+                  <div className={tileCls}><p className={labelCls}>Users</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(data.db?.users)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Transactions</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(data.db?.transactions)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Notifications</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(data.db?.notifications)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>New users (7d)</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{num(data.db?.newUsers7d) == null ? '—' : '+' + count(data.db?.newUsers7d)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Transactions (7d)</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{num(data.db?.tx7d) == null ? '—' : '+' + count(data.db?.tx7d)}</p></div>
+                </div>
+              </Card>
+
+              {/* 7. Security */}
+              <Card className="p-5 min-w-0">
+                <h4 className="font-extrabold flex items-center gap-2 flex-wrap"><ShieldCheck size={16} className="text-violet-500" aria-hidden /> Security
+                  {sec?.burst === true
+                    ? <Badge tone="red"><AlertTriangle size={12} aria-hidden /> Registration burst</Badge>
+                    : sec?.burst === false
+                      ? <Badge tone="green">No burst</Badge>
+                      : <Badge tone="slate">Burst unknown</Badge>}
+                </h4>
+                <div className="grid grid-cols-2 gap-3 mt-4">
+                  <div className={tileCls}><p className={labelCls}>PIN lockouts today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(sec?.pinLockoutsToday)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Failed password checks today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(sec?.failedLoginsToday)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Registrations today</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{count(sec?.registrationsToday)}</p></div>
+                  <div className={tileCls}><p className={labelCls}>Registrations (7d avg/day)</p><p className="font-extrabold text-lg tabular-nums mt-1 break-words">{regAvg == null ? '—' : (Math.round(regAvg * 10) / 10).toLocaleString('en-US')}</p></div>
+                </div>
+                {regToday != null && regAvg != null && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-3 tabular-nums break-words">
+                    Today is {regAvg > 0 ? (Math.round(regToday / regAvg * 10) / 10).toLocaleString('en-US') + '× the 7-day daily average' : 'against a 7-day daily average of 0'}.
+                  </p>
+                )}
+                {sec?.burst === true && <p className="text-xs font-bold text-rose-600 dark:text-rose-400 mt-2 break-words">Registrations are spiking — check for fake-account abuse.</p>}
+              </Card>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
   )
 }
 
@@ -1243,6 +1602,7 @@ export default function Admin() {
               <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Open support chats</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p></Card>
               <Card className="p-4"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">Crash reports</p><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p></Card>
             </div>
+            <SystemHealthSection bdtPerUsd={db.settings.bdtPerUsd} lang={lang} />
             <Card className="p-5">
               <h3 className="font-extrabold mb-1">App crash reports</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Errors users hit in the app are recorded automatically — newest first.</p>

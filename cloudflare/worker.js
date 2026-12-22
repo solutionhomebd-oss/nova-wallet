@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 118;
+const LATEST_APP_VERSION = 119;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -1426,16 +1426,22 @@ async function checkPin(db, uid, pin) {
   // bump the counter exactly once, the 5th engages the 5-minute lock, and
   // further attempts (WHERE not locked) change nothing.
   const lockUntil = new Date(Date.now() + 5 * 60000).toISOString();
-  let upd = null;
+  let updRow = undefined; // undefined = write failed (best effort), null = no row changed
   try {
-    upd = await db.prepare(
+    updRow = await db.prepare(
       "UPDATE users SET pin_fail_count = CASE WHEN pin_fail_count + 1 >= 5 THEN 0 ELSE pin_fail_count + 1 END, " +
       "pin_locked_until = CASE WHEN pin_fail_count + 1 >= 5 THEN ? ELSE pin_locked_until END " +
-      "WHERE id = ? AND (pin_locked_until IS NULL OR pin_locked_until <= ?)"
-    ).bind(lockUntil, uid, nowIso).run();
+      "WHERE id = ? AND (pin_locked_until IS NULL OR pin_locked_until <= ?) RETURNING pin_locked_until"
+    ).bind(lockUntil, uid, nowIso).first();
   } catch { /* counter write is best effort; the attempt still fails */ }
-  if (upd && Number(upd.meta?.changes || 0) === 0) {
+  if (updRow === null) {
     return "Too many wrong PIN attempts. PIN entry is locked for 5 minutes.";
+  }
+  // RETURNING the exact lock timestamp identifies the one attempt that
+  // engaged the lock (parallel attempts change no row) — record it for
+  // System Health. Best-effort, never blocks the PIN answer.
+  if (updRow && updRow.pin_locked_until === lockUntil) {
+    await recordSecurityEvent(db, "pin_lockout");
   }
   try {
     const after = await db.prepare("SELECT pin_locked_until FROM users WHERE id = ?").bind(uid).first();
@@ -2500,6 +2506,7 @@ async function handleAppBonus(request, env, auth) {
   }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
   if (!res.ok && res.error !== "already_claimed") {
     await db.prepare("UPDATE users SET app_bonus_at = NULL WHERE id = ? AND app_bonus_at = ?").bind(auth.uid, claimAt).run().catch(() => {});
+    await recordServerError(db, "/v1/app-bonus/claim", "Bonus failed");
     return apiErr(request, "server_error", "Bonus failed \u2014 please try again.", 500);
   }
   await notifyServer(db, auth.uid, "earn", "\u{1F389} " + pts.toLocaleString("en-US") + " points added", "Thanks for installing the NovaWallet app — your $2 install bonus arrived as " + pts.toLocaleString("en-US") + " points. Convert points to USDT from the Earn page.", "/earn");
@@ -2803,6 +2810,7 @@ async function handleEarnQuizStart(request, env, auth, body) {
     const again = await quizTodayRow(db, auth.uid);
     if (again) return json(request, { ok: true, quiz: quizPublicState(again, cfg) });
     await session.release();
+    await recordServerError(db, "/v1/earn/quiz/start", "Could not start the quiz");
     return apiErr(request, "server_error", "Could not start the quiz — please try again.", 500);
   }
   const row = await quizTodayRow(db, auth.uid);
@@ -3193,6 +3201,7 @@ async function handleEarnClaim(request, env, auth, body) {
       const claimState = await loadState(db, auth.uid, true);
       return json(request, { ok: true, idempotentReplay: true, points: 0, amount: 0, earn: claimState?.earn, state: claimState });
     }
+    await recordServerError(db, "/v1/earn/claim", "Claim failed");
     return apiErr(request, "server_error", res.detail || "Claim failed \u2014 please try again.", 500);
   }
   if (kind === "spin" || kind === "scratch") { extra.prize = res.pts; extra.prizePts = res.pts; }
@@ -3265,6 +3274,7 @@ async function handleEarnConvert(request, env, auth, body) {
       const state = await loadState(db, auth.uid, true);
       return json(request, { ok: true, idempotentReplay: true, points: pts, earn: state?.earn, state });
     }
+    await recordServerError(db, "/v1/earn/convert", e);
     return apiErr(request, "server_error", serverErr(e, "Conversion failed \u2014 please try again."), 500);
   }
   const state = await loadState(db, auth.uid, true);
@@ -3387,7 +3397,10 @@ async function handleAdminEarnAdjust(request, env, auth, body) {
       uid: targetId, pts: delta, reason: "Admin adjustment: " + reason, kind: "admin",
       idemKey, ip: clientIp(request), usePool: false, cfg,
     });
-    if (!res.ok && res.error !== "idempotent_replay") return apiErr(request, "server_error", "Adjustment failed.", 500);
+    if (!res.ok && res.error !== "idempotent_replay") {
+      await recordServerError(db, "/v1/admin/earn/adjust", "Adjustment failed");
+      return apiErr(request, "server_error", "Adjustment failed.", 500);
+    }
   } else {
     const debit = await db.prepare(
       "UPDATE earn_points SET balance = balance + ?, updated_at = ? WHERE user_id = ? AND balance >= ?"
@@ -3403,6 +3416,7 @@ async function handleAdminEarnAdjust(request, env, auth, body) {
       if (idemKey && /unique/i.test(String(e?.message || e))) {
         return json(request, { ok: true, idempotentReplay: true, overview: await overviewFor(db, auth, true) });
       }
+      await recordServerError(db, "/v1/admin/earn/adjust", e);
       return apiErr(request, "server_error", serverErr(e, "Adjustment failed."), 500);
     }
   }
@@ -3417,6 +3431,374 @@ async function handleAdminEarnDraw(request, env, auth, body) {
   if (!res.ok) return apiErr(request, res.error || "draw_failed", "That week has not finished yet.", 400);
   await auditLog(env.DB, auth, "earn.draw_trigger", (weekKey || dhakaWeek(-1).key) + (res.already ? " · already drawn" : " · winner " + (res.winnerId || "none")));
   return json(request, { ok: true, draw: res, overview: await overviewFor(env.DB, auth, true) });
+}
+
+// ---- System Health (admin) + server error / security capture --------------
+// server_errors + security_events are created lazily (boolean flag only,
+// never a cached promise — cross-request bug, see ensureEarnSchema) and
+// every write is best-effort: capture must never break the request that
+// triggered it. Only the endpoint path (query stripped) and a truncated,
+// redacted message are stored — never bodies, secrets or PII.
+let _healthSchemaDone = false;
+async function ensureHealthSchema(db) {
+  if (_healthSchemaDone) return;
+  let tablesOk = true;
+  const run = async (sql, isTable) => {
+    try { await db.prepare(sql).run(); }
+    catch (e) { if (isTable) tablesOk = false; try { console.error("health schema", sql.slice(0, 60), String(e?.message || e)); } catch { /* ignore */ } }
+  };
+  for (const sql of [
+    `CREATE TABLE IF NOT EXISTS server_errors (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL,
+      message TEXT NOT NULL, created_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS security_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+      created_at TEXT NOT NULL)`,
+  ]) await run(sql, true);
+  for (const sql of [
+    "CREATE INDEX IF NOT EXISTS idx_server_errors_time ON server_errors(created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_security_events_kind_time ON security_events(kind, created_at DESC)",
+  ]) await run(sql, false);
+  // Only latch the flag when the tables really exist, so a transient D1
+  // failure on first use is retried by a later request in this isolate.
+  if (tablesOk) _healthSchemaDone = true;
+}
+async function recordServerError(db, endpoint, err) {
+  try {
+    if (!db) return;
+    const ep = String(endpoint || "/unknown").split("?")[0].slice(0, 200) || "/unknown";
+    const msg = String(err?.message || err || "unknown_error")
+      .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
+      .replace(/\b\d{10,}\b/g, "[number]")
+      .slice(0, 300);
+    await ensureHealthSchema(db);
+    // Dedupe / rate cap: the same endpoint+message inside 60s is one row,
+    // so an error flood cannot write-amplify into D1.
+    const dupe = await db.prepare(
+      "SELECT id FROM server_errors WHERE endpoint = ? AND message = ? AND created_at > ? LIMIT 1"
+    ).bind(ep, msg, new Date(Date.now() - 60000).toISOString()).first();
+    if (dupe) return;
+    await db.prepare("INSERT INTO server_errors (endpoint, message, created_at) VALUES (?, ?, ?)")
+      .bind(ep, msg, nowISO()).run();
+    // Opportunistic prune (>7 days), bounded batch, ~5% of inserts.
+    if (Math.random() < 0.05) {
+      await db.prepare(
+        "DELETE FROM server_errors WHERE id IN (SELECT id FROM server_errors WHERE created_at < ? ORDER BY id ASC LIMIT 500)"
+      ).bind(new Date(Date.now() - 7 * 86400000).toISOString()).run().catch(() => {});
+    }
+  } catch { /* capture never breaks the request */ }
+}
+async function recordSecurityEvent(db, kind) {
+  try {
+    if (!db) return;
+    await ensureHealthSchema(db);
+    await db.prepare("INSERT INTO security_events (kind, created_at) VALUES (?, ?)")
+      .bind(String(kind || "unknown").slice(0, 40), nowISO()).run();
+    if (Math.random() < 0.02) {
+      await db.prepare(
+        "DELETE FROM security_events WHERE id IN (SELECT id FROM security_events WHERE created_at < ? ORDER BY id ASC LIMIT 500)"
+      ).bind(new Date(Date.now() - 90 * 86400000).toISOString()).run().catch(() => {});
+    }
+  } catch { /* capture never breaks the request */ }
+}
+// created_at columns mix ISO strings (nowISO) and SQLite
+// 'YYYY-MM-DD HH:MM:SS' UTC defaults; normalize both sides of every
+// comparison so boundary-day rows are classified correctly.
+const healthTsExpr = (col) => "replace(replace(" + col + ", 'T', ' '), 'Z', '')";
+const healthSqlTs = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+function healthParseTs(s) {
+  if (!s) return NaN;
+  const raw = String(s);
+  return Date.parse(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
+}
+
+// GET /v1/admin/health — finance/full admin only (same guard as
+// /v1/admin/pending and /v1/admin/overview). Read-only: it never creates
+// today's earn pool row (that would freeze the day's budget early) and
+// never probes external services; anything it cannot verify live is
+// reported 'unknown', never dressed up as 'ok'. Each section degrades to
+// nulls on its own failure instead of failing the whole response, and
+// the first such failure is recorded into server_errors.
+async function handleAdminHealth(request, env, auth) {
+  const db = env.DB;
+  const nowMs = Date.now();
+  const checkedAt = new Date(nowMs).toISOString();
+  const today = dhakaDayBounds();
+  const todayStartMs = Date.parse(today.start);
+  let firstErr = null;
+  const safe = (p, fallback = null) => Promise.resolve(p).catch((e) => { if (!firstErr) firstErr = e; return fallback; });
+  await safe(ensureHealthSchema(db));
+  await safe(ensureEarnSchema(db));
+
+  const pendingQ = (table, where) => safe(db.prepare(
+    "SELECT COUNT(*) AS c, MIN(" + healthTsExpr("created_at") + ") AS oldest FROM " + table + " WHERE " + where
+  ).first());
+  const [
+    d1Probe, emailLast, emailLastSent, pushPublic, pushPrivate, pushSubs,
+    earnCfg, settings, recon, pendDep, pendWdr, pendKyc, pendLoan,
+    errSummary, errByEndpoint, errRecent, poolRow, earnAgg, dbCounts, secCounts, regCounts,
+  ] = await Promise.all([
+    safe((async () => {
+      const t0 = Date.now();
+      await db.prepare("SELECT 1 AS one").first();
+      return { ms: Date.now() - t0 };
+    })()),
+    safe(db.prepare("SELECT status, created_at FROM email_log WHERE status IN ('sent', 'failed', 'skipped') ORDER BY id DESC LIMIT 1").first()),
+    safe(db.prepare("SELECT created_at FROM email_log WHERE status = 'sent' ORDER BY id DESC LIMIT 1").first()),
+    safe(db.prepare("SELECT json_extract(value, '$.vapidPublic') AS vapid FROM platform_settings WHERE key = 'push'").first()),
+    safe(db.prepare("SELECT COUNT(*) AS c FROM platform_settings WHERE key = 'push_private' AND LENGTH(value) > 10").first()),
+    safe(db.prepare("SELECT COUNT(*) AS c FROM push_subscriptions").first()),
+    safe(getEarnCfg(db)),
+    safe(getSettings(db)),
+    safe(db.prepare(
+      `SELECT
+        (SELECT COALESCE(SUM(available + locked), 0) FROM wallet_balances WHERE currency = 'BDT') AS balances,
+        (SELECT COUNT(*) FROM users) AS user_count,
+        (SELECT COALESCE(SUM(amount), 0) FROM stakes WHERE status = 'closed') AS closed_principal,
+        COALESCE(SUM(CASE WHEN category = 'add_money' THEN amount ELSE 0 END), 0) AS deposits,
+        COALESCE(SUM(CASE WHEN category IN ('cash_out', 'direct_withdraw') THEN amount ELSE 0 END), 0) AS withdrawals,
+        COALESCE(SUM(CASE WHEN category = 'send' THEN COALESCE(fee, 0) ELSE 0 END), 0) AS fees,
+        COALESCE(SUM(CASE
+          WHEN category = 'referral' THEN amount
+          WHEN category = 'earn' AND COALESCE(note, '') <> 'points_convert'
+            AND title NOT LIKE 'Earn unstaked%' AND title <> 'Stakes released by support' THEN amount
+          ELSE 0 END), 0) AS bonuses,
+        COALESCE(SUM(CASE
+          WHEN category = 'loan_disbursement' THEN amount
+          WHEN category = 'loan_repayment' THEN -amount
+          ELSE 0 END), 0) AS loans_net,
+        COALESCE(SUM(CASE WHEN category = 'earn' AND (title LIKE 'Earn unstaked%' OR title = 'Stakes released by support') THEN amount ELSE 0 END), 0) AS unstake_sum,
+        COALESCE(SUM(CASE WHEN category = 'earn' AND note = 'points_convert' THEN amount ELSE 0 END), 0) AS earn_converted,
+        COALESCE(SUM(CASE WHEN category = 'adjustment' THEN amount ELSE 0 END), 0) AS adjustments,
+        COALESCE(SUM(CASE
+          WHEN category = 'crypto_buy' THEN -amount
+          WHEN category = 'crypto_sell' AND currency = 'USDT' THEN amount
+          WHEN category = 'swap' AND title = 'Swap USDT → USDT' THEN -COALESCE(fee, 0)
+          WHEN category = 'swap' AND title LIKE 'Swap USDT → %' THEN -amount
+          WHEN category = 'swap' AND title LIKE 'Swap % → USDT' THEN amount - COALESCE(fee, 0)
+          ELSE 0 END), 0) AS conversions
+       FROM transactions WHERE status IN ('completed', 'held')`
+    ).first()),
+    pendingQ("deposits", "status = 'pending'"),
+    pendingQ("withdrawals", "status = 'pending'"),
+    safe(db.prepare(
+      "SELECT COUNT(*) AS c, MIN(" + healthTsExpr("created_at") + ") AS oldest FROM (" +
+      "SELECT status, created_at, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC, rowid DESC) AS _rn FROM kyc_submissions" +
+      ") WHERE _rn = 1 AND status = 'pending'"
+    ).first()),
+    pendingQ("loans", "status = 'pending'"),
+    safe(db.prepare("SELECT COUNT(*) AS c FROM server_errors WHERE created_at >= ?")
+      .bind(new Date(nowMs - 86400000).toISOString()).first()),
+    safe(db.prepare(
+      "SELECT endpoint, COUNT(*) AS c FROM server_errors WHERE created_at >= ? GROUP BY endpoint ORDER BY c DESC, endpoint ASC LIMIT 8"
+    ).bind(new Date(nowMs - 86400000).toISOString()).all(), { results: [] }),
+    safe(db.prepare("SELECT endpoint, message, created_at FROM server_errors ORDER BY id DESC LIMIT 20").all(), { results: [] }),
+    safe(db.prepare("SELECT budget_pts, spent_pts FROM earn_pool WHERE day = ?").bind(today.day).first()),
+    safe(db.prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM earn_sessions WHERE ${healthTsExpr("created_at")} >= ? AND ${healthTsExpr("created_at")} < ?) AS sessions_today,
+        (SELECT COALESCE(SUM(balance), 0) FROM earn_points) AS points_outstanding`
+    ).bind(healthSqlTs(todayStartMs), healthSqlTs(todayStartMs + 86400000)).first()),
+    safe(db.prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM users) AS users,
+        (SELECT COUNT(*) FROM transactions) AS transactions,
+        (SELECT COUNT(*) FROM notifications) AS notifications,
+        (SELECT COUNT(*) FROM users WHERE ${healthTsExpr("created_at")} >= ?) AS new_users_7d,
+        (SELECT COUNT(*) FROM transactions WHERE ${healthTsExpr("created_at")} >= ?) AS tx_7d`
+    ).bind(healthSqlTs(nowMs - 7 * 86400000), healthSqlTs(nowMs - 7 * 86400000)).first()),
+    safe(db.prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN kind = 'pin_lockout' THEN 1 ELSE 0 END), 0) AS pin_lockouts,
+        COALESCE(SUM(CASE WHEN kind = 'login_fail' THEN 1 ELSE 0 END), 0) AS login_fails
+       FROM security_events WHERE ${healthTsExpr("created_at")} >= ? AND ${healthTsExpr("created_at")} < ?`
+    ).bind(healthSqlTs(todayStartMs), healthSqlTs(todayStartMs + 86400000)).first()),
+    safe(db.prepare(
+      `SELECT
+        COALESCE(SUM(CASE WHEN ${healthTsExpr("created_at")} >= ? THEN 1 ELSE 0 END), 0) AS today,
+        COALESCE(SUM(CASE WHEN ${healthTsExpr("created_at")} >= ? AND ${healthTsExpr("created_at")} < ? THEN 1 ELSE 0 END), 0) AS prior_7d
+       FROM users WHERE ${healthTsExpr("created_at")} >= ?`
+    ).bind(
+      healthSqlTs(todayStartMs),
+      healthSqlTs(todayStartMs - 7 * 86400000), healthSqlTs(todayStartMs),
+      healthSqlTs(todayStartMs - 7 * 86400000)
+    ).first()),
+  ]);
+
+  // ---- Services -----------------------------------------------------------
+  const smtpConfigured = !!(env.SMTP_USER && env.SMTP_PASS);
+  const lastSentAt = emailLastSent?.created_at ? new Date(Number(emailLastSent.created_at)).toISOString() : null;
+  const lastStatus = emailLast?.status || null;
+  const email = !smtpConfigured
+    ? { status: "down", detail: "Gmail SMTP not configured (SMTP_USER/SMTP_PASS secrets missing)", lastSentAt, lastStatus }
+    : !lastStatus
+      ? { status: "unknown", detail: "Gmail SMTP configured; no delivery recorded in email_log yet", lastSentAt, lastStatus }
+      : lastStatus === "sent"
+        ? { status: "ok", detail: "Gmail SMTP configured; last recorded delivery sent", lastSentAt, lastStatus }
+        : { status: "warn", detail: "Gmail SMTP configured; last recorded delivery " + lastStatus, lastSentAt, lastStatus };
+  const vapidSet = !!(pushPublic?.vapid && String(pushPublic.vapid).length > 10);
+  const pushPrivateSet = Number(pushPrivate?.c || 0) > 0;
+  const subscriptions = pushSubs ? Number(pushSubs.c || 0) : null;
+  const push = vapidSet && pushPrivateSet
+    ? (subscriptions > 0
+      ? { status: "ok", detail: "VAPID keys configured", subscriptions }
+      : { status: "warn", detail: "VAPID keys configured; no subscriptions yet", subscriptions })
+    : { status: "down", detail: "VAPID " + (!vapidSet && !pushPrivateSet ? "public+private keys" : !vapidSet ? "public key" : "private key") + " not configured", subscriptions };
+  const adsterra = !earnCfg
+    ? { status: "unknown", detail: "Earn ad config could not be read" }
+    : !earnCfg.adEnabled
+      ? { status: "warn", detail: "Earn ads disabled in admin settings" }
+      : earnCfg.adSnippet
+        ? { status: "unknown", detail: "Admin ad snippet set (not probed)" }
+        : { status: "unknown", detail: "Built-in Adsterra unit (not probed)" };
+  const services = {
+    api: { status: "ok", detail: "Worker responding · app v" + LATEST_APP_VERSION },
+    d1: d1Probe
+      ? { status: "ok", detail: "SELECT 1 in " + d1Probe.ms + " ms" }
+      : { status: "down", detail: "SELECT 1 failed" },
+    email,
+    push,
+    adsterra,
+    firebase: {
+      status: "unknown",
+      detail: "Project " + PROJECT_ID + " configured, not probed; service account " + (env.FIREBASE_SA ? "set" : "not set"),
+    },
+  };
+
+  // ---- Reconciliation -------------------------------------------------------
+  // Balances = BDT available+locked across all wallets (locked holds
+  // pending cash-outs, active stake principal and held amounts, so those
+  // are not subtracted again). Ledger rebuilds that total from completed/
+  // held transaction rows: amounts are unsigned except 'adjustment', so
+  // direction comes from category. Send/receive pairs net to the send fee
+  // (the only wallet-debited fee — cash-out/payment fees are recorded on
+  // the row but taken outside the wallet, so they are not subtracted
+  // again). Staking net is interest only (unstake/release credits minus
+  // closed principal; principal itself never leaves available+locked).
+  // Trade/swap BDT↔crypto conversions are included at their recorded BDT
+  // value as a separate term named in the formula (no breakdown field).
+  let reconciliation;
+  if (recon) {
+    const depositsBdt = round2(Number(recon.deposits || 0));
+    const withdrawalsBdt = round2(Number(recon.withdrawals || 0));
+    const feesBdt = round2(Number(recon.fees || 0));
+    const bonusesBdt = round2(Number(recon.bonuses || 0));
+    const loansNetBdt = round2(Number(recon.loans_net || 0));
+    const stakingNetBdt = round2(Number(recon.unstake_sum || 0) - Number(recon.closed_principal || 0));
+    const earnConvertedBdt = round2(Number(recon.earn_converted || 0));
+    const adjustmentsBdt = round2(Number(recon.adjustments || 0));
+    const conversionsBdt = round2(Number(recon.conversions || 0));
+    const balancesBdt = round2(Number(recon.balances || 0));
+    const ledgerBdt = round2(
+      depositsBdt - withdrawalsBdt - feesBdt + bonusesBdt + loansNetBdt +
+      stakingNetBdt + earnConvertedBdt + adjustmentsBdt + conversionsBdt
+    );
+    const differenceBdt = round2(balancesBdt - ledgerBdt);
+    const toleranceBdt = Math.max(100, Number(recon.user_count || 0));
+    reconciliation = {
+      balancesBdt, ledgerBdt, differenceBdt,
+      ok: Math.abs(differenceBdt) <= toleranceBdt,
+      formula:
+        "balances = BDT available+locked (all wallets); ledger = deposits − withdrawals (cash-out+payment) " +
+        "− send fees + bonuses (referral, first-deposit, legacy earn rewards) + loans net (disbursed−repaid) " +
+        "+ staking interest (unstake credits − closed principal) + earn points converted + admin adjustments " +
+        "+ net BDT↔crypto conversions (" + conversionsBdt + " BDT, trade/swap at recorded BDT value); " +
+        "completed/held transactions only; ok if |difference| ≤ " + toleranceBdt + " BDT (max of 100, 1×users). " +
+        "Not separable in the transaction record, so they land in the difference: USDT-funded portions of " +
+        "non-USDT buys/swaps and of stakes (locked as BDT), deleted accounts' counterparty rows, and holds " +
+        "placed on already-completed outflows.",
+      breakdown: {
+        depositsBdt, withdrawalsBdt, feesBdt, bonusesBdt,
+        loansNetBdt, stakingNetBdt, earnConvertedBdt, adjustmentsBdt,
+      },
+    };
+  } else {
+    reconciliation = {
+      balancesBdt: null, ledgerBdt: null, differenceBdt: null, ok: false,
+      formula: "Reconciliation query failed — balances could not be compared with the transaction ledger.",
+      breakdown: {
+        depositsBdt: null, withdrawalsBdt: null, feesBdt: null, bonusesBdt: null,
+        loansNetBdt: null, stakingNetBdt: null, earnConvertedBdt: null, adjustmentsBdt: null,
+      },
+    };
+  }
+
+  // ---- Pending aging --------------------------------------------------------
+  const pendingOf = (row) => {
+    if (!row) return { count: null, oldestHours: null };
+    const count = Number(row.c || 0);
+    const oldestMs = count > 0 ? healthParseTs(row.oldest) : NaN;
+    return {
+      count,
+      oldestHours: isFinite(oldestMs) ? Math.round(Math.max(0, (nowMs - oldestMs) / 3600000) * 10) / 10 : null,
+    };
+  };
+  const pending = {
+    deposits: pendingOf(pendDep),
+    cashouts: pendingOf(pendWdr),
+    kyc: pendingOf(pendKyc),
+    loans: pendingOf(pendLoan),
+  };
+
+  // ---- Errors ----------------------------------------------------------------
+  const errors = {
+    last24h: errSummary ? Number(errSummary.c || 0) : null,
+    byEndpoint: (errByEndpoint?.results || []).map((r) => ({ endpoint: r.endpoint, count: Number(r.c || 0) })),
+    recent: (errRecent?.results || []).map((r) => ({
+      endpoint: r.endpoint, message: r.message,
+      createdAt: isFinite(healthParseTs(r.created_at)) ? new Date(healthParseTs(r.created_at)).toISOString() : r.created_at,
+    })),
+  };
+
+  // ---- Earn --------------------------------------------------------------------
+  // Pool row is read, never created here (see header). No row yet today =
+  // budget not frozen yet, so pool amounts are null rather than a fake 0.
+  const ptsToBdt = (pts) => (earnCfg && settings)
+    ? round2(Number(pts || 0) / earnCfg.pointsPerUsd * (Number(settings.bdtPerUsd) || 121))
+    : null;
+  const earn = {
+    poolTotalBdt: poolRow ? ptsToBdt(poolRow.budget_pts) : null,
+    poolSpentBdt: poolRow ? ptsToBdt(poolRow.spent_pts) : null,
+    poolRemainingBdt: poolRow ? ptsToBdt(Math.max(0, Number(poolRow.budget_pts || 0) - Number(poolRow.spent_pts || 0))) : null,
+    spentPct: poolRow && Number(poolRow.budget_pts) > 0
+      ? Math.round(Number(poolRow.spent_pts || 0) / Number(poolRow.budget_pts) * 1000) / 10
+      : null,
+    adSessionsToday: earnAgg ? Number(earnAgg.sessions_today || 0) : null,
+    pointsOutstanding: earnAgg ? Number(earnAgg.points_outstanding || 0) : null,
+  };
+
+  // ---- DB + security ------------------------------------------------------------
+  const dbSection = dbCounts
+    ? {
+      users: Number(dbCounts.users || 0),
+      transactions: Number(dbCounts.transactions || 0),
+      notifications: Number(dbCounts.notifications || 0),
+      newUsers7d: Number(dbCounts.new_users_7d || 0),
+      tx7d: Number(dbCounts.tx_7d || 0),
+    }
+    : { users: null, transactions: null, notifications: null, newUsers7d: null, tx7d: null };
+  const registrationsToday = regCounts ? Number(regCounts.today || 0) : null;
+  const registrations7dAvg = regCounts ? Math.round(Number(regCounts.prior_7d || 0) / 7 * 100) / 100 : null;
+  const security = {
+    // From security_events, recorded from this deploy onward (PIN lockout
+    // engaging in checkPin; step-up password failure — the only password
+    // check the Worker sees, Firebase sign-in failures never reach it).
+    // Earlier today / before deploy is not in the table, so counts are a
+    // floor, not history. Null only when the count query itself failed.
+    pinLockoutsToday: secCounts ? Number(secCounts.pin_lockouts || 0) : null,
+    failedLoginsToday: secCounts ? Number(secCounts.login_fails || 0) : null,
+    registrationsToday,
+    registrations7dAvg,
+    burst: registrationsToday != null && registrations7dAvg != null
+      ? registrationsToday > Math.max(10, 3 * registrations7dAvg)
+      : false,
+  };
+
+  if (firstErr) await recordServerError(db, "/v1/admin/health", firstErr);
+  return json(request, {
+    ok: true, checkedAt, services, reconciliation, pending, errors, earn,
+    db: dbSection, security,
+  });
 }
 
 // ---- Phase 3: content, tickets, levels, notifications, RBAC --------------------
@@ -3779,7 +4161,10 @@ async function handleStepUp(request, env, auth, body) {
     const data = await res.json();
     if (res.ok) localId = data.localId;
   } catch { /* network error treated as failure */ }
-  if (localId !== auth.uid) return json(request, { error: "Incorrect password." }, 400);
+  if (localId !== auth.uid) {
+    await recordSecurityEvent(env.DB, "login_fail");
+    return json(request, { error: "Incorrect password." }, 400);
+  }
   const id = pubId("STP");
   const expiresAt = new Date(Date.now() + 5 * 60000).toISOString();
   await db.prepare("INSERT INTO step_up_grants (id, user_id, expires_at) VALUES (?, ?, ?)").bind(id, auth.uid, expiresAt).run();
@@ -7006,6 +7391,10 @@ export default {
     try {
       return await dispatchFetch(request, env, ctx);
     } catch (e) {
+      let ep = "/unknown";
+      try { ep = new URL(request.url).pathname; } catch { /* keep /unknown */ }
+      const rec = recordServerError(env.DB, ep, e);
+      try { if (ctx) ctx.waitUntil(rec); else await rec; } catch { /* capture is best effort */ }
       return json(request, { error: "server_error", detail: serverErr(e, "Something went wrong \u2014 please try again.") }, 500);
     }
   },
@@ -7178,6 +7567,10 @@ async function dispatchFetch(request, env, ctx) {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return json(request, { ok: true, pending: await loadPending(env.DB) });
       }
+      if (path === "/v1/admin/health" && request.method === "GET") {
+        if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
+        return await handleAdminHealth(request, env, auth);
+      }
       if (path === "/v1/admin/earn" && request.method === "GET") {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminEarn(request, env, auth);
@@ -7321,6 +7714,7 @@ async function dispatchFetch(request, env, ctx) {
       }
       return json(request, { error: "not_found" }, 404);
     } catch (e) {
+      deferBg(env, recordServerError(env.DB, path, e));
       // Earn failures carry a safe, diagnosable detail (path + message)
       // so a generic toast never hides the root cause again.
       const earnDetail = path.startsWith("/v1/earn/") || path === "/v1/app-bonus/claim"

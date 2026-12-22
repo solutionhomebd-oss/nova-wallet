@@ -469,9 +469,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [theme, themePref])
   const toggleTheme = useCallback(() => setThemePrefState(p => (p === 'system' ? 'light' : p === 'light' ? 'dark' : 'system')), [])
 
+  const toastTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const toast = useCallback((t: Omit<Toast, 'id'>) => {
-    const id = rid(); setToasts(x => [...x, { ...t, id }])
-    setTimeout(() => setToasts(x => x.filter(y => y.id !== id)), 4200)
+    // Dedupe: repeated taps showing the same message refresh the one
+    // visible toast (and its timer) instead of stacking copies.
+    const key = `${t.kind}|${t.title}|${t.body ?? ''}`
+    setToasts(x => {
+      const existing = x.find(y => `${y.kind}|${y.title}|${y.body ?? ''}` === key)
+      if (existing) {
+        const old = toastTimers.current.get(existing.id)
+        if (old) clearTimeout(old)
+        toastTimers.current.set(existing.id, setTimeout(() => setToasts(z => z.filter(y => y.id !== existing.id)), 4200))
+        return x
+      }
+      const id = rid()
+      toastTimers.current.set(id, setTimeout(() => setToasts(z => z.filter(y => y.id !== id)), 4200))
+      return [...x.slice(-2), { ...t, id }] // cap stack at 3
+    })
   }, [])
   const dismissToast = useCallback((id: string) => setToasts(x => x.filter(y => y.id !== id)), [])
   // ---- Security: LOCK after 5 minutes away or idle (session stays saved) ----

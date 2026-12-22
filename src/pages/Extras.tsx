@@ -376,10 +376,9 @@ export function SwapPage() {
  * verify-first toast — and joining sends the user a confirmation email
  * and lists them in Admin → Users → Cards Wishlist. */
 export function CardsPage() {
-  const { user, t, toast, joinCardWishlist, leaveCardWishlist } = useApp()
+  const { user, t, toast, joinCardWishlist } = useApp()
   const [flipped, setFlipped] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [confirmRemove, setConfirmRemove] = useState(false)
   const chipId = useId().replace(/[^a-zA-Z0-9]/g, '')
   if (!user) return null
   const joined = !!user.cardWishlistJoined
@@ -391,13 +390,6 @@ export function CardsPage() {
     if (err === 'kyc_required') return toast({ kind: 'error', title: t('cards_verify_first'), body: t('cards_verify_body') })
     if (err) return toast({ kind: 'error', title: err })
     toast({ kind: 'success', title: t('cards_notified') })
-  }
-  const remove = async () => {
-    setBusy(true)
-    const err = await leaveCardWishlist()
-    setBusy(false); setConfirmRemove(false)
-    if (err) return toast({ kind: 'error', title: err })
-    toast({ kind: 'success', title: t('cards_removed') })
   }
   return (
     <div>
@@ -463,17 +455,7 @@ export function CardsPage() {
             <li className="flex items-center gap-3"><span className="p-2 rounded-xl bg-violet-100 dark:bg-violet-500/15 text-violet-600 dark:text-violet-300"><BadgePercent size={16} /></span>{t('cards_feat_fee')}</li>
           </ul>
           <Btn className="w-full" disabled={joined || busy} onClick={notify}>{joined ? '✓ ' + t('cards_notified') : busy ? '…' : t('cards_notify')}</Btn>
-          {joined && (
-            <button type="button" disabled={busy} onClick={() => setConfirmRemove(true)} className="w-full text-center text-sm font-bold text-rose-500 py-1 disabled:opacity-50">{t('cards_remove')}</button>
-          )}
         </Card>
-        <Modal open={confirmRemove} onClose={() => setConfirmRemove(false)} title={t('cards_remove_title')}>
-          <p className="text-sm text-slate-500 leading-relaxed">{t('cards_remove_body')}</p>
-          <div className="flex gap-2.5 mt-5">
-            <Btn variant="outline" className="flex-1 py-3.5" onClick={() => setConfirmRemove(false)}>Cancel</Btn>
-            <Btn variant="danger" className="flex-1 py-3.5" disabled={busy} onClick={remove}>{busy ? '…' : t('cards_remove')}</Btn>
-          </div>
-        </Modal>
       </div>
     </div>
   )

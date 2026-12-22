@@ -6141,7 +6141,7 @@ async function dispatchFetch(request, env, ctx) {
           case "/v1/tickets/reply": return await handleTicketReply(request, env, auth, body);
           case "/v1/tickets/pin-reveal": return await handleTicketPinReveal(request, env, auth, body);
           case "/v1/cards/wishlist": return await handleCardWishlistJoin(request, env, auth, body);
-          case "/v1/cards/wishlist/remove": return await handleCardWishlistRemove(request, env, auth, body);
+          case "/v1/cards/wishlist/remove": return json(request, { error: "admin_only", detail: "Only an admin can remove you from the Cards wishlist. Please contact support." }, 403);
           case "/v1/admin/user-notes": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserNotes(request, env, auth, body);
           case "/v1/admin/user-message": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminUserMessage(request, env, auth, body);
           case "/v1/admin/delete-user": if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403); return await handleAdminDeleteUser(request, env, auth, body);

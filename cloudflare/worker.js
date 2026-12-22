@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 108;
+const LATEST_APP_VERSION = 109;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -2862,8 +2862,9 @@ async function handleEarnQuizAnswer(request, env, auth, body) {
     const done = await finishQuizRow(db, row, "expired", 0);
     return json(request, { ok: true, quiz: quizPublicState(done, cfg) });
   }
-  // Human pace: at most one answer per 700ms.
-  if (Date.now() - Date.parse(isoOf(row.updated_at)) < 700 && row.idx > 0) {
+  // Anti-bot pace sanity only (250ms): feedback + network already pace
+  // humans; 700ms here made fast tappers hit a visible error/lag.
+  if (Date.now() - Date.parse(isoOf(row.updated_at)) < 250 && row.idx > 0) {
     return apiErr(request, "too_soon", "Please take a moment to read the question.", 400);
   }
   const questions = JSON.parse(row.questions);
@@ -2900,13 +2901,17 @@ async function handleEarnQuizAnswer(request, env, auth, body) {
     if (award.ok) next = await finishQuizRow(db, next, "done", award.points);
     else next = await finishQuizRow(db, next, "awaiting_claim", null);
   }
-  const state = await loadState(db, auth.uid, true);
+  // Full state only when the quiz ended (points/earn changed). On a
+  // mid-quiz answer it was pure latency on slow networks — the client
+  // only needs the verdict + next question.
+  const finished = next.status !== "active";
+  const state = finished ? await loadState(db, auth.uid, true) : null;
   return json(request, {
     ok: true, wasCorrect, correctAnswer: cur.a,
     points: award?.ok ? award.points : undefined,
     reducedRate: award?.reducedRate,
     awardError: award && !award.ok ? award.detail : undefined,
-    quiz: quizPublicState(next, cfg), earn: state?.earn, state,
+    quiz: quizPublicState(next, cfg), earn: state?.earn, state: state || undefined,
   });
 }
 // Retry claiming a finished quiz whose award was blocked (pool/IP cap).

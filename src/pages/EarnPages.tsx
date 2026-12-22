@@ -798,6 +798,7 @@ export function QuizPage() {
   const [adOpen, setAdOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ picked: number; correctAnswer: number; wasCorrect: boolean } | null>(null)
+  const [picked, setPicked] = useState<number | null>(null)
   const load = () => {
     setLoadErr(false)
     apiGet('/v1/earn/quiz').then(r => {
@@ -815,15 +816,20 @@ export function QuizPage() {
     if (r.quiz) setQuiz(r.quiz as QuizState)
   }
   const answer = async (oi: number) => {
-    if (busy || feedback || !quiz?.quizId || quiz.status !== 'active') return
+    if (busy || feedback || picked !== null || !quiz?.quizId || quiz.status !== 'active') return
+    // Instant tap feedback: highlight the pick NOW, before the server
+    // verdict — on slow networks the old flow showed nothing until the
+    // response landed, so taps felt dead (owner report 2026-12-23).
+    setPicked(oi)
     setBusy(true)
     const r = await answerQuiz(quiz.quizId, oi).finally(() => setBusy(false))
-    if (r.err) return toast({ kind: 'error', title: r.err })
+    if (r.err) { setPicked(null); return toast({ kind: 'error', title: r.err }) }
     if (r.wasCorrect !== undefined && r.correctAnswer !== undefined) {
       setFeedback({ picked: oi, correctAnswer: r.correctAnswer, wasCorrect: !!r.wasCorrect })
       // Brief ✓/✗ feedback, then the next question (or the result).
       setTimeout(() => {
         setFeedback(null)
+        setPicked(null)
         if (r.quiz) setQuiz(r.quiz as QuizState)
         if (r.quiz?.status === 'done' && (r.points ?? 0) > 0) {
           toast({ kind: 'success', title: t('quiz_reward'), body: r.quiz.correct + '/' + r.quiz.total + ' ' + t('quiz_correct') + ' · +' + fmtPts(r.points ?? 0) })
@@ -832,8 +838,8 @@ export function QuizPage() {
         } else if (r.awardError) {
           toast({ kind: 'error', title: r.awardError })
         }
-      }, 950)
-    } else if (r.quiz) setQuiz(r.quiz as QuizState)
+      }, 450)
+    } else { setPicked(null); if (r.quiz) setQuiz(r.quiz as QuizState) }
   }
   const claim = async () => {
     if (busy || !quiz?.quizId) return
@@ -882,15 +888,16 @@ export function QuizPage() {
             <p className="font-extrabold text-base leading-relaxed">{quiz.question.q}</p>
             <div className="grid gap-2.5 mt-4">
               {quiz.question.options.map((opt, oi) => {
-                const isPicked = feedback?.picked === oi
+                const isPicked = feedback?.picked === oi || picked === oi
                 const isCorrect = feedback?.correctAnswer === oi
                 return (
-                  <button key={oi} disabled={busy || !!feedback} onClick={() => void answer(oi)}
+                  <button key={oi} disabled={busy || !!feedback || picked !== null} onClick={() => void answer(oi)} aria-pressed={isPicked}
                     className={`text-left min-h-[52px] rounded-2xl border-2 px-4 py-3 text-sm font-bold transition active:scale-[.99] ${
                       feedback && isCorrect ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                       : feedback && isPicked ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                      : picked === oi ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300'
                       : 'border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-800/50'}`}>
-                    {opt}{feedback && isCorrect ? ' ✓' : feedback && isPicked ? ' ✗' : ''}
+                    {opt}{feedback && isCorrect ? ' ✓' : feedback && isPicked ? ' ✗' : picked === oi ? ' …' : ''}
                   </button>
                 )
               })}

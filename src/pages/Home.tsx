@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ArrowUp, Award, Banknote, Bitcoin, ChevronRight, Coins, Download, Eye, EyeOff, Gift, HandCoins, Hourglass, Lock, PausePiggyBank, QrCode, Send, Sprout, TrendingDown, TrendingUp, Wallet } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ArrowUp, Award, Banknote, Bitcoin, ChevronRight, Coins, Download, Eye, EyeOff, Gift, HandCoins, Hourglass, Lock, PauseCircle, PiggyBank, QrCode, Send, Sprout, TrendingDown, TrendingUp, Wallet } from 'lucide-react'
 import { useApp } from '../lib/store'
 import { COIN_META, useMarket } from '../lib/market'
 import { byNewest, fmtCrypto, fmtPrice, fmtUSDT, txAmountCls, txDirection, txSign, usdtDecimals } from '../lib/utils'

@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 104;
+const LATEST_APP_VERSION = 105;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -2266,9 +2266,26 @@ function ensureEarnSchema(db) {
       // Additive columns for the ad-render heartbeat (anti-adblock):
       // rendered_at = first client-verified ad render, beats = heartbeat
       // count. ALTERs are idempotent via try/catch (duplicate column).
-      for (const col of ["rendered_at TEXT", "last_beat_at TEXT", "beats INTEGER NOT NULL DEFAULT 0"]) {
-        try { await db.prepare("ALTER TABLE earn_sessions ADD COLUMN " + col).run(); } catch { /* exists */ }
+      const addCols = [
+        ["earn_sessions", ["used_at TEXT", "rendered_at TEXT", "last_beat_at TEXT", "beats INTEGER NOT NULL DEFAULT 0"]],
+        ["earn_ledger", ["claim_key TEXT", "idempotency_key TEXT", "balance_after INTEGER", "ip TEXT"]],
+        ["earn_points", ["total_earned INTEGER NOT NULL DEFAULT 0", "total_converted INTEGER NOT NULL DEFAULT 0", "updated_at TEXT"]],
+        ["earn_pool", ["spent_pts INTEGER NOT NULL DEFAULT 0", "fee_income_bdt INTEGER NOT NULL DEFAULT 0"]],
+        ["earn_draws", ["winner_id TEXT", "prize_pts INTEGER NOT NULL DEFAULT 0", "eligible_count INTEGER NOT NULL DEFAULT 0", "status TEXT NOT NULL DEFAULT 'drawn'", "drawn_at TEXT"]],
+        ["earn_quiz_sessions", ["points INTEGER", "lang TEXT NOT NULL DEFAULT 'en'"]],
+      ];
+      for (const [table, cols] of addCols) {
+        for (const col of cols) {
+          try { await db.prepare("ALTER TABLE " + table + " ADD COLUMN " + col).run(); } catch { /* exists */ }
+        }
       }
+      // Unique indexes the claim-slot/idempotency design relies on, in
+      // case the live ledger predates them (CREATE TABLE IF NOT EXISTS
+      // never retrofits an existing table).
+      for (const idx of [
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_claim_key ON earn_ledger(claim_key)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_earn_ledger_idem_key ON earn_ledger(idempotency_key)",
+      ]) { try { await db.prepare(idx).run(); } catch { /* duplicates pre-exist; claim checks still guard */ } }
     }).catch((e) => { _earnSchemaReady = null; throw e; });
   }
   return _earnSchemaReady;

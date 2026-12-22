@@ -2202,6 +2202,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const r = await apiPost('/v1/earn/claim', { kind, idempotencyKey: newIdempotencyKey(), ...(opts.taskId ? { taskId: opts.taskId } : {}), ...(opts.answers ? { answers: opts.answers } : {}), ...(opts.sessionToken ? { sessionToken: opts.sessionToken } : {}) })
       applyMoneyResult(r)
+      // Points balance from the claim response itself — the display must
+      // update immediately even if a state slice lands stale.
+      if (typeof r?.balancePoints === 'number' && user && userIdRef.current === user.id) {
+        mutate(d => { const st = earnStateIn(d, user.id); st.points = r.balancePoints })
+      }
       // Persist NOW (not the 800ms debounce): a refresh right after a
       // claim must not resurrect the pre-claim local copy.
       persistPendingRef.current = dbRef.current; flushPersistRef.current()

@@ -251,10 +251,10 @@ export function AdStep({ kind, open, onDone, onCancel }: { kind: string; open: b
       <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">{t('earn_ad_sub')}</p>
       <div ref={containerRef} className="relative rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
         {phase === 'loading' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none"><span className="skeleton block h-10 w-40 rounded-xl" /><p className="text-xs font-bold text-slate-500 dark:text-slate-400">{t('earn_ad_checking')}</p></div>}
-        {snippet
-          ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
+        {!token ? null : snippet
+          ? <iframe key={cycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
               onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
-          : <AdsterraBanner cycle={cycle} />}
+          : <AdsterraBanner key={cycle} cycle={cycle} />}
       </div>
       {nofill ? (
         <>
@@ -346,18 +346,20 @@ function AdsterraBanner({ cycle }: { cycle: number }) {
     s.async = true
     s.setAttribute('data-cfasync', 'false')
     el.appendChild(s)
+    return () => { el.innerHTML = '' }
   }, [cycle])
   return <div ref={ref} className="w-[300px] max-w-full min-h-[250px]" />
 }
 export function AdsPage() {
-  const { earnInfo, watchAdReward, startEarnSession, earnSessionHeartbeat, toast, user, t } = useApp()
+  const { earnInfo, watchAdReward, startEarnSession, earnSessionHeartbeat, toast, user, t, refreshServer } = useApp()
   const info = earnInfo()
   const adsPerDay = info.adTasks?.perDay ?? DEFAULT_AD_TASKS_PER_DAY
   const left = Math.max(0, adsPerDay - info.ads)
   // A watched-but-unclaimed ad locks the next watch until it is claimed —
   // the lock survives leaving and re-entering the page.
   const pendingKey = 'nw.adPending.' + (user?.id ?? '')
-  const [phase, setPhase] = useState<'idle' | 'watching' | 'done'>(() => { try { return localStorage.getItem(pendingKey) ? 'done' : 'idle' } catch { return 'idle' } })
+  const [phase, setPhase] = useState<'idle' | 'watching' | 'done'>('idle')
+  useEffect(() => { try { localStorage.removeItem(pendingKey) } catch { /* ignore */ } }, [pendingKey])
   const [adCycle, setAdCycle] = useState(0)
   const [claiming, setClaiming] = useState(false)
   const claimLock = useRef(false)
@@ -418,6 +420,7 @@ export function AdsPage() {
       if (r.err) return toast({ kind: 'error', title: r.err })
       return toast({ kind: 'success', title: 'Ad reward ✓', body: '+' + fmtPts(r.points ?? 0) + ' · ' + (r.left ?? 0) + ' ads left today' })
     }
+    if (!sess.sessionToken) { toast({ kind: 'error', title: 'Could not start the ad session — please try again.' }); return }
     sessionRef.current = sess.sessionToken
     setToken(sess.sessionToken)
     setSnippet(sess.adSnippet ?? '')
@@ -428,13 +431,8 @@ export function AdsPage() {
   const watch = async () => {
     if (checking || phase !== 'idle') return
     setChecking(true)
-    const [bait, reachable] = await Promise.all([adBaitHidden(), adDomainReachable(snippet)])
-    setChecking(false)
-    // One bad signal is not proof (slow network, flaky probe): only stop
-    // up-front when BOTH say blocked. Otherwise start the watch and let
-    // the render verification decide — progress never advances unrendered.
-    if (bait && !reachable) { setBlockWarn(true); return }
-    void startWatch()
+    try { await startWatch() } catch { toast({ kind: 'error', title: 'Could not start the ad — please check your connection and try again.' }) }
+    finally { setChecking(false) }
   }
   const claim = async () => {
     if (claimLock.current) return // one watch = one claim; ignore extra taps
@@ -452,6 +450,7 @@ export function AdsPage() {
     try { localStorage.removeItem(pendingKey) } catch { /* ignore */ }
     toast({ kind: 'success', title: 'Ad reward ✓', body: '+' + fmtPts(r.points ?? 0) + ' · ' + (r.left ?? 0) + ' ads left today' })
     setPhase('idle'); setProgress(0); setToken(undefined); sessionRef.current = undefined
+    refreshServer() // points balance straight from the database
   }
   const secondsLeft = Math.ceil((100 - progress) / 100 * Math.max(10, watchSeconds))
   return (
@@ -462,10 +461,12 @@ export function AdsPage() {
       <Card className="p-5 lg:max-w-xl lg:mx-auto">
         <p className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 text-center">Advertisement</p>
         <div ref={containerRef} className="relative mt-3 rounded-3xl overflow-hidden bg-slate-100 dark:bg-slate-800/60 min-h-[250px] flex items-center justify-center">
-          {snippet
-            ? <iframe title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
+          {phase === 'idle'
+            ? <div className="flex flex-col items-center justify-center gap-2 py-10 text-center px-6"><span className="text-4xl">📺</span><p className="text-sm font-bold text-slate-500 dark:text-slate-400">Tap “Watch ad” and a fresh ad will start here.</p></div>
+            : snippet
+            ? <iframe key={adCycle} title="Advertisement" sandbox="allow-scripts allow-popups" srcDoc={snippet} className="w-[300px] max-w-full h-[250px] border-0"
                 onLoad={e => { (e.currentTarget as HTMLIFrameElement).dataset.nwLoaded = '1'; markIframeLoaded() }} />
-            : <AdsterraBanner cycle={adCycle} />}
+            : <AdsterraBanner key={adCycle} cycle={adCycle} />}
           {phase === 'watching' && <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/25"><div className="h-full bg-violet-500 transition-all" style={{ width: progress + '%' }} /></div>}
         </div>
         {phase === 'watching' && adPhase === 'loading' && <p className="text-center text-xs font-bold text-slate-500 dark:text-slate-400 mt-2">{t('earn_ad_checking')}</p>}

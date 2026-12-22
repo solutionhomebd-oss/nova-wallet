@@ -2633,6 +2633,8 @@ async function loadEarnState(db, uid) {
       draw: {
         prizePts: cfg.drawPrizePts, minDays: cfg.drawMinDays,
         weekCheckins, eligible: weekCheckins >= cfg.drawMinDays,
+        checkinDays: [...checkinDays].filter((d) => d >= week.key).sort(),
+        weekStart: week.key,
         nextDrawAt: week.end, lastWinner,
       },
       recentLedger: recentRows.results.map((r) => ({ deltaPts: Number(r.delta_pts), reason: r.reason, kind: r.kind, createdAt: isoOf(r.created_at) })),

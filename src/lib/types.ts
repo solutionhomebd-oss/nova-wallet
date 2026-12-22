@@ -94,7 +94,7 @@ export interface EarnState {
   promoTasks?: PromoTaskState[]
   dailyTasks?: DailyTaskState[]
   adTasks?: { perDay: number; rewardPts: number; doneToday: number; left: number }
-  draw?: { prizePts: number; minDays: number; weekCheckins: number; eligible: boolean; nextDrawAt: string; lastWinner: { name: string; prizePts: number; weekKey: string; drawnAt: string } | null }
+  draw?: { prizePts: number; minDays: number; weekCheckins: number; eligible: boolean; checkinDays?: string[]; weekStart?: string; nextDrawAt: string; lastWinner: { name: string; prizePts: number; weekKey: string; drawnAt: string } | null }
   recentLedger?: { deltaPts: number; reason: string; kind: string; createdAt: string }[]
 }
 export interface PayMethod {

@@ -173,13 +173,6 @@ export function EarnPage() {
     toast({ kind: 'success', title: '🎉 ' + fmtPts(r.points ?? 0) + ' → ' + (r.amountUsdt ?? 0).toFixed(2) + ' USDT', body: t('earn_converted') })
   }
   const todayL = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' })
-  const dailyOptions = [
-    { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
-    { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
-    { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
-    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: fmtPts(einfo.adTasks?.rewardPts ?? 50) + ' per ad', badge: (einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)) + ' left today' },
-    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
-  ]
   const promoOpen = (einfo.promoTasks ?? []).filter(x => !x.claimed)
   const promoClaimable = promoOpen.filter(x => x.eligible).length
   const dailyTasks = einfo.dailyTasks ?? []
@@ -188,6 +181,14 @@ export function EarnPage() {
   const adLeft = einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)
   const tasksOpen = promoOpen.length + dailyTasks.filter(x => !x.claimed).length + adLeft
   const tasksClaimable = promoClaimable + dailyClaimable
+  const dailyOptions = [
+    { to: '/earn/checkin', icon: '📅', title: 'Daily Check-in', sub: 'Up to ' + ptsOf(50) + ' a day', badge: einfo.lastCheckin === todayL ? '✓ Claimed' : 'Claim now' },
+    { to: '/earn/quiz', icon: '🧠', title: 'Daily Quiz', sub: 'Answer 5 questions, earn per correct', badge: einfo.quizDay === todayL ? '✓ Played' : 'Play now' },
+    { to: '/earn/scratch', icon: '🎫', title: 'Scratch Card', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SCRATCH_PER_DAY - einfo.scratches, 0) + ' cards left' },
+    { to: '/earn/ads', icon: '📺', title: 'View Ads', sub: fmtPts(einfo.adTasks?.rewardPts ?? 50) + ' per ad', badge: (einfo.adTasks?.left ?? Math.max(DEFAULT_AD_TASKS_PER_DAY - einfo.ads, 0)) + ' left today' },
+    { to: '/earn/spin', icon: '🎡', title: 'Spin Wheel', sub: 'Win up to ' + ptsOf(50), badge: Math.max(SPINS_PER_DAY - einfo.spins, 0) + ' spins left' },
+    { to: '/earn/tasks', icon: '✅', title: 'Complete Tasks', sub: tasksClaimable > 0 ? tasksClaimable + ' ready to claim' : 'Verified · Daily ' + dailyDone + '/' + dailyTasks.length + ' · Ads ' + adLeft + ' left', badge: tasksOpen + ' open' },
+  ]
   return (
     <div>
       <PageHead title="Earn" sub={'Earn points every day — ' + perUsd.toLocaleString('en-US') + ' ' + t('earn_how_points')} />
@@ -223,22 +224,49 @@ export function EarnPage() {
         )}
       </Card>
       {/* Weekly lucky draw */}
-      {einfo.draw && (
-        <Card className="p-5 mb-6">
+      {einfo.draw && (() => {
+        const d = einfo.draw
+        const done = Math.min(d.weekCheckins, d.minDays)
+        const left = Math.max(0, d.minDays - d.weekCheckins)
+        const checked = new Set((d.checkinDays ?? []).map(x => (new Date(x + 'T00:00:00Z').getUTCDay() + 6) % 7))
+        const dayLabels = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
+        const nextAt = d.nextDrawAt ? new Date(d.nextDrawAt) : null
+        return (
+        <Card className="p-5 mb-6 !bg-gradient-to-br from-amber-500/10 to-violet-600/10 !border-amber-200/60 dark:!border-amber-500/20">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="min-w-0">
               <p className="font-extrabold">🏆 {t('earn_draw_title')}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{t('earn_draw_need')} {einfo.draw.minDays} {t('earn_draw_days')} · {einfo.draw.weekCheckins}/{einfo.draw.minDays} ✓</p>
-              {einfo.draw.lastWinner && <p className="text-xs font-bold mt-1.5">{t('earn_draw_last')}: {einfo.draw.lastWinner.name} · {fmtPts(einfo.draw.lastWinner.prizePts)}</p>}
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{t('earn_draw_need')} {d.minDays} {t('earn_draw_days')}</p>
             </div>
             <div className="text-right shrink-0">
               <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">{t('earn_draw_prize')}</p>
-              <p className="font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtPts(einfo.draw.prizePts)}</p>
-              {einfo.draw.eligible && <span className="inline-block mt-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">✓ {t('earn_draw_entered')}</span>}
+              <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtPts(d.prizePts)}</p>
             </div>
           </div>
+          <div className="mt-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{t('earn_draw_progress')}</p>
+              <p className="text-[11px] font-extrabold tabular-nums">{done}/{d.minDays} ✓</p>
+            </div>
+            <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mt-1.5" role="progressbar" aria-valuemin={0} aria-valuemax={d.minDays} aria-valuenow={done} aria-label={t('earn_draw_title')}>
+              <div className="h-full rounded-full bg-gradient-to-r from-amber-500 to-violet-600 transition-all" style={{ width: Math.min(100, d.weekCheckins / Math.max(1, d.minDays) * 100) + '%' }} />
+            </div>
+            <div className="flex items-center gap-1.5 mt-3" aria-hidden>
+              {dayLabels.map((l, i) => (
+                <span key={i} className={`flex-1 h-8 rounded-xl flex items-center justify-center text-[11px] font-extrabold ${checked.has(i) ? 'bg-emerald-500 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'}`}>{checked.has(i) ? '✓' : l}</span>
+              ))}
+            </div>
+          </div>
+          <div className="mt-3.5 flex items-center gap-2 flex-wrap">
+            {d.eligible
+              ? <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">✓ {t('earn_draw_entered')}</span>
+              : <span className="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 tabular-nums">{left} {t('earn_draw_more')}</span>}
+            {nextAt && !isNaN(nextAt.getTime()) && <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">🗓 {t('earn_draw_next')}: {nextAt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span>}
+          </div>
+          {d.lastWinner && <p className="text-xs font-bold mt-3 pt-3 border-t border-slate-200/70 dark:border-slate-700/60">👑 {t('earn_draw_last')}: {d.lastWinner.name} · <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtPts(d.lastWinner.prizePts)}</span></p>}
         </Card>
-      )}
+        )
+      })()}
       <h3 className="font-extrabold mb-3">{t('earn_daily_title')}</h3>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 mb-6">
         {dailyOptions.map(o => (
@@ -252,33 +280,6 @@ export function EarnPage() {
           </Link>
         ))}
       </div>
-      {(einfo.promoTasks?.length ?? 0) > 0 && (
-        <>
-          <h3 className="font-extrabold mb-1">{t('earn_promo_title')}</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">{t('earn_promo_sub')}</p>
-          <Link to="/earn/tasks" className="block mb-6">
-            <Card className="p-4 flex items-center gap-3 hover:border-violet-400 transition">
-              <span className="text-2xl w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center shrink-0">🏆</span>
-              <div className="flex-1 min-w-0">
-                <p className="font-extrabold text-sm">{t('earn_promo_title')}</p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">{promoOpen.length} open{promoClaimable > 0 ? ' · ' + promoClaimable + ' ready to claim' : ''}</p>
-              </div>
-              <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{promoClaimable > 0 ? 'Claim now' : 'View'}</span>
-            </Card>
-          </Link>
-        </>
-      )}
-      <h3 className="font-extrabold mb-3">{t('earn_tasks_title')}</h3>
-      <Link to="/earn/tasks" className="block">
-        <Card className="p-4 flex items-center gap-3 hover:border-violet-400 transition">
-          <span className="text-2xl w-11 h-11 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center shrink-0">✅</span>
-          <div className="flex-1 min-w-0">
-            <p className="font-extrabold text-sm">Complete Tasks</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Verified · Daily {dailyDone}/{dailyTasks.length} · Ads {adLeft} left{tasksClaimable > 0 ? ' · ' + tasksClaimable + ' ready to claim' : ''}</p>
-          </div>
-          <span className="inline-block text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-300 shrink-0">{tasksOpen} open</span>
-        </Card>
-      </Link>
       <EarnHistory />
     </div>
   )

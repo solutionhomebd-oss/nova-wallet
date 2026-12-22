@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 112;
+const LATEST_APP_VERSION = 113;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -3965,7 +3965,11 @@ async function handleTicketReply(request, env, auth, body) {
   if (!isDup) {
     await db.prepare("UPDATE support_tickets SET updated_at = CURRENT_TIMESTAMP, status = ?, " + (asAdmin ? "admin_read_at" : "user_read_at") + " = CURRENT_TIMESTAMP, " + (asAdmin ? "admin_fetched_at" : "user_fetched_at") + " = CURRENT_TIMESTAMP WHERE id = ?")
       .bind(asAdmin && tk.status === "pending" ? "processing" : tk.status, ticketId).run();
-    if (asAdmin && tk.user_id !== auth.uid) await notifyServer(db, tk.user_id, "support", "Support replied", "The support team replied to your chat: " + tk.subject, "/support");
+    // Always notify the ticket owner on an admin reply — even when the
+    // admin replies on their OWN ticket from the panel (owner report
+    // 2026-12-23: the tk.user_id !== auth.uid guard silently swallowed
+    // the user-account notification in exactly that case).
+    if (asAdmin) await notifyServer(db, tk.user_id, "support", "Support replied", "The support team replied to your chat: " + tk.subject, "/support");
     if (!asAdmin) await notifyAdminsServer(db, "support", "Support chat reply", "New reply in: " + tk.subject, "/admin?tab=support", tk.route || undefined);
     // TXN auto-lookup: when the user mentions one of their transaction
     // ids, post a system summary of that transaction into the chat.

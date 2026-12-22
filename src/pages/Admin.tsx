@@ -330,9 +330,9 @@ interface AdminHealth {
 }
 
 /* Detection checkbox beside every System Health item. System-detected
-   healthy => auto-ticked, disabled, "Detected by system". Warn/unknown/
+   healthy => auto-ticked, disabled, caption "System". Warn/unknown/
    down => admin may tick manually (acknowledge/verify), persisted
-   server-side, caption "Detected by admin" + time; untick removes it.
+   server-side, caption "Admin" + time; untick removes it.
    An admin tick makes the item show OK (green badge/dot — owner,
    2026-12-23: admin verified it); the detail text underneath stays
    honest (e.g. "Unknown / not probed", mismatch numbers still shown),
@@ -352,14 +352,14 @@ function HealthDetectCheck({ itemKey, label, systemOk, ctl, lang }: { itemKey: s
   const busy = ctl.busyKey === itemKey
   const checked = systemOk || !!admin
   const caption = systemOk
-    ? 'Detected by system'
+    ? 'System'
     : admin
-      ? 'Detected by admin' + (admin.at ? ' · ' + fmtDateLocale(admin.at, lang, true) : '')
-      : 'Not detected yet'
+      ? 'Admin' + (admin.at ? ' · ' + fmtDateLocale(admin.at, lang, true) : '')
+      : '—'
   return (
-    <div className="shrink-0 flex flex-col items-end min-w-0">
+    <div className="shrink-0 flex flex-col items-end min-w-0 max-w-[46%]">
       <label
-        className={`flex items-center gap-1.5 min-h-11 px-1 -my-1.5 rounded-xl ${systemOk ? 'cursor-default' : 'cursor-pointer'}`}
+        className={`relative flex items-center justify-center w-11 h-11 -my-2 -mr-1.5 rounded-2xl select-none [-webkit-tap-highlight-color:transparent] ${systemOk ? 'cursor-default' : 'cursor-pointer active:scale-95 transition-transform'}`}
         title={systemOk ? label + ' — detected healthy by the system' : admin ? label + ' — verified by admin. Untick to remove.' : label + ' — tick to mark as verified by admin'}
       >
         <span className="sr-only">{label} verified</span>
@@ -369,11 +369,34 @@ function HealthDetectCheck({ itemKey, label, systemOk, ctl, lang }: { itemKey: s
           disabled={systemOk || busy}
           onChange={e => ctl.onToggle(itemKey, e.target.checked)}
           aria-label={label + (systemOk ? ' — detected by system' : ' — mark detected by admin')}
-          className="w-6 h-6 shrink-0 accent-emerald-600 disabled:opacity-100 cursor-pointer disabled:cursor-default"
+          className="peer sr-only"
         />
-        {busy && <Loader2 size={14} className="animate-spin text-slate-400" aria-hidden />}
+        <span
+          aria-hidden
+          className={`grid place-items-center w-7 h-7 rounded-[9px] border-2 transition-all duration-300 peer-focus-visible:ring-2 peer-focus-visible:ring-violet-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-900 ${
+            checked
+              ? systemOk
+                ? 'border-transparent bg-gradient-to-br from-emerald-400 to-teal-600 shadow-[0_4px_14px_-2px_rgba(16,185,129,0.65)] scale-100'
+                : 'border-transparent bg-gradient-to-br from-violet-500 to-fuchsia-600 shadow-[0_4px_14px_-2px_rgba(139,92,246,0.65)] scale-100'
+              : 'border-slate-300 dark:border-slate-600 bg-white/60 dark:bg-slate-800/60 shadow-inner scale-95'
+          } ${busy ? 'opacity-60' : ''}`}
+        >
+          <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" aria-hidden>
+            <path
+              d="M4.5 12.5l5 5L19.5 6.5"
+              stroke="white"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray="24"
+              strokeDashoffset={checked ? 0 : 24}
+              style={{ transition: 'stroke-dashoffset 0.35s ease 0.05s' }}
+            />
+          </svg>
+        </span>
+        {busy && <Loader2 size={14} className="absolute -left-1 animate-spin text-slate-400" aria-hidden />}
       </label>
-      <p className={`text-[11px] font-semibold leading-tight text-right max-w-[11rem] break-words ${systemOk ? 'text-emerald-600 dark:text-emerald-400' : admin ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400 dark:text-slate-500'}`}>{caption}</p>
+      <p className={`text-[11px] font-semibold leading-tight text-right max-w-full break-words ${systemOk ? 'text-emerald-600 dark:text-emerald-400' : admin ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400 dark:text-slate-500'}`}>{caption}</p>
     </div>
   )
 }
@@ -1770,10 +1793,10 @@ export default function Admin() {
         {tab === 'health' && (
           <div className="anim-fade-up space-y-4">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">API server</p><HealthDetectCheck itemKey="summary.api" label="API server" systemOk={apiHealth?.ok === true} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p>{healthAdminOk(healthCheckCtl, 'summary.api') && apiHealth?.ok !== true && <p className="mt-1.5"><HealthOkBadge itemKey="summary.api" ctl={healthCheckCtl} /></p>}</Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Registered users</p><HealthDetectCheck itemKey="summary.users" label="Registered users" systemOk ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p>{healthAdminOk(healthCheckCtl, 'summary.users') && <p className="mt-1.5"><HealthOkBadge itemKey="summary.users" ctl={healthCheckCtl} /></p>}</Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Open support chats</p><HealthDetectCheck itemKey="summary.support" label="Open support chats" systemOk={db.tickets.filter(t => t.status !== 'resolved').length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p>{healthAdminOk(healthCheckCtl, 'summary.support') && db.tickets.filter(t => t.status !== 'resolved').length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.support" ctl={healthCheckCtl} /></p>}</Card>
-              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1">Crash reports</p><HealthDetectCheck itemKey="summary.crashes" label="Crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p>{healthAdminOk(healthCheckCtl, 'summary.crashes') && adminErrors.length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.crashes" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1 min-w-0 break-words">API server</p><HealthDetectCheck itemKey="summary.api" label="API server" systemOk={apiHealth?.ok === true} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{apiHealth === null ? 'Checking…' : apiHealth.ok ? <><span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5" aria-hidden />Online</> : <><span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 mr-1.5" aria-hidden />Unreachable</>}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{apiHealth?.ok ? 'novawallet-api · v' + (apiHealth.version ?? '') : 'Live status of the backend'}</p>{healthAdminOk(healthCheckCtl, 'summary.api') && apiHealth?.ok !== true && <p className="mt-1.5"><HealthOkBadge itemKey="summary.api" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1 min-w-0 break-words">Registered users</p><HealthDetectCheck itemKey="summary.users" label="Registered users" systemOk ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.users.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Synced from the server</p>{healthAdminOk(healthCheckCtl, 'summary.users') && <p className="mt-1.5"><HealthOkBadge itemKey="summary.users" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1 min-w-0 break-words">Open support chats</p><HealthDetectCheck itemKey="summary.support" label="Open support chats" systemOk={db.tickets.filter(t => t.status !== 'resolved').length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{db.tickets.filter(t => t.status !== 'resolved').length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Waiting in Support Chat</p>{healthAdminOk(healthCheckCtl, 'summary.support') && db.tickets.filter(t => t.status !== 'resolved').length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.support" ctl={healthCheckCtl} /></p>}</Card>
+              <Card className="p-4"><div className="flex items-start justify-between gap-2"><p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400 pt-1 min-w-0 break-words">Crash reports</p><HealthDetectCheck itemKey="summary.crashes" label="Crash reports" systemOk={adminErrors.length === 0} ctl={healthCheckCtl} lang={lang} /></div><p className="font-extrabold mt-1 tabular-nums break-words leading-tight text-[clamp(0.95rem,4.5vw,1.25rem)]">{adminErrors.length}</p><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Latest 50 app errors</p>{healthAdminOk(healthCheckCtl, 'summary.crashes') && adminErrors.length !== 0 && <p className="mt-1.5"><HealthOkBadge itemKey="summary.crashes" ctl={healthCheckCtl} /></p>}</Card>
             </div>
             <SystemHealthSection bdtPerUsd={db.settings.bdtPerUsd} lang={lang} checkCtl={healthCheckCtl} onChecksSync={setHealthChecks} />
             <Card className="p-5">

@@ -54,6 +54,9 @@ const Admin = lazy(routeLoaders.admin)
 const AdminShell = lazy(routeLoaders.adminShell)
 const LockScreen = lazy(routeLoaders.lockScreen)
 const TermsPage = lazyNamed(routeLoaders.legal, 'TermsPage')
+const PublicLandingPage = lazyNamed(() => import('./pages/PublicPages'), 'PublicLandingPage')
+const BlogIndexPage = lazyNamed(() => import('./pages/PublicPages'), 'BlogIndexPage')
+const BlogPostPage = lazyNamed(() => import('./pages/PublicPages'), 'BlogPostPage')
 const PrivacyPage = lazyNamed(routeLoaders.legal, 'PrivacyPage')
 
 /** Localized Suspense fallback (App itself sits outside AppProvider,
@@ -85,7 +88,7 @@ function LockGate() {
       wasLocked.current = false
       // Public pages (Terms / Privacy) stay where they are after an unlock —
       // only app pages reset to Home.
-      if (pathname !== '/terms' && pathname !== '/privacy') {
+      if (!['/terms', '/privacy', '/earn-usdt', '/usdt-staking', '/crypto-card', '/blog'].includes(pathname) && !pathname.startsWith('/blog/')) {
         navigate(user.role === 'admin' ? '/admin' : '/', { replace: true })
       }
     }
@@ -216,6 +219,9 @@ export default function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/terms" element={<TermsPage />} />
+          <Route path="/:slug" element={<PublicLandingPage />} />
+          <Route path="/blog" element={<BlogIndexPage />} />
+          <Route path="/blog/:slug" element={<BlogPostPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route element={<Shell />}>
             <Route index element={<HomeRoot />} />

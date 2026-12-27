@@ -403,6 +403,10 @@ export default function Auth({ initialMode = 'landing' }: { initialMode?: 'landi
           <Link to="/login" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">Log in to NovaWallet</Link>
           <Link to="/terms" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">NovaWallet Terms of Service</Link>
           <Link to="/privacy" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">NovaWallet Privacy Policy</Link>
+          <Link to="/earn-usdt" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">Earn USDT</Link>
+          <Link to="/usdt-staking" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">USDT Staking</Link>
+          <Link to="/crypto-card" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">Crypto Card</Link>
+          <Link to="/blog" className="text-violet-600 dark:text-violet-400 hover:underline inline-flex items-center min-h-11 px-1">NovaWallet Blog</Link>
         </nav>
       </section>
     </div>

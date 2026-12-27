@@ -17,32 +17,8 @@ window.addEventListener('vite:preloadError', () => {
   } catch { /* ignore */ }
 })
 
-// ---- PWA: manifest + icons (base-aware so dev and GitHub Pages both work) ----
+// PWA manifest/icons/theme metas are static in index.html (earlier installability, no duplicates).
 const base = import.meta.env.BASE_URL
-const manifestLink = document.createElement('link')
-manifestLink.rel = 'manifest'
-manifestLink.href = base + 'manifest.webmanifest'
-document.head.appendChild(manifestLink)
-const appleIcon = document.createElement('link')
-appleIcon.rel = 'apple-touch-icon'
-appleIcon.href = base + 'icons/apple-touch-icon.png'
-document.head.appendChild(appleIcon)
-const themeMeta = document.createElement('meta')
-themeMeta.name = 'theme-color'
-themeMeta.content = '#020617'
-document.head.appendChild(themeMeta)
-const capableMeta = document.createElement('meta')
-capableMeta.name = 'mobile-web-app-capable'
-capableMeta.content = 'yes'
-document.head.appendChild(capableMeta)
-const appleCapable = document.createElement('meta')
-appleCapable.name = 'apple-mobile-web-app-capable'
-appleCapable.content = 'yes'
-document.head.appendChild(appleCapable)
-const appleTitle = document.createElement('meta')
-appleTitle.name = 'apple-mobile-web-app-title'
-appleTitle.content = 'NovaWallet'
-document.head.appendChild(appleTitle)
 // Referral auto-detect: a ?ref=CODE on ANY landing page is remembered, so
 // the code still applies when the visitor reaches registration later.
 try {

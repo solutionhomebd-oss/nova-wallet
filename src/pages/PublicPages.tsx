@@ -57,30 +57,61 @@ function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-dvh bg-slate-50 dark:bg-slate-950">
       <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-950/90 backdrop-blur border-b border-slate-200/70 dark:border-slate-800">
-        <div className="mx-auto max-w-4xl px-5 py-3 flex items-center gap-5 flex-wrap">
-          <Link to="/" aria-label="NovaWallet home"><Logo size={30} /></Link>
-          <nav className="hidden sm:flex items-center gap-5 text-sm font-semibold text-slate-600 dark:text-slate-300">
-            <Link className="hover:text-violet-600" to="/earn-usdt">Earn USDT</Link>
-            <Link className="hover:text-violet-600" to="/usdt-staking">Staking</Link>
-            <Link className="hover:text-violet-600" to="/crypto-card">Crypto Card</Link>
-            <Link className="hover:text-violet-600" to="/blog">Blog</Link>
+        <div className="mx-auto max-w-4xl px-4 sm:px-5">
+          <div className="flex items-center gap-3 sm:gap-5 py-3">
+            <Link to="/" aria-label="NovaWallet home" className="shrink-0"><Logo size={30} /></Link>
+            <nav className="hidden md:flex items-center gap-5 text-sm font-semibold text-slate-600 dark:text-slate-300">
+              <Link className="hover:text-violet-600 whitespace-nowrap" to="/earn-usdt">Earn USDT</Link>
+              <Link className="hover:text-violet-600 whitespace-nowrap" to="/usdt-staking">Staking</Link>
+              <Link className="hover:text-violet-600 whitespace-nowrap" to="/crypto-card">Crypto Card</Link>
+              <Link className="hover:text-violet-600 whitespace-nowrap" to="/blog">Blog</Link>
+            </nav>
+            <span className="flex-1" />
+            <Link className="text-sm font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0" to="/login">Log in</Link>
+            <Link className="rounded-xl bg-gradient-to-br from-violet-700 to-indigo-700 text-white text-sm font-bold px-3.5 sm:px-4 py-2.5 whitespace-nowrap shrink-0" to="/register">Create free account</Link>
+          </div>
+          <nav className="md:hidden flex items-center gap-1 overflow-x-auto no-scrollbar -mx-1 px-1 pb-2.5 text-sm font-semibold text-slate-600 dark:text-slate-300" aria-label="Explore">
+            <Link className="whitespace-nowrap rounded-full bg-slate-100 dark:bg-slate-900 px-3.5 py-1.5" to="/earn-usdt">Earn USDT</Link>
+            <Link className="whitespace-nowrap rounded-full bg-slate-100 dark:bg-slate-900 px-3.5 py-1.5" to="/usdt-staking">Staking</Link>
+            <Link className="whitespace-nowrap rounded-full bg-slate-100 dark:bg-slate-900 px-3.5 py-1.5" to="/crypto-card">Crypto Card</Link>
+            <Link className="whitespace-nowrap rounded-full bg-slate-100 dark:bg-slate-900 px-3.5 py-1.5" to="/blog">Blog</Link>
           </nav>
-          <span className="flex-1" />
-          <Link className="text-sm font-semibold text-slate-600 dark:text-slate-300" to="/login">Log in</Link>
-          <Link className="rounded-xl bg-gradient-to-br from-violet-700 to-indigo-700 text-white text-sm font-bold px-4 py-2.5" to="/register">Create free account</Link>
         </div>
       </header>
       {children}
-      <footer className="border-t border-slate-200/70 dark:border-slate-800 py-10">
-        <div className="mx-auto max-w-4xl px-5 text-sm text-slate-500 dark:text-slate-400">
-          <p className="font-bold text-slate-900 dark:text-white">NovaWallet</p>
-          <nav className="mt-3 flex flex-wrap gap-x-5 gap-y-2 font-semibold">
-            <Link to="/earn-usdt">Earn USDT</Link><Link to="/usdt-staking">USDT Staking</Link>
-            <Link to="/crypto-card">Crypto Card</Link><Link to="/blog">Blog</Link>
-            <Link to="/register">Register</Link><Link to="/login">Log in</Link>
-            <Link to="/terms">Terms</Link><Link to="/privacy">Privacy</Link>
+      <footer className="border-t border-slate-200/70 dark:border-slate-800">
+        <div className="mx-auto max-w-4xl px-5 py-10 grid grid-cols-2 sm:grid-cols-4 gap-8 text-sm">
+          <div className="col-span-2 sm:col-span-1">
+            <p className="font-extrabold text-slate-900 dark:text-white">NovaWallet</p>
+            <p className="mt-2 text-slate-500 dark:text-slate-400 leading-relaxed">Your money &amp; crypto, one global wallet.</p>
+            <p className="mt-3 text-slate-500 dark:text-slate-400">Support:<br /><a className="font-semibold text-violet-600 dark:text-violet-400" href="mailto:support@novawallet.pp.ua">support@novawallet.pp.ua</a></p>
+          </div>
+          <nav aria-label="Product">
+            <p className="font-bold text-slate-900 dark:text-white">Product</p>
+            <ul className="mt-3 space-y-2.5 font-semibold text-slate-500 dark:text-slate-400">
+              <li><Link className="hover:text-violet-600" to="/earn-usdt">Earn USDT</Link></li>
+              <li><Link className="hover:text-violet-600" to="/usdt-staking">USDT Staking</Link></li>
+              <li><Link className="hover:text-violet-600" to="/crypto-card">Crypto Card</Link></li>
+            </ul>
           </nav>
-          <p className="mt-4">Support: support@novawallet.pp.ua · Crypto involves risk. Rewards and staking rates can change; check current terms in the app.</p>
+          <nav aria-label="Company">
+            <p className="font-bold text-slate-900 dark:text-white">Company</p>
+            <ul className="mt-3 space-y-2.5 font-semibold text-slate-500 dark:text-slate-400">
+              <li><Link className="hover:text-violet-600" to="/blog">Blog</Link></li>
+              <li><Link className="hover:text-violet-600" to="/terms">Terms</Link></li>
+              <li><Link className="hover:text-violet-600" to="/privacy">Privacy</Link></li>
+            </ul>
+          </nav>
+          <nav aria-label="Account">
+            <p className="font-bold text-slate-900 dark:text-white">Account</p>
+            <ul className="mt-3 space-y-2.5 font-semibold text-slate-500 dark:text-slate-400">
+              <li><Link className="hover:text-violet-600" to="/register">Register</Link></li>
+              <li><Link className="hover:text-violet-600" to="/login">Log in</Link></li>
+            </ul>
+          </nav>
+        </div>
+        <div className="border-t border-slate-200/70 dark:border-slate-800">
+          <p className="mx-auto max-w-4xl px-5 py-4 text-xs text-slate-400 dark:text-slate-500 leading-relaxed">Crypto involves risk. Rewards and staking rates can change; check current terms in the app.</p>
         </div>
       </footer>
     </div>

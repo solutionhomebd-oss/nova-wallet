@@ -151,11 +151,13 @@ function ScrollManager() {
     return () => window.removeEventListener('scroll', save)
   }, [key])
   useEffect(() => {
+    // behavior:'instant' — global CSS scroll-behavior:smooth would otherwise
+    // animate this, making a newly opened page visibly scroll up to the top.
     if (navType === 'POP') {
       const y = positions.current[key] ?? 0
-      requestAnimationFrame(() => setTimeout(() => window.scrollTo(0, y), 30))
+      requestAnimationFrame(() => setTimeout(() => window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior }), 30))
     } else {
-      window.scrollTo(0, 0)
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
     }
   }, [key, navType])
   return null

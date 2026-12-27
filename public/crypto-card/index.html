@@ -25,26 +25,39 @@
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#020617;color:#e2e8f0;line-height:1.65}
 a{color:#a78bfa}header{position:sticky;top:0;background:rgba(2,6,23,.92);backdrop-filter:blur(8px);border-bottom:1px solid #1e293b}
 .wrap{max-width:52rem;margin:0 auto;padding:0 1.25rem}
-nav{display:flex;align-items:center;gap:1.25rem;padding:.9rem 0;flex-wrap:wrap}nav .brand{font-weight:800;color:#fff;text-decoration:none;font-size:1.15rem}
-nav a{color:#cbd5e1;text-decoration:none;font-size:.95rem}nav a:hover{color:#fff}nav .sp{flex:1}
-.btn{display:inline-block;background:linear-gradient(135deg,#7c3aed,#4f46e5);color:#fff!important;padding:.7rem 1.4rem;border-radius:.9rem;font-weight:700;text-decoration:none}
+.topbar{display:flex;align-items:center;gap:.8rem;padding:.75rem 0}.topbar .brand{font-weight:800;color:#fff;text-decoration:none;font-size:1.15rem;white-space:nowrap}
+.topbar a{color:#cbd5e1;text-decoration:none;font-size:.95rem;white-space:nowrap}.topbar a:hover{color:#fff}.topbar .sp{flex:1}
+.dnav{display:none;gap:1.25rem;font-weight:600}
+.mnav{display:flex;gap:.4rem;overflow-x:auto;padding:0 0 .65rem;scrollbar-width:none}.mnav::-webkit-scrollbar{display:none}
+.mnav a{color:#cbd5e1;text-decoration:none;font-size:.9rem;font-weight:600;white-space:nowrap;background:#0f172a;border-radius:999px;padding:.4rem .9rem}
+@media(min-width:768px){.dnav{display:flex}.mnav{display:none}.topbar{gap:1.25rem}}
+.btn{display:inline-block;background:linear-gradient(135deg,#7c3aed,#4f46e5);color:#fff!important;padding:.65rem 1.1rem;border-radius:.8rem;font-weight:700;text-decoration:none;white-space:nowrap}
 .hero{background:linear-gradient(135deg,#6d28d9,#7e22ce 55%,#3730a3);padding:3.5rem 0 3rem;color:#fff}
 h1{font-size:clamp(1.9rem,5vw,2.9rem);line-height:1.15;margin:0 0 1rem}h2{color:#fff;font-size:1.45rem;margin:2.4rem 0 .7rem}h3{color:#f1f5f9}
 .lead{font-size:1.12rem;color:#ede9fe;max-width:42rem}p{color:#cbd5e1}li{color:#cbd5e1;margin:.35rem 0}
 main{padding-bottom:3rem}.card{background:#0f172a;border:1px solid #1e293b;border-radius:1.25rem;padding:1.4rem;margin:1rem 0}
 details{background:#0f172a;border:1px solid #1e293b;border-radius:1rem;padding:1rem 1.25rem;margin:.6rem 0}summary{cursor:pointer;font-weight:700;color:#f1f5f9}
 .cta{background:linear-gradient(135deg,#6d28d9,#3730a3);border-radius:1.5rem;padding:2rem;text-align:center;margin:3rem 0;color:#fff}
-.cta .btn{background:#fff;color:#6d28d9!important}footer{border-top:1px solid #1e293b;padding:2rem 0;color:#94a3b8;font-size:.9rem}
-footer a{color:#94a3b8;margin-right:1.1rem}.meta{color:#a5b4fc;font-size:.9rem;font-weight:600}
+.cta .btn{background:#fff;color:#6d28d9!important}footer{border-top:1px solid #1e293b;color:#94a3b8;font-size:.9rem}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:2rem;padding:2.5rem 0}
+.fgrid h3{color:#fff;font-size:.95rem;margin:0 0 .8rem}.fgrid ul{list-style:none;margin:0;padding:0}
+.fgrid li{margin:.55rem 0}.fgrid a{color:#94a3b8;text-decoration:none;font-weight:600}.fgrid a:hover{color:#c4b5fd}
+.fbrand{grid-column:span 2}.fbrand strong{color:#fff;font-size:1rem}.fbrand a{color:#a78bfa}
+.fbar{border-top:1px solid #1e293b;padding:1rem 0;font-size:.78rem;color:#64748b}
+@media(min-width:640px){.fgrid{grid-template-columns:1.4fr 1fr 1fr 1fr}.fbrand{grid-column:auto}}
+.meta{color:#a5b4fc;font-size:.9rem;font-weight:600}
 .post{display:block;text-decoration:none}.post h2{margin:.2rem 0}.post:hover{border-color:#7c3aed}
 </style>
 </head>
 <body>
-<header><div class="wrap"><nav>
+<header><div class="wrap">
+<div class="topbar">
 <a class="brand" href="/">NovaWallet</a>
-<a href="/earn-usdt">Earn USDT</a><a href="/usdt-staking">Staking</a><a href="/crypto-card">Crypto Card</a><a href="/blog">Blog</a>
+<nav class="dnav"><a href="/earn-usdt">Earn USDT</a><a href="/usdt-staking">Staking</a><a href="/crypto-card">Crypto Card</a><a href="/blog">Blog</a></nav>
 <span class="sp"></span><a href="/login">Log in</a><a class="btn" href="/register">Create free account</a>
-</nav></div></header>
+</div>
+<nav class="mnav" aria-label="Explore"><a href="/earn-usdt">Earn USDT</a><a href="/usdt-staking">Staking</a><a href="/crypto-card">Crypto Card</a><a href="/blog">Blog</a></nav>
+</div></header>
 
 <section class="hero"><div class="wrap"><h1>Join the NovaWallet virtual card wishlist</h1><p class="lead">A virtual card that spends from your NovaWallet USDT balance is on our roadmap — but to be clear upfront: the card is not yet issued, and it cannot be used for payments today. Right now you can join the wishlist in the app to register your interest and be among the first to hear when applications open. This page explains what a virtual crypto card is, what joining the wishlist does and does not do, and what you can use NovaWallet for in the meantime.</p><p><a class="btn" href="/register">Create free account</a></p></div></section>
 <main><div class="wrap">
@@ -72,9 +85,13 @@ footer a{color:#94a3b8;margin-right:1.1rem}.meta{color:#a5b4fc;font-size:.9rem;f
 <details><summary>Should I verify my account while I wait?</summary><p>Yes. Level 2 or higher is required for cash out, payments and loans, and verified status is likely to matter for card eligibility at launch, though final criteria will be confirmed then.</p></details>
 <details><summary>Someone offered to sell me a NovaWallet card. Is that real?</summary><p>No. The card is not issued yet, so anyone selling one or charging to activate one is running a scam. Only join the wishlist inside the official app.</p></details><div class="cta"><h2 style="margin-top:0">Open NovaWallet, visit Cards, and join the virtual card wishlist.</h2><p style="color:#ede9fe">Create a free account and explore deposits, staking, earn rewards and more.</p><a class="btn" href="/register">Create free account</a></div><h2>Explore NovaWallet</h2><ul><li><a href="/earn-usdt">Earn USDT rewards</a></li><li><a href="/usdt-staking">USDT staking plans</a></li><li><a href="/blog">Guides and blog</a></li></ul></div></main>
 <footer><div class="wrap">
-<p><strong style="color:#fff">NovaWallet</strong> — your money &amp; crypto, one global wallet.</p>
-<p><a href="/earn-usdt">Earn USDT</a><a href="/usdt-staking">USDT Staking</a><a href="/crypto-card">Crypto Card</a><a href="/blog">Blog</a><a href="/register">Register</a><a href="/login">Log in</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a></p>
-<p>Support: support@novawallet.pp.ua · Crypto involves risk. Rewards and staking rates can change; check current terms in the app.</p>
+<div class="fgrid">
+<div class="fbrand"><strong>NovaWallet</strong><p>Your money &amp; crypto, one global wallet.</p><p>Support:<br><a href="mailto:support@novawallet.pp.ua">support@novawallet.pp.ua</a></p></div>
+<nav aria-label="Product"><h3>Product</h3><ul><li><a href="/earn-usdt">Earn USDT</a></li><li><a href="/usdt-staking">USDT Staking</a></li><li><a href="/crypto-card">Crypto Card</a></li></ul></nav>
+<nav aria-label="Company"><h3>Company</h3><ul><li><a href="/blog">Blog</a></li><li><a href="/terms">Terms</a></li><li><a href="/privacy">Privacy</a></li></ul></nav>
+<nav aria-label="Account"><h3>Account</h3><ul><li><a href="/register">Register</a></li><li><a href="/login">Log in</a></li></ul></nav>
+</div>
+<div class="fbar">Crypto involves risk. Rewards and staking rates can change; check current terms in the app.</div>
 </div></footer>
 </body>
 </html>

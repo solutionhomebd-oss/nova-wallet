@@ -25,7 +25,7 @@ const PROJECT_ID = "novawallet-4596c";
 // APP_VERSION (src/lib/version.ts, kept equal to the SW cache version)
 // against settings.latestAppVersion and show the update modal when
 // behind. Bump together with public/sw.js CACHE + src/lib/version.ts.
-const LATEST_APP_VERSION = 129;
+const LATEST_APP_VERSION = 130;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const ALLOWED_ORIGINS = new Set([
@@ -3277,6 +3277,8 @@ async function handleEarnConvert(request, env, auth, body) {
     await recordServerError(db, "/v1/earn/convert", e);
     return apiErr(request, "server_error", serverErr(e, "Conversion failed \u2014 please try again."), 500);
   }
+  tgNotifyEvent(env, db, "redeem", auth.uid, (masked) =>
+    "🎉 Points Redeemed\nUser: " + masked + "\nUser earned " + pts.toLocaleString("en-US") + " points → " + (pts / cfg.pointsPerUsd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " USDT\nConverted instantly to wallet balance 💜\nStart earning: novawallet.pp.ua");
   const state = await loadState(db, auth.uid, true);
   return json(request, {
     ok: true, points: pts, amountBdt: bdtCredit,
@@ -3853,6 +3855,152 @@ async function setSettingKey(db, key, value) {
   await db.prepare("INSERT INTO platform_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(key, JSON.stringify(value)).run();
   invalidateSettingsCache();
+}
+
+// ---- Telegram channel notifications (real events only, 2026-12-29) ----
+// Settings live in platform_settings 'telegram_notify':
+// { enabled, botToken, channel, types: { withdrawal|redeem|addmoney:
+// { on, maxPerHour } } }. The bot token is a secret: it is never
+// returned by any endpoint (GET reports hasToken + a masked hint),
+// never logged, and an empty token on save keeps the stored one.
+// Notifications fire ONLY on real completed events (admin-approved
+// Add Money / Cash Out, points conversion) — never on a schedule and
+// never with invented amounts. maxPerHour <= 0 means no sends for
+// that type. Every failure is swallowed: a Telegram outage must
+// never break a money flow.
+const TG_TYPES = ["withdrawal", "redeem", "addmoney"];
+const TG_DEFAULTS = {
+  enabled: false,
+  botToken: "",
+  channel: "@NovaWalletChannel",
+  types: {
+    withdrawal: { on: true, maxPerHour: 20 },
+    redeem: { on: true, maxPerHour: 20 },
+    addmoney: { on: true, maxPerHour: 20 },
+  },
+};
+function sanitizeTgSettings(raw) {
+  const out = JSON.parse(JSON.stringify(TG_DEFAULTS));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  out.enabled = raw.enabled === true;
+  if (typeof raw.botToken === "string") out.botToken = raw.botToken.trim().slice(0, 200);
+  if (typeof raw.channel === "string" && raw.channel.trim()) out.channel = raw.channel.trim().slice(0, 64);
+  for (const t of TG_TYPES) {
+    const v = raw.types && typeof raw.types === "object" ? raw.types[t] : null;
+    if (v && typeof v === "object") {
+      out.types[t].on = v.on !== false;
+      const n = Math.floor(Number(v.maxPerHour));
+      out.types[t].maxPerHour = isFinite(n) ? Math.min(10000, Math.max(0, n)) : TG_DEFAULTS.types[t].maxPerHour;
+    }
+  }
+  return out;
+}
+async function getTgSettings(db) {
+  return sanitizeTgSettings(await getSettingKey(db, "telegram_notify", null));
+}
+// "ab********aa" — first 2 + 8 stars + last 2 of the username (or the
+// email local part). Short names keep only their first character.
+function tgMaskUser(userOrName) {
+  let name = "";
+  if (typeof userOrName === "string") name = userOrName;
+  else if (userOrName && typeof userOrName === "object") name = userOrName.username || String(userOrName.email || "").split("@")[0] || "";
+  name = String(name).split("@")[0].trim();
+  if (name.length >= 5) return name.slice(0, 2) + "********" + name.slice(-2);
+  if (name.length >= 1) return name.slice(0, 1) + "********";
+  return "********";
+}
+// Dhaka wall-clock, e.g. "29 Dec 2026, 1:05 PM".
+function tgDhakaTime(d = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka", day: "numeric", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true,
+  }).formatToParts(d);
+  const g = (t) => parts.find((x) => x.type === t)?.value || "";
+  return g("day") + " " + g("month") + " " + g("year") + ", " + g("hour") + ":" + g("minute") + " " + String(g("dayPeriod")).toUpperCase();
+}
+const tgUsdt2 = (bdt, rate) => (Number(bdt) / (Number(rate) || 121)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+async function tgSendRaw(settings, text) {
+  const res = await fetch("https://api.telegram.org/bot" + settings.botToken + "/sendMessage", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: settings.channel, text }),
+  });
+  return res.ok;
+}
+// Fire-and-forget channel notification for one real event. Callers
+// wrap with deferBg(env, tgNotify(...)) so the response never waits
+// on Telegram. Rate limit: sends of this type in the last hour are
+// counted in tg_notify_log (created lazily); at/over the cap the
+// notification is skipped silently.
+async function tgNotify(db, type, text) {
+  try {
+    const settings = await getTgSettings(db);
+    if (!settings.enabled || !settings.botToken || !settings.channel) return;
+    const cfg = settings.types[type];
+    if (!cfg || !cfg.on || cfg.maxPerHour <= 0) return;
+    await db.prepare("CREATE TABLE IF NOT EXISTS tg_notify_log (type TEXT NOT NULL, created_at INTEGER NOT NULL)").run();
+    const since = Date.now() - 3600e3;
+    const row = await db.prepare("SELECT COUNT(*) AS c FROM tg_notify_log WHERE type = ? AND created_at >= ?").bind(type, since).first();
+    if (Number(row?.c || 0) >= cfg.maxPerHour) return;
+    if (await tgSendRaw(settings, text)) {
+      await db.prepare("INSERT INTO tg_notify_log (type, created_at) VALUES (?, ?)").bind(type, Date.now()).run();
+      await db.prepare("DELETE FROM tg_notify_log WHERE created_at < ?").bind(since).run().catch(() => {});
+    }
+  } catch { /* notifications must never break a money flow */ }
+}
+// Build + send one event notification in the background: resolves the
+// masked user and the live BDT/USDT rate, then defers to tgNotify.
+function tgNotifyEvent(env, db, type, userId, buildText) {
+  deferBg(env, (async () => {
+    try {
+      const [user, settings] = await Promise.all([getUserRow(db, userId), getSettings(db)]);
+      await tgNotify(db, type, buildText(tgMaskUser(user), settings.bdtPerUsd));
+    } catch { /* best effort only */ }
+  })());
+}
+function tgSettingsView(settings) {
+  return {
+    enabled: settings.enabled,
+    hasToken: !!settings.botToken,
+    tokenHint: settings.botToken ? "••••" + settings.botToken.slice(-4) : "",
+    channel: settings.channel,
+    types: settings.types,
+  };
+}
+async function handleAdminTelegramGet(request, env, auth) {
+  if (auth.scope !== "full") return apiErr(request, "scope_denied", "Only the full admin can view Telegram notification settings.", 403);
+  return json(request, { ok: true, telegram: tgSettingsView(await getTgSettings(env.DB)) });
+}
+async function handleAdminTelegramSave(request, env, auth, body) {
+  const db = env.DB;
+  if (auth.scope !== "full") return apiErr(request, "scope_denied", "Only the full admin can change Telegram notification settings.", 403);
+  const input = body.telegram;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return apiErr(request, "invalid_settings", "Telegram settings must be sent as an object.", 400);
+  }
+  const current = await getTgSettings(db);
+  const next = sanitizeTgSettings({ ...input, botToken: typeof input.botToken === "string" && input.botToken.trim() ? input.botToken : current.botToken });
+  if (!/^(@[A-Za-z0-9_]{5,}|-?\d{5,})$/.test(next.channel)) {
+    return apiErr(request, "invalid_settings", "Channel must be a public @username or a numeric chat id.", 400);
+  }
+  if (next.botToken && /\s/.test(next.botToken)) {
+    return apiErr(request, "invalid_settings", "Bot token must not contain spaces.", 400);
+  }
+  await setSettingKey(db, "telegram_notify", next);
+  await auditLog(db, auth, "telegram.settings", "enabled=" + next.enabled + " channel=" + next.channel + " token=" + (next.botToken ? "set" : "none"));
+  return json(request, { ok: true, telegram: tgSettingsView(next) });
+}
+async function handleAdminTelegramTest(request, env, auth) {
+  if (auth.scope !== "full") return apiErr(request, "scope_denied", "Only the full admin can send a Telegram test message.", 403);
+  const settings = await getTgSettings(env.DB);
+  if (!settings.botToken || !settings.channel) {
+    return apiErr(request, "telegram_not_configured", "Save a bot token and channel first, then send the test.", 400);
+  }
+  let sent = false;
+  try { sent = await tgSendRaw(settings, "🔔 NovaWallet notification test — bot connected ✔️"); } catch { sent = false; }
+  if (!sent) return apiErr(request, "telegram_send_failed", "Telegram rejected the test message. Check the bot token, the channel name, and that the bot is a channel admin with post permission.", 400);
+  await auditLog(env.DB, auth, "telegram.test", "channel=" + settings.channel);
+  return json(request, { ok: true });
 }
 
 const FEATURE_DEFAULTS = { deposits: true, withdrawals: true, trading: true, loans: true, registration: true };
@@ -6289,6 +6437,8 @@ async function handleDecideDeposit(request, env, auth, body) {
   }
   await notifyServer(db, dep.user_id, "deposit", ok ? "Deposit approved" : "Deposit rejected", ok ? "Your deposit of " + fmtUsdtW(dep.amount) + " was approved and credited." + (bonusGranted > 0 ? " \u{1F381} First-deposit bonus: +" + fmtUsdtW(bonusGranted) + " credited!" : "") : "Your deposit of " + fmtUsdtW(dep.amount) + " was rejected. Please check the details and try again.", null);
   await sendUserEmail(env, db, dep.user_id, "tx", ok ? "Deposit approved — " + fmtTk(dep.amount) + " credited" : "Deposit not approved", ok ? "Deposit approved" : "Deposit not approved", [ok ? "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " has been approved and credited to your wallet." + (bonusGranted > 0 ? " You also received a first-deposit bonus of " + fmtTk(bonusGranted) + "." : "") : "Your deposit of " + fmtTk(dep.amount) + " via " + dep.method + " was not approved, so nothing was credited. Please check the details and try again, or contact support."], ok ? fmtTk(Number(dep.amount) + bonusGranted) + " credited" : undefined);
+  if (ok) tgNotifyEvent(env, db, "addmoney", dep.user_id, (masked, rate) =>
+    "⬇️ Add Money Successful\nUser: " + masked + "\nAmount: " + tgUsdt2(dep.amount, rate) + " USDT\nMethod: " + (dep.method || "—") + "\nTime: " + tgDhakaTime() + "\nStatus: Completed ✔️\n🌐 novawallet.pp.ua");
   return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
@@ -6318,6 +6468,8 @@ async function handleDecideWithdraw(request, env, auth, body) {
   await auditLog(db, auth, ok ? "withdraw.approve" : "withdraw.reject", wd.id + " · user " + wd.user_id + " · " + wd.amount);
   await notifyServer(db, wd.user_id, "withdraw", ok ? "Cash out completed" : "Cash out rejected", ok ? "Your cash out of " + fmtUsdtW(wd.amount) + " has been sent." : "Your cash out of " + fmtUsdtW(wd.amount) + " was rejected and the amount returned to your balance.", null);
   await sendUserEmail(env, db, wd.user_id, "tx", ok ? "Cash out completed — " + fmtTk(wd.amount) : "Cash out not approved", ok ? "Cash out completed" : "Cash out not approved", [ok ? "Your cash out of " + fmtTk(wd.amount) + " to " + wd.destination + " has been completed." : "Your cash out of " + fmtTk(wd.amount) + " was not approved. The full amount has been returned to your wallet balance."]);
+  if (ok) tgNotifyEvent(env, db, "withdrawal", wd.user_id, (masked, rate) =>
+    "✅ Withdrawal Successful\nUser: " + masked + "\nAmount: " + tgUsdt2(wd.amount, rate) + " USDT\nMethod: " + (wd.method || "—") + "\nTime: " + tgDhakaTime() + "\nStatus: Completed ✔️\n🌐 novawallet.pp.ua");
   return json(request, { ok: true, overview: await overviewFor(db, auth, true) });
 }
 
@@ -7616,6 +7768,10 @@ async function dispatchFetch(request, env, ctx) {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return json(request, { ok: true, checks: await getHealthChecks(env.DB) });
       }
+      if (path === "/v1/admin/telegram" && request.method === "GET") {
+        if (auth.role !== "admin") return json(request, { error: "admin_only" }, 403);
+        return await handleAdminTelegramGet(request, env, auth);
+      }
       if (path === "/v1/admin/earn" && request.method === "GET") {
         if (!scopeAllowed(auth, ["finance"])) return json(request, { error: "scope_denied" }, 403);
         return await handleAdminEarn(request, env, auth);
@@ -7748,6 +7904,8 @@ async function dispatchFetch(request, env, ctx) {
             case "/v1/admin/banners/delete": return await handleAdminBannerDelete(request, env, auth, body);
             case "/v1/admin/banners/move": return await handleAdminBannerMove(request, env, auth, body);
             case "/v1/admin/settings": return await handleAdminSettings(request, env, auth, body);
+            case "/v1/admin/telegram/save": return await handleAdminTelegramSave(request, env, auth, body);
+            case "/v1/admin/telegram/test": return await handleAdminTelegramTest(request, env, auth);
             case "/v1/admin/earn/adjust": return await handleAdminEarnAdjust(request, env, auth, body);
             case "/v1/admin/earn/draw": return await handleAdminEarnDraw(request, env, auth, body);
             case "/v1/admin/broadcast": return await handleAdminBroadcast(request, env, auth, body);

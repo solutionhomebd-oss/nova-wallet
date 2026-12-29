@@ -248,6 +248,90 @@ function EarnAdminCard({ updateSettings, toast }: { updateSettings: (s: any) => 
   )
 }
 
+/* Telegram channel notifications (owner request 2026-12-29): the bot
+   posts to the public channel ONLY on real completed events (approved
+   Add Money / Cash Out, points conversion), masked user, with a
+   per-type hourly cap the admin controls. Token is write-only: the
+   server returns hasToken + a hint, never the token itself; leaving
+   the field empty on save keeps the stored token. */
+type TgTypeKey = 'withdrawal' | 'redeem' | 'addmoney'
+const TG_ROWS: { key: TgTypeKey; label: string }[] = [
+  { key: 'withdrawal', label: 'Withdrawal' },
+  { key: 'redeem', label: 'Points Redeem' },
+  { key: 'addmoney', label: 'Add Money' },
+]
+function TelegramNotifyCard({ toast }: { toast: (t: any) => void }) {
+  const [form, setForm] = useState<any>(null)
+  const [token, setToken] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState('')
+  const load = () => {
+    apiGet('/v1/admin/telegram').then(r => setForm(r?.telegram ?? null))
+      .catch((e: any) => setErr(e.message))
+  }
+  useEffect(load, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    if (!form) return
+    setBusy('save')
+    try {
+      const r = await apiPost('/v1/admin/telegram/save', {
+        telegram: { enabled: !!form.enabled, botToken: token.trim(), channel: String(form.channel || '').trim(), types: form.types },
+      })
+      setForm(r?.telegram ?? form); setToken('')
+      toast({ kind: 'success', title: 'Telegram settings saved' })
+    } catch (e: any) { toast({ kind: 'error', title: 'Telegram settings not saved', body: e.message }) }
+    finally { setBusy('') }
+  }
+  const sendTest = async () => {
+    setBusy('test')
+    try {
+      await apiPost('/v1/admin/telegram/test', {})
+      toast({ kind: 'success', title: 'Test message sent', body: 'Check the Telegram channel.' })
+    } catch (e: any) { toast({ kind: 'error', title: 'Test failed', body: e.message }) }
+    finally { setBusy('') }
+  }
+  const setType = (key: TgTypeKey, patch: any) =>
+    setForm((f: any) => ({ ...f, types: { ...f.types, [key]: { ...f.types[key], ...patch } } }))
+  return (
+    <Card className="p-5 space-y-4 mt-4">
+      <h3 className="font-extrabold"><Send size={16} className="inline -mt-0.5 mr-1.5 text-sky-500" aria-hidden />Telegram Notifications</h3>
+      <p className="text-xs text-slate-500 dark:text-slate-400">The bot posts to your channel only on real completed events — approved Add Money, completed Cash Out and points conversion — with the username masked. Nothing is posted on a schedule. Set how many of each notification may go per hour; extra events are skipped silently.</p>
+      {err && <p className="text-sm font-bold text-rose-500">{err}</p>}
+      {!form && !err && <p className="text-sm text-slate-500 dark:text-slate-400">Loading Telegram settings…</p>}
+      {form && (
+        <>
+          <label className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 font-semibold text-sm">Enable Telegram notifications
+            <input type="checkbox" checked={!!form.enabled} onChange={e => setForm((f: any) => ({ ...f, enabled: e.target.checked }))} className="w-5 h-5 shrink-0 accent-violet-600" /></label>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Input label="Bot token (from @BotFather)" type="password" value={token} onChange={e => setToken(e.target.value)}
+              placeholder={form.hasToken ? `Saved (${form.tokenHint}) — leave empty to keep` : 'Paste the bot token'} autoComplete="off" />
+            <Input label="Channel" value={form.channel ?? ''} onChange={e => setForm((f: any) => ({ ...f, channel: e.target.value }))} placeholder="@NovaWalletChannel" />
+          </div>
+          <div className="space-y-2">
+            {TG_ROWS.map(row => (
+              <div key={row.key} className="flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4">
+                <label className="flex items-center gap-2.5 font-semibold text-sm flex-1 min-w-36">
+                  <input type="checkbox" checked={!!form.types?.[row.key]?.on} onChange={e => setType(row.key, { on: e.target.checked })} className="w-5 h-5 accent-violet-600" />
+                  {row.label}
+                </label>
+                <div className="w-40">
+                  <Input label="Max per hour" type="number" min="0" step="1" value={form.types?.[row.key]?.maxPerHour ?? 20}
+                    onChange={e => setType(row.key, { maxPerHour: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Max per hour 0 = that notification never sends. The bot must be an admin of the channel with post permission.</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Btn className="w-full min-h-11" busy={busy === 'save'} disabled={!!busy} onClick={save}>Save Telegram settings</Btn>
+            <Btn variant="outline" className="w-full min-h-11" busy={busy === 'test'} disabled={!!busy || !form.hasToken} title={!form.hasToken ? 'Save a bot token first' : undefined} onClick={sendTest}>Send test</Btn>
+          </div>
+        </>
+      )}
+    </Card>
+  )
+}
+
 /* Users ▸ Coin (owner request 2026-12-22): every user's earn-points
    balance from D1 (GET /v1/admin/earn coinUsers), searchable, sortable,
    total outstanding; tap a row to open that user's details. */
@@ -1918,6 +2002,7 @@ export default function Admin() {
               <p className="text-xs text-slate-500 dark:text-slate-400">Payment methods supported: Bank Transfer and Crypto Deposit — the same in every region. Cryptocurrencies: 32 coins with live market data. Admin roles: Full (owner), Finance, Content, Support — enforced by the server on every request.</p>
             </Card>
             <EarnAdminCard updateSettings={updateSettings} toast={toast} />
+            <TelegramNotifyCard toast={toast} />
           </div>
         )}
 

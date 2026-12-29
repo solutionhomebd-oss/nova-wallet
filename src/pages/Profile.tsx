@@ -13,12 +13,12 @@ import { LANGUAGES, fmtDateLocale, humanLabel, isNonLatinLang, middleEllipsis } 
 const fmtStat = (usdt: number) => usdt.toLocaleString('en-US', { minimumFractionDigits: Math.abs(usdt) >= 10000 ? 0 : usdtDecimals(usdt), maximumFractionDigits: Math.abs(usdt) >= 10000 ? 0 : usdtDecimals(usdt) })
 import { SuccessModal } from './Services'
 
-// Support contact channels. WhatsApp/Telegram are not connected yet
-// (owner's rule, 2026-12-21): tapping them shows a Currently Unavailable
-// toast pointing to email instead of opening placeholder handles.
+// Support contact channels. WhatsApp is not connected yet (owner's rule,
+// 2026-12-21): tapping it shows a Currently Unavailable toast pointing to
+// email. Telegram opens the official community group (2026-12-29).
 const SUPPORT_CHANNELS: { label: string; href: string | null; icon: typeof Mail; cls: string }[] = [
   { label: 'WhatsApp', href: null, icon: MessageCircle, cls: 'bg-emerald-500' },
-  { label: 'Telegram', href: null, icon: Send, cls: 'bg-sky-500' },
+  { label: 'Telegram', href: 'https://t.me/NovaWalletCommunityGroup', icon: Send, cls: 'bg-sky-500' },
   { label: 'Email', href: 'mailto:support@novawallet.pp.ua', icon: Mail, cls: 'bg-violet-600' },
 ]
 export default function Profile() {

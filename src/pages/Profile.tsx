@@ -18,7 +18,7 @@ import { SuccessModal } from './Services'
 // email. Telegram opens the official community group (2026-12-29).
 const SUPPORT_CHANNELS: { label: string; href: string | null; icon: typeof Mail; cls: string }[] = [
   { label: 'WhatsApp', href: null, icon: MessageCircle, cls: 'bg-emerald-500' },
-  { label: 'Telegram', href: 'https://t.me/NovaWalletCommunityGroup', icon: Send, cls: 'bg-sky-500' },
+  { label: 'Telegram', href: 'https://t.me/NovaWalletChannel', icon: Send, cls: 'bg-sky-500' },
   { label: 'Email', href: 'mailto:support@novawallet.pp.ua', icon: Mail, cls: 'bg-violet-600' },
 ]
 export default function Profile() {
